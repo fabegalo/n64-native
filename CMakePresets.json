@@ -1,0 +1,21 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/.local/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_INSTALL_PREFIX": "${sourceDir}/.local/install"
+      }
+    }
+  ],
+  "buildPresets": [{"name": "release", "configurePreset": "release"}],
+  "testPresets": [{
+    "name": "release",
+    "configurePreset": "release",
+    "output": {"outputOnFailure": true},
+    "execution": {"noTestsAction": "error"}
+  }]
+}
