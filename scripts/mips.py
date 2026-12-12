@@ -5,7 +5,7 @@ import re
 import struct
 
 WORD_LIMIT = 32768
-ROOT_LIMIT = 48
+ROOT_LIMIT = 128
 WINDOW = 1024 * 1024
 RAM_SIZE = 4 * 1024 * 1024
 IPL3_ENTRY = 0xa4000040
@@ -176,6 +176,44 @@ def vector_stubs(entry, data):
     return list(matches.values())
 
 
+def switch_targets(jump, read):
+    """Recognize a bounded compiler switch. The guest still loads the actual JR target."""
+    load, add, high, shift = (read(jump.pc - n * 4) for n in range(1, 5))
+    if not all((load, add, high, shift)):
+        return ()
+    base = high.rt
+    index = shift.rd
+    if (not base or not index or base == index or not jump.rs or
+            shift.op or shift.rs or shift.word & 0x7ff != 2 << 6 or
+            high.op != 15 or high.rs or add.word != (base << 21 | index << 16 | base << 11 | 0x21) or
+            load.op != 35 or load.rs != base or load.rt != jump.rs):
+        return ()
+    # SLL may occupy the BEQ delay slot. Allow only intervening stores
+    # that leave both the checked index and the SLTIU result unchanged.
+    pc = shift.pc - 4
+    branch = read(pc)
+    if branch and branch.op == 43:
+        pc -= 4
+        branch = read(pc)
+    if (not branch or branch.op != 4 or not branch.rs or branch.rt or
+            0 <= signed(branch.imm) <= (jump.pc - pc) // 4):
+        return ()
+    bound = read(pc - 4)
+    if bound and bound.op == 43:
+        bound = read(pc - 8)
+    if (not bound or bound.op != 11 or bound.rt != branch.rs or bound.rs != shift.rt or
+            bound.rs == bound.rt or not 1 <= bound.imm <= 256):
+        return ()
+    table = (high.imm << 16) + signed(load.imm)
+    targets = []
+    for i in range(bound.imm):
+        item = read(table + 4*i)
+        if not item or not read(item.word):
+            return ()
+        targets.append(item.word)
+    return targets
+
+
 def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0):
     if type(extra_words) is not int or not 0 <= extra_words <= WORD_LIMIT:
         raise ValueError("Invalid extended analysis budget")
@@ -216,6 +254,14 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
 
     while pending:
         start = pc = pending.popleft()
+        if start in slots:
+            # Entering a former delay instruction directly executes it as
+            # ordinary code with its own fallthrough, independent of order.
+            if not read(start + 4):
+                blocks[start] = Block(start, [], start, stop="missing fallthrough after delay slot")
+                continue
+            slots.remove(start)
+            covered.remove(start)
         if start in covered:
             continue
         known = {0: 0}
@@ -270,6 +316,9 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
                 block.target = ((pc + 4) & 0xf0000000) | (ins.word & 0x3ffffff) << 2
             else:
                 block.target = known.get(ins.rs)
+                if kind == "jr" and block.target is None:
+                    for target in switch_targets(ins, read):
+                        follow(target)
             equal = ins.rs == ins.rt and ins.op in (4, 5, 20, 21)
             if not equal or ins.op in (4, 20):
                 follow(block.target)
@@ -289,8 +338,6 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
             blocks[begin] = Block(begin, body, block.end)
             begin, body = block.end, []
         blocks[begin] = Block(begin, body, block.end, block.control, block.slot, block.target, block.stop)
-    for target in slots & leaders:
-        blocks[target] = Block(target, [], target, stop="transfer into a delay slot")
     if any(not (b.body or b.control or b.stop) for b in blocks.values()):
         raise ValueError("Invalid empty basic block")
     return dict(sorted(blocks.items()))

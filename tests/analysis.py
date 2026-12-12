@@ -51,6 +51,22 @@ class Discovery(unittest.TestCase):
         self.assertIsNone(analyze(0x03e00008, 0)[ENTRY].target)
         self.assertEqual(analyze(0x3c088001, 0x2508fff0, 0x01000008, 0)[ENTRY].target, 0x8000fff0)
 
+    def test_bounded_switch(self):
+        # SLTIU, BEQ, SLL (slot), LUI, ADDU, LW, JR. A default case
+        # precedes the two handlers and their table of absolute addresses.
+        code = [0x2ca10002, 0x10200006, 0x00057880, 0x3c018000, 0x002f0821,
+                0x8c2f042c, 0x01e00008, 0, 13, 13, 13, ENTRY+36, ENTRY+40]
+        found = analyze(*code)
+        self.assertEqual(set(found), {ENTRY, ENTRY+12, ENTRY+32, ENTRY+36, ENTRY+40})
+        self.assertIsNone(found[ENTRY+12].target)
+        backward = code.copy()
+        backward[1] = 0x1020fffe
+        self.assertIn(ENTRY+36, analyze(*backward))
+        for index, bad in ((0, 0x2ca10101), (2, 0x00057840), (4, 0x002e0821), (12, ENTRY+41)):
+            broken = code.copy()
+            broken[index] = bad
+            self.assertNotIn(ENTRY+36, analyze(*broken))
+
     def test_invalid_loads_and_limits(self):
         for entry, data in ((ENTRY, b""), (ENTRY, b"123"), (ENTRY+1, TEXT),
                             (0x803ffffc, TEXT), (0x400, TEXT)):
@@ -126,6 +142,10 @@ class Discovery(unittest.TestCase):
         blocks = analyze(0x11000002, 0, 0x10000002, 0x2402002a, 13, 13)
         self.assertEqual(blocks[ENTRY+8].slot, blocks[ENTRY+12].body[0])
         self.assertEqual(blocks[ENTRY+12].stop, "breakpoint")
+        # Reverse the discovery order. The branch targets its own slot.
+        blocks = analyze(0x10000000, 0x24420001, 13)
+        self.assertEqual(blocks[ENTRY].slot, blocks[ENTRY+4].body[0])
+        self.assertEqual(blocks[ENTRY+4].stop, "breakpoint")
 
     def test_vector_candidates(self):
         words = [0x3c1a8000, 0x275a0600, 0x03400008, 0]

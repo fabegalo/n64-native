@@ -85,6 +85,10 @@ class Native(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Damaged preparation"):
             aot.probe("run", self.rom)
 
+    def test_direct_entry_into_delay_slot(self):
+        state = self.execute("breakpoint", 0x24020000, 0x10000000, 0x24420001, 13)["execution"]
+        self.assertEqual(state["v0"], 2)
+
     def test_partial_word_and_annulled_delay_slot(self):
         # Copy 0x89abcdef through an unaligned word, then annul a faulting load.
         state = self.execute("breakpoint", 0x3c08a010, 0x3c0989ab, 0x3529cdef,
