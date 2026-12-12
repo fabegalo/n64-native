@@ -6,7 +6,7 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **Approved by the maintainer on 2026-12-12.** Use N64Recomp for offline AOT, an independently written BSD-3-Clause runtime and selective HLE. N64ModernRuntime is a behavioral reference only. No GPL code enters the BSD implementation. Evaluate RT64 for Native and paraLLEl-RDP for Original subject to technical and license checks. CPU, RSP, RDP, memory, audio, input and storage share one console state. Derive code maps from each ROM. Symbols and ELF are validation aids only.
 
-These are target contracts. Detailed firmware handoff, individual HLE contracts, graphics integration and production process model still require evidence and validation.
+**Boot decision approved on 2026-12-12.** Use selective PIF HLE for the IPL1/IPL2 handoff, then execute the unmodified cartridge IPL3 by AOT on the same machine. Validate each handoff effect independently. Individual HLE contracts, graphics integration and the production process model still require evidence and validation.
 
 | Boundary | Present scope and proposed contract |
 |---|---|
