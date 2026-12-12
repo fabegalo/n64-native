@@ -832,10 +832,17 @@ struct Machine : recomp_context, Memory {
                 halt("double result out of range");
             return std::bit_cast<uint64_t>(value);
         }
-        if (std::abs(value) > std::numeric_limits<float>::max() ||
-            (value && std::abs(value) < std::numeric_limits<float>::min()))
+        if (std::abs(value) > std::numeric_limits<float>::max())
             halt("single result out of range");
         const float result = float(value);
+        // VR4300 detects tininess after rounding. FS with masked U/I
+        // flushes to signed zero in round-to-nearest and records both causes.
+        if (value && std::abs(result) < std::numeric_limits<float>::min()) {
+            if (!(*fcsr & 0x1000000) || (*fcsr & 0x180))
+                halt("unsupported single underflow");
+            *fcsr |= 0x300c;
+            return std::signbit(value) ? 0x80000000u : 0u;
+        }
         if (double(result) != value) inexact();
         return std::bit_cast<uint32_t>(result);
     }

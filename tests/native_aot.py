@@ -343,6 +343,25 @@ class Native(unittest.TestCase):
         self.assertNotEqual(played["preparation"], baseline["preparation"])
         self.assertEqual(played["execution"]["v0"], 42)
 
+    def test_single_underflow_flush(self):
+        def program(sign, control=0x0800, factor=0x3f000000):
+            return [0x3c080100, 0x35080000 | control, 0x44c8f800,
+                    0x3c090080 | (sign << 15), 0x3c0a0000 | (factor >> 16),
+                    0x354a0000 | (factor & 65535), 0x44890000, 0x448a1000,
+                    0x46020102, 0x44022000, 0x4443f800, 13]
+        for sign in (0, 1):
+            state = self.execute("breakpoint", *program(sign))["execution"]
+            self.assertEqual(state["v0"], 0xffffffff80000000 if sign else 0)
+            self.assertEqual(state["v1"], 0x0100380c)
+        rounded = self.execute("breakpoint", *program(0, factor=0x3f7fffff))["execution"]
+        self.assertEqual((rounded["v0"], rounded["v1"]), (0x00800000, 0x01001804))
+        for enable in (0x0080, 0x0100):
+            self.execute("unsupported single underflow", *program(0, 0x0800 | enable))
+        # FS clear keeps the unsupported unimplemented-operation path explicit.
+        code = program(0)
+        code[0] = 0x3c080000
+        self.execute("unsupported single underflow", *code)
+
     def test_rate_arithmetic(self):
         # Divide 7.0 by 2.0, compare against 7.0, then read an unsigned quotient.
         state = self.execute("breakpoint", 0x44c0f800, 0x3c0840e0, 0x3c094000, 0x44880000,
