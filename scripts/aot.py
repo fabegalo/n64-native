@@ -8,10 +8,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
-from mips import DMEM_SIZE, HEADER_SIZE, IPL3_ENTRY, WINDOW, discover, mapped_window, summary
+from mips import DMEM_SIZE, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, WINDOW, discover, mapped_window, summary, vector_stubs
 
 WIN = sys.platform == "win32"
 RELEASE = ROOT / ".local/build/release"
@@ -19,13 +20,32 @@ CLI = RELEASE / ("n64-native.exe" if WIN else "n64-native")
 CONTENT = RELEASE / ("content.lib" if WIN else "libcontent.a")
 CACHE = ROOT / ".local/aot/cache"
 BINARY = "probe.exe" if WIN else "probe"
+# Audited IPL1 copy bounds in the 1,984-byte images. Never infer the
+# handoff layout from a filename or a cartridge title.
+PIF = {
+    "fa7b09795ef1e54461e59f6f2d902368133e3f1cd980e34383e6a780d74beffd": ("NTSC", 0x71c),
+    "3a1d7f917ab310f583c1ce95b615e1497868c8e1650f11bb2b62b13ae45d2e8e": ("MPAL", 0x720),
+}
 FLAGS = (["/nologo", "/EHsc", "/MT", "/std:c++20", "/O2", "/DNDEBUG", "/bigobj"] if WIN else
          ["-std=c++20", "-O2", "-DNDEBUG"])
 
 
+def pif_handoff(path):
+    with path.open("rb") as stream:
+        rom = stream.read(1985)
+    digest = hashlib.sha256(rom).hexdigest()
+    if len(rom) != 1984 or digest not in PIF:
+        raise ValueError("Unknown PIF image or incorrect length")
+    tv, end = PIF[digest]
+    return {"sha256": digest, "tv": tv}, rom[0xd4:end]
+
+
 def snapshot(path, ipl3=False):
     meta = json.loads(subprocess.check_output([CLI, "inspect", path], timeout=60))
-    # Recheck both identities while retaining only the candidate initial load, never a full ROM copy.
+    # Boot needs subsequent PI reads. Only the initial window enters the
+    # compiler, and the remaining read-only cartridge bytes stay in memory.
+    if ipl3 and meta["size"] > 64 * WINDOW:
+        raise ValueError("Unsupported boot cartridge extent")
     raw, canonical = hashlib.sha256(), hashlib.sha256()
     unit = {"Z64": 1, "V64": 2, "N64": 4}[meta["format"]]
     data = bytearray()
@@ -41,13 +61,16 @@ def snapshot(path, ipl3=False):
                     swapped[i::unit] = chunk[unit-i-1::unit]
                 chunk = swapped
             canonical.update(chunk)
-            if ipl3:
-                if not offset:
-                    data.extend(chunk[:DMEM_SIZE])
-            elif offset < WINDOW + DMEM_SIZE:
-                data.extend(chunk[max(0, DMEM_SIZE-offset):WINDOW+DMEM_SIZE-offset])
+            if not offset:
+                meta["header"] = bytes(chunk[:DMEM_SIZE])
+            if ipl3 or offset < WINDOW + DMEM_SIZE:
+                end = len(chunk) if ipl3 else WINDOW+DMEM_SIZE-offset
+                data.extend(chunk[max(0, DMEM_SIZE-offset):end])
         if stream.read(1) or raw.hexdigest() != meta["source_sha256"] or canonical.hexdigest() != meta["sha256"]:
             raise ValueError("Cartridge changed during preparation")
+    if ipl3:
+        meta["transfer"] = data
+        return meta, meta["header"]
     return meta, data
 
 
@@ -62,7 +85,8 @@ def inputs(meta):
         raise ValueError("No native compiler in PATH. Use scripts/devshell.cmd on Windows")
     compiler = Path(compiler).resolve()
     files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "src/runtime/probe.cpp",
-             "src/runtime/machine.hpp", "src/content/sha256.hpp")
+             "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/rdram.hpp",
+             "src/runtime/rsp.hpp", "src/content/sha256.hpp")
     tools = [compiler]
     if WIN:
         tools.extend(compiler.parent / p for p in ("c1xx.dll", "c2.dll", "link.exe"))
@@ -81,7 +105,7 @@ def cache_path(spec):
     return CACHE / hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
-def prepare(compiler, spec, entry, data, blocks, mapping):
+def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image):
     output = cache_path(spec)
     path = output / BINARY
     if output.exists():
@@ -93,7 +117,9 @@ def prepare(compiler, spec, entry, data, blocks, mapping):
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
         work = Path(temp)
-        generate(work, entry, data, blocks, mapping)
+        generate(work, entry, data, blocks, mapping, imem,
+                 {int(k): v for k, v in spec.get("rsp", {}).items()}, cart, spec.get("boot_flag"), application,
+                 spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []))
         stage = work / "output"
         stage.mkdir()
         exe = stage / BINARY
@@ -110,40 +136,208 @@ def prepare(compiler, spec, entry, data, blocks, mapping):
     return path, False
 
 
-def probe(action, path, *, ipl3=False):
+def decode_yaz0(cart, offset):
+    """Recover candidate code offline. The guest still performs every copy."""
+    if type(offset) is not int or offset < 0 or cart[offset:offset+4] != b"Yaz0":
+        raise ValueError("Missing Yaz0 stream")
+    size = int.from_bytes(cart[offset+4:offset+8], "big")
+    if not 0 < size <= RAM_SIZE or size % 4:
+        raise ValueError("Invalid Yaz0 extent")
+    output = bytearray()
+    pos = offset + 16
+    try:
+        while len(output) < size:
+            flags = cart[pos]
+            pos += 1
+            for bit in range(7, -1, -1):
+                if flags & (1 << bit):
+                    output.append(cart[pos])
+                    pos += 1
+                else:
+                    pair = cart[pos] * 256 + cart[pos+1]
+                    pos += 2
+                    distance, length = (pair & 4095) + 1, pair >> 12
+                    if length:
+                        length += 2
+                    else:
+                        length = 18 + cart[pos]
+                        pos += 1
+                    if distance > len(output) or len(output) + length > size:
+                        raise ValueError("Invalid Yaz0 back-reference")
+                    for _ in range(length):
+                        output.append(output[-distance])
+                if len(output) == size:
+                    break
+    except IndexError as error:
+        raise ValueError("Truncated Yaz0 stream") from error
+    return output
+
+
+def module_image(entry, cart, modules):
+    image = bytearray(cart[:WINDOW])
+    ranges = []
+    if len(modules) > 8:
+        raise ValueError("Too many observed modules")
+    for start, offset, digest in modules:
+        if type(start) is not int or start & 3 or start < entry or (ranges and start < entry + len(image)):
+            raise ValueError("Invalid module mapping")
+        decoded = decode_yaz0(cart, offset)
+        if start + len(decoded) > 0x80000000 + RAM_SIZE or hashlib.sha256(decoded).hexdigest() != digest:
+            raise ValueError("Invalid module identity")
+        if start > entry + len(image):
+            if not ranges:
+                raise ValueError("Unmapped initial module gap")
+            image.extend(bytes(start - entry - len(image)))
+        image[start-entry:] = decoded
+        ranges.append([start, len(decoded), digest])
+    return image, ranges
+
+
+def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
+    words = stop.pop("task_words", [])
+    if words:
+        task = [stop["task_base"], words]
+        tasks = observed.setdefault("tasks", [])
+        if task in tasks or len(tasks) >= 16:
+            return False
+        tasks.append(task)
+        return True
+    if "code_sha256" in stop and len(observed.get("modules", [])) < 8:
+        entry = int.from_bytes(data[8:12], "big")
+        pc = int(stop["pc"], 16)
+        candidates = []
+        offsets = set()
+        for start, end in stop["dma_sources"]:
+            offset = cart.find(b"Yaz0", start, end)
+            while offset >= 0:
+                offsets.add(offset)
+                if len(offsets) > 16:
+                    return False
+                offset = cart.find(b"Yaz0", offset+4, end)
+        for offset in sorted(offsets):
+            if any(item[1] == offset for item in observed.get("modules", [])):
+                continue
+            try:
+                image = decode_yaz0(cart, offset)
+            except ValueError:
+                continue
+            view = memoryview(image)
+            for i in range(0, len(image)-63, 4):
+                if not entry <= pc-i <= 0x80000000 + RAM_SIZE - len(image):
+                    continue
+                if hashlib.sha256(view[i:i+64]).hexdigest() == stop["code_sha256"]:
+                    candidates.append([pc-i, offset, hashlib.sha256(image).hexdigest()])
+                    if len(candidates) > 1:
+                        return False
+        if candidates and candidates[0] not in observed.get("modules", []):
+            observed.setdefault("modules", []).append(candidates[0])
+            observed["modules"].sort()
+            return True
+    if (stop["reason"] == "unresolved native target" and application and stop.get("application_start")):
+        pc = int(stop["detail"], 16)
+        entry = int.from_bytes(data[8:12], "big")
+        roots = observed.setdefault("roots", [])
+        if entry <= pc < entry + window and not pc & 3 and pc not in roots and len(roots) < 32:
+            roots.append(pc)
+            return True
+    words = stop.pop("observed_imem", [])
+    if words:
+        start = int(stop["detail"], 16)
+        if start & 3 or start + len(words)*4 > DMEM_SIZE:
+            raise ValueError("Invalid IMEM observation")
+        table = observed.setdefault("rsp", {})
+        for i, word in enumerate(words):
+            pc = str(start + i * 4)
+            if table.setdefault(pc, word) != word:
+                raise ValueError("Conflicting RSP load")
+        return True
+    if "copy_bytes" in stop and "relocation" not in observed:
+        length = stop["copy_bytes"]
+        va = int(stop["pc"], 16)
+        if va != 0x80000000 + int(stop["detail"], 16) or length < 4 or length & 3:
+            return False
+        sources = [i for i in range(HEADER_SIZE, len(data) - length + 1, 4)
+                   if hashlib.sha256(data[i:i+length]).hexdigest() == stop["copy_sha256"]]
+        if len(sources) == 1:
+            observed["relocation"] = [va, sources[0] - HEADER_SIZE, length]
+            return True
+    return False
+
+
+def probe(action, path, *, ipl3=False, pif=None):
+    if pif and not ipl3:
+        raise ValueError("--pif requires --ipl3")
+    profile, imem = pif_handoff(pif) if pif else (None, b"")
     meta, data = snapshot(path, ipl3)
+    cart = meta["transfer"] if ipl3 else meta["header"] if len(data) == WINDOW else b""
     entry = IPL3_ENTRY if ipl3 else int(meta["entry_point"], 16)
     handoff = "partial PIF HLE to cartridge IPL3" if ipl3 else "diagnostic application entry"
     mapping = None
+    observed = {}
     if action != "analyze":
         compiler, spec = inputs(meta)
         spec["handoff"] = handoff
-        evidence = cache_path(spec) / "fetch.json"
+        spec["pif"] = profile
+        if ipl3 and profile:
+            # Standard cartridge boot input selected by IPL3 family. The CPU
+            # executes the original checksum code and both comparisons.
+            spec["boot_flag"] = {0x6170a4a1: 0x3f, 0x90bb6cb5: 0x3f, 0x98bc2c86: 0x91}.get(
+                zlib.crc32(data[HEADER_SIZE:]))
+        evidence = cache_path(spec) / ("boot.json" if ipl3 else "fetch.json")
+        if ipl3 and evidence.exists():
+            observed = json.loads(evidence.read_bytes())
+            spec["rsp"] = observed.get("rsp", {})
+            spec["tasks"] = observed.get("tasks", [])
+            spec["relocation"] = mapping = observed.get("relocation")
         if not ipl3 and evidence.exists():
             spec["fetch_page"] = json.loads(evidence.read_bytes())
             mapping = mapped_window(entry, len(data), spec["fetch_page"])
     blocks = discover(entry, data[HEADER_SIZE:] if ipl3 else data, mapping, ipl3=ipl3)
+    application = None
+    image = b""
     info = summary(blocks)
     result = dict(sha256=meta["sha256"], game_code=meta["game_code"], revision=meta["revision"],
                   handoff=handoff, entry=hex(entry), load_bytes=len(data),
                   blocks=info["blocks"], mapped_words=info["mapped_words"])
     if ipl3:
         result["ipl3_sha256"] = hashlib.sha256(data[HEADER_SIZE:]).hexdigest()
+        result["pif"] = profile
+        if mapping and len(cart) >= 4:
+            app = int(meta["entry_point"], 16)
+            if app < mapping[0] + mapping[2]:
+                raise ValueError("Overlapping application transfer")
+            spec["roots"] = observed.get("roots", [])
+            image, modules = module_image(app, cart, observed.get("modules", []))
+            spec["modules"] = modules
+            result["modules"] = [hex(m[0]) for m in modules]
+            spec["vectors"] = vector_stubs(app, image[:modules[0][0]-app] if modules else image)
+            application = discover(app, image, roots=spec["roots"] + spec["vectors"], modules=modules)
+            spec["application"] = summary(application)
+            result["application_words"] = spec["application"]["mapped_words"]
     if action == "analyze":
         result["analysis"] = info
         return 0, result
-    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping)
-    if mapping:
+    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image)
+    if mapping and not ipl3:
         result["fetch_page"] = spec["fetch_page"]
+    if ipl3:
+        result["rsp_words"] = len(spec.get("rsp", {}))
+        result["relocation"] = mapping
     result.update(preparation=exe.parent.name, reused=reused)
     if action == "prepare":
         return 0, result
-    native = subprocess.run([exe], input=data, stdout=subprocess.PIPE, timeout=15, cwd=exe.parent)
+    native = subprocess.run([exe], input=data + imem + cart, stdout=subprocess.PIPE, timeout=20, cwd=exe.parent)
     if native.returncode not in (0, 3):
         raise ValueError(f"Native probe failed with exit code {native.returncode}")
     stop = result["execution"] = json.loads(native.stdout)
     # A stopped process can supply evidence for a later offline build. Never
     # compile inside a session or resume it with a modified dispatch table.
+    if ipl3 and boot_evidence(stop, data, observed, application, len(image), cart):
+        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+            staged = Path(tmp) / "boot.json"
+            staged.write_text(json.dumps(observed), encoding="ascii")
+            staged.replace(evidence)
+        result["new_mapping_for_next_preparation"] = True
     if (not ipl3 and not mapping and "fetch_page" in stop and
             0 <= int(stop["detail"], 16) - (entry - 0x80000000) < len(data)):
         mapped_window(entry, len(data), stop["fetch_page"])
@@ -155,14 +349,29 @@ def probe(action, path, *, ipl3=False):
     return native.returncode, result
 
 
+def run_passes(action, path, *, ipl3=False, pif=None, passes=1):
+    if not 1 <= passes <= 32 or (passes != 1 and action != "run"):
+        raise ValueError("Use --passes 1..32 with run only")
+    for count in range(1, passes + 1):
+        status, result = probe(action, path, ipl3=ipl3, pif=pif)
+        if not result.get("new_mapping_for_next_preparation"):
+            break
+    if passes > 1:
+        result["passes"] = count
+    return status, result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["analyze", "prepare", "run"])
     parser.add_argument("rom", type=Path)
     parser.add_argument("--ipl3", action="store_true", help="start with the original IPL3 in SP DMEM")
+    parser.add_argument("--pif", type=Path, help="use the verified IPL2 IMEM handoff from a local PIF dump")
+    parser.add_argument("--passes", type=int, default=1, help="limit offline restarts after new evidence (1..32)")
     args = parser.parse_args()
     try:
-        status, result = probe(args.action, args.rom, ipl3=args.ipl3)
+        status, result = run_passes(
+            args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes)
         print(json.dumps(result, sort_keys=True))
         return status
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

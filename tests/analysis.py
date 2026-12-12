@@ -1,4 +1,5 @@
 """Offline discovery and source-lock regressions. Does not fetch tools or run native code."""
+import hashlib
 import json
 from pathlib import Path
 import struct
@@ -10,6 +11,8 @@ from homebrew.bands import ENTRY, TEXT
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mips
+import aot
+import rsp
 from bootstrap_aot import LOCK, validate_sources
 
 
@@ -73,6 +76,55 @@ class Discovery(unittest.TestCase):
         for field in ("license", "commit", "sha256", "license_sha256", "license_file"):
             with self.assertRaises(ValueError):
                 validate_sources([dict(sources[0], **{field: "invalid"}), *sources[1:]])
+
+    def test_bounded_observations(self):
+        for pc in (ENTRY - 4, ENTRY + 2, ENTRY + len(TEXT)):
+            with self.assertRaises(ValueError):
+                mips.discover(ENTRY, TEXT, roots=[pc])
+        with self.assertRaises(ValueError):
+            mips.discover(mips.IPL3_ENTRY, bytes([1]) * 4032, (ENTRY, 4032, 4), ipl3=True)
+        for table in ({1: 0}, {4096: 0}, {0: -1}, {0: 1 << 32}):
+            with self.assertRaises(ValueError):
+                rsp.generate_rsp(table)
+        obs = {}
+        stop = dict(detail="0x0", reason="unprepared RSP code")
+        self.assertTrue(aot.boot_evidence(dict(stop, observed_imem=[13]), b"", obs))
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            aot.boot_evidence(dict(stop, observed_imem=[0]), b"", obs)
+
+    def test_overlapping_predecessor_and_delay(self):
+        # One path lands on the instruction executed in another jump's slot.
+        blocks = analyze(0x11000002, 0, 0x10000002, 0x2402002a, 13, 13)
+        self.assertEqual(blocks[ENTRY+8].slot, blocks[ENTRY+12].body[0])
+        self.assertEqual(blocks[ENTRY+12].stop, "breakpoint")
+
+    def test_vector_candidates(self):
+        words = [0x3c1a8000, 0x275a0600, 0x03400008, 0]
+        self.assertEqual(mips.vector_stubs(ENTRY, struct.pack(">4I", *words)), [ENTRY])
+        for index, value in enumerate((0x3c008000, 0x275b0600, 0x0340f809, 0x24020001)):
+            changed = words.copy()
+            changed[index] = value
+            self.assertEqual(mips.vector_stubs(ENTRY, struct.pack(">4I", *changed)), [])
+
+    def test_module_recovery(self):
+        # Literal bytes followed by overlapping short and long copies.
+        data = b"abcd" * 16
+        compressed = b"Yaz0" + struct.pack(">I8x", 64) + bytes.fromhex("f0 61626364 2003 0003 26")
+        cart = bytes(128) + compressed
+        self.assertEqual(aot.decode_yaz0(cart, 128), data)
+        for malformed in (compressed[:-1], compressed[:16] + bytes(4), compressed[:-1] + b"z"):
+            with self.assertRaises(ValueError):
+                aot.decode_yaz0(malformed, 0)
+        header = struct.pack(">8xI", ENTRY)
+        observation = {}
+        stop = dict(reason="changed application code", pc=hex(ENTRY + 16), dma_sources=[[0, len(cart)]],
+                    code_sha256=hashlib.sha256(data).hexdigest())
+        self.assertTrue(aot.boot_evidence(stop, header, observation, None, len(cart), cart))
+        self.assertEqual(aot.module_image(ENTRY, cart, observation["modules"])[0], bytes(16) + data)
+        with self.assertRaisesRegex(ValueError, "identity"):
+            aot.module_image(ENTRY, cart.replace(b"abcd", b"abce"), observation["modules"])
+        stop["dma_sources"][0][1] += len(compressed)
+        self.assertFalse(aot.boot_evidence(stop, header, {}, None, len(cart), cart + compressed))
 
 
 if __name__ == "__main__":

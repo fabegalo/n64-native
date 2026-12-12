@@ -3,7 +3,8 @@ import hashlib
 import subprocess
 
 from bootstrap_aot import GENERATOR
-from mips import HEADER_SIZE, IPL3_ENTRY, signed
+from mips import HEADER_SIZE, IPL3_ENTRY, WINDOW, signed
+from rsp import generate_rsp
 
 
 def mask(regs):
@@ -15,11 +16,17 @@ def enter(pc, reads=(), dest=0):
 
 
 def transfer(block, slot):
+    slot = "MACHINE.in_slot = true; " + slot + " MACHINE.in_slot = false;"
     ins = block.control
     kind = ins.control()
     rs, rt = f"ctx->r{ins.rs}", f"ctx->r{ins.rt}"
     fallthrough = f"0x{ins.pc+8:08x}u"
-    if kind == "branch":
+    if kind == "bc1":
+        yield enter(ins.pc) + " MACHINE.check_fp();"
+        yield f"const bool taken = MACHINE.fp_condition() == {ins.rt & 1};"
+        yield ("if (taken) { " + slot + " }") if ins.rt & 2 else slot
+        yield f"next = taken ? 0x{block.target:08x}u : {fallthrough};"
+    elif kind == "branch":
         op = ins.op & 15
         reads = (ins.rs, ins.rt) if op in (4, 5) else (ins.rs,)
         cond = {4: f"{rs} == {rt}", 5: f"{rs} != {rt}", 6: f"int64_t({rs}) <= 0",
@@ -31,7 +38,7 @@ def transfer(block, slot):
         yield f"next = taken ? 0x{block.target:08x}u : {fallthrough};"
     else:
         indirect = kind in ("jr", "jalr")
-        link = 31 if kind == "jal" else ins.rd if kind == "jalr" else 0
+        link = 31 if kind in ("jal", "bal") else ins.rd if kind == "jalr" else 0
         yield enter(ins.pc, (ins.rs,) if indirect else (), link)
         if indirect:
             yield f"const gpr target = {rs};"
@@ -45,31 +52,64 @@ def transfer(block, slot):
             yield f"next = 0x{block.target:08x}u;"
 
 
-def generate(work, entry, data, blocks, mapping=None):
+def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,
+             application=None, vectors=(), image=b"", modules=(), tasks=()):
     skip = HEADER_SIZE if entry == IPL3_ENTRY else 0
-    funcs, hooks, cases, protection = [[], []], [], [], []
+    funcs, hooks, cases, protection = [[], [], []], [], [], []
+    app = None
+    if application:
+        app = int.from_bytes(data[8:12], "big")
+        if any(blocks[pc].stop != "target outside aligned initial load" for pc in blocks.keys() & application.keys()):
+            raise ValueError("Conflicting load addresses")
+        blocks = {**blocks, **application}
+        protection.append(f"state.app_entry = {app}u; state.app_size = {min(WINDOW, len(cart))}u;")
+        for start, length, digest in modules:
+            protection.append(f'state.modules.push_back({{{start}u, {length}u, "{digest}"}});')
+    shared = {b.slot.pc for b in blocks.values() if b.slot and b.slot.pc in blocks}
+    emitted = set()
     if mapping:
         va, offset, length = mapping
-        protection.append(f"state.mapped_start = {va}u; state.mapped_size = {length}u; "
-                          f"state.mapped_physical = {entry - 0x80000000 + offset}u;")
+        if skip:
+            protection.append(f"state.expect_copy({va}u, {offset + skip}u, {length}u);")
+        else:
+            protection.append(f"state.mapped_start = {va}u; state.mapped_size = {length}u; "
+                              f"state.mapped_physical = {entry - 0x80000000 + offset}u;")
 
     def mapped(pc):
         return bool(mapping and va <= pc < va + length)
 
+    def in_app(pc):
+        return app is not None and app <= pc < app + len(image)
+
     def scalar_span(instructions):
         start = instructions[0].pc
         name = f"span_{start:08x}"
-        funcs[mapped(start)].append(f'{{name="{name}",vram={start},size={len(instructions)*4}}}')
+        if start in emitted:
+            if start not in shared or len(instructions) != 1:
+                raise ValueError("Unexpected overlapping scalar span")
+            return f"{name}(state.ram.data(), ctx);"
+        emitted.add(start)
+        funcs[2 if in_app(start) else mapped(start)].append(f'{{name="{name}",vram={start},size={len(instructions)*4}}}')
         for ins in instructions:
             guard = enter(ins.pc, *ins.operands())
             if ins.op in (40, 41, 43):
                 guard = enter(ins.pc, [ins.rs]) + f" MACHINE.store_source({ins.rt});"
             if ins.op == 8:
                 guard += f" MACHINE.check_add(ctx->r{ins.rs}, {signed(ins.imm)});"
+            if ins.op == 13:
+                guard = enter(ins.pc, (), ins.rt) + f" MACHINE.before_ori({ins.rs}, {ins.imm});"
+            if ins.op == 12:
+                guard = enter(ins.pc, (), ins.rt) + f" MACHINE.mask_source({ins.rs}, {ins.imm});"
+            if ins.op == 0 and ins.fn == 0x25 and ins.rs and ins.rt:
+                guard = enter(ins.pc, (), ins.rd) + f" MACHINE.or_sources({ins.rs}, {ins.rt});"
+            if ins.op == 0 and ins.fn == 0x25 and not (ins.rs and ins.rt):
+                guard = enter(ins.pc, (), ins.rd) + f" MACHINE.move_source({ins.rs or ins.rt});"
             hooks.append(f'{{func="{name}",before_vram={ins.pc},text="{guard}"}}')
         return f"{name}(state.ram.data(), ctx);"
 
     def span(instructions):
+        if len(instructions) > 1 and instructions[0].pc in shared:
+            return span(instructions[:1]) + " " + span(instructions[1:])
         # The pinned generator emits "0 = expr" for writes to $zero. Discard the
         # result while retaining the bus read or possible arithmetic exception.
         parts, run = [], []
@@ -78,22 +118,51 @@ def generate(work, entry, data, blocks, mapping=None):
             add = ins.op == 0 and ins.fn == 0x20
             # Upstream stack analysis assumes a nonnegative, word-aligned frame offset.
             stack = ins.rs == 29 and ins.op in (35, 43) and (signed(ins.imm) < 0 or ins.imm % 4)
-            if (not add and not stack and ins.op not in (16, 34, 38, 42, 46)
+            hilo = ins.op == 0 and ins.fn in (0x10, 0x11, 0x12, 0x13, 0x18, 0x19, 0x1a, 0x1b, 0x1d, 0x1f)
+            if (not add and not stack and not hilo and ins.op not in (16, 17, 34, 38, 42, 46, 47, 49, 53, 55, 57, 61, 63)
                     and (dest or not ins.word or ins.op in (40, 41, 43))):
                 run.append(ins)
                 continue
             if run:
                 parts.append(scalar_span(run))
                 run = []
-            if stack:
-                address = f"ctx->r29 + gpr({signed(ins.imm)})"
-                parts.append(enter(ins.pc, [29], dest))
-                if ins.op == 43:
+            if hilo:
+                parts.append(enter(ins.pc, reads, dest))
+                if ins.fn in (0x10, 0x12):
+                    if dest:
+                        parts.append(f"ctx->r{dest} = MACHINE.product({int(ins.fn == 0x10)});")
+                    continue
+                if ins.fn in (0x11, 0x13):
+                    reg = "hi" if ins.fn == 0x11 else "lo"
+                    parts.append(f"ctx->{reg} = ctx->r{ins.rs}; MACHINE.{reg}_known = true;")
+                    continue
+                if ins.fn in (0x1a, 0x1b):
+                    typ = "int32_t" if ins.fn == 0x1a else "uint32_t"
+                    parts.append(f"MACHINE.divide({typ}(ctx->r{ins.rs}), {typ}(ctx->r{ins.rt}));")
+                    continue
+                if ins.fn in (0x18, 0x19):
+                    typ = "int32_t" if ins.fn == 0x18 else "uint32_t"
+                    parts.append(f"{{ gpr p = gpr({typ}(ctx->r{ins.rs})) * {typ}(ctx->r{ins.rt}); "
+                                 "ctx->hi = gpr(int32_t(p >> 32)); ctx->lo = gpr(int32_t(p)); }")
+                else:
+                    op = "DMULTU" if ins.fn == 0x1d else "DDIVU"
+                    if op == "DDIVU":
+                        parts.append(f'if (!ctx->r{ins.rt}) MACHINE.halt("zero unsigned divisor");')
+                    parts.append(f"{op}(ctx->r{ins.rs}, ctx->r{ins.rt}, &ctx->lo, &ctx->hi);")
+                parts.append("MACHINE.hi_known = MACHINE.lo_known = true;")
+                continue
+            if stack or ins.op in (47, 55, 63):
+                address = f"ctx->r{ins.rs} + gpr({signed(ins.imm)})"
+                parts.append(enter(ins.pc, [ins.rs], dest))
+                typ = "uint64_t" if ins.op in (55, 63) else "int32_t"
+                if ins.op == 47:
+                    parts.append(f"MACHINE.cache_hit({address}, {ins.rt});")
+                elif ins.op in (43, 63):
                     parts.append(f"MACHINE.store_source({ins.rt}); "
-                                 f"MACHINE.write<int32_t>({address}, int32_t(ctx->r{ins.rt}));")
+                                 f"MACHINE.write<{typ}>({address}, {typ}(ctx->r{ins.rt}));")
                 else:
                     assign = f"ctx->r{dest} = " if dest else ""
-                    parts.append(f"{assign}MACHINE.read<int32_t>({address});")
+                    parts.append(f"{assign}MACHINE.read<{typ}>({address});")
                 continue
             if add:
                 parts.append(enter(ins.pc, reads, dest))
@@ -103,11 +172,47 @@ def generate(work, entry, data, blocks, mapping=None):
             if ins.op == 16:
                 parts.append(enter(ins.pc, (), dest))
                 if ins.rs == 16:
-                    parts.append("MACHINE.tlb_write();")
+                    operation = {1: "read", 2: "write", 8: "probe"}[ins.fn]
+                    parts.append(f"MACHINE.tlb_{operation}();")
                 elif ins.rs == 4:
                     parts.append(f"MACHINE.write_cp0({ins.rd}, {ins.rt}, ctx->r{ins.rt});")
                 elif dest:
-                    parts.append(f"ctx->r{ins.rt} = MACHINE.read_entry_hi();")
+                    parts.append(f"ctx->r{ins.rt} = MACHINE.read_cp0({ins.rd});")
+                continue
+            if ins.op in (49, 53, 57, 61) or (ins.op == 17 and ins.rs in (0, 4)):
+                parts.append(enter(ins.pc, reads, dest) + " MACHINE.check_fp();")
+                reg = ins.rd if ins.op == 17 else ins.rt
+                width = 64 if ins.op in (53, 61) else 32
+                args = f"{reg}, ctx->f{reg}, ctx->f{reg & ~1}"
+                addr = f"ctx->r{ins.rs} + gpr({signed(ins.imm)})"
+                if ins.op in (49, 53) or (ins.op == 17 and ins.rs == 4):
+                    value = f"ctx->r{ins.rt}" if ins.op == 17 else f"MACHINE.read<uint{width}_t>({addr})"
+                    parts.append(f"MACHINE.set_fp<{width}>({args}, {value});")
+                else:
+                    value = f"MACHINE.get_fp<{width}>({args})"
+                    if ins.op != 17:
+                        parts.append(f"MACHINE.write<uint{width}_t>({addr}, {value});")
+                    elif dest:
+                        parts.append(f"ctx->r{dest} = gpr(int32_t({value}));")
+                continue
+            if ins.op == 17 and ins.rs in (16, 20):
+                parts.append(enter(ins.pc) + " MACHINE.check_fp();")
+                values = [f"MACHINE.get_fp<32>({r}, ctx->f{r}, ctx->f{r & ~1})" for r in (ins.rd, ins.rt)]
+                fd = ins.word >> 6 & 31
+                if ins.fn in (0x32, 0x3c, 0x3e):
+                    parts.append(f"MACHINE.compare_single<{ins.fn}>({values[0]}, {values[1]});")
+                elif ins.fn == 33:
+                    parts.append(f"MACHINE.set_fp<64>({fd}, ctx->f{fd}, ctx->f{fd & ~1}, "
+                                 f"std::bit_cast<uint64_t>(double(MACHINE.finite_single({values[0]}))));")
+                else:
+                    arg = ", " + values[1] if ins.fn in (0, 1, 2, 3) else ""
+                    parts.append(f"MACHINE.set_fp<32>({fd}, ctx->f{fd}, ctx->f{fd & ~1}, "
+                                 f"MACHINE.single<{ins.fn}>({values[0]}{arg}));")
+                continue
+            if ins.op == 17:
+                parts.append(enter(ins.pc, reads, dest) + " MACHINE.check_fp();")
+                assign = f"ctx->r{dest} = " if dest else ""
+                parts.append(f"{assign}MACHINE.fpu_control({int(ins.rs == 6)}, ctx->r{ins.rt});")
                 continue
             if ins.op in (34, 38, 42, 46):
                 store = ins.op in (42, 46)
@@ -136,7 +241,11 @@ def generate(work, entry, data, blocks, mapping=None):
         if block.body:
             cases.append(span(block.body))
         extent = len(block.body) * 4
-        if block.control:
+        if block.control and block.control.control() == "eret":
+            extent += 4
+            cases.append(enter(block.end))
+            cases.append("next = MACHINE.exception_return();")
+        elif block.control:
             extent += 8
             cases.extend(transfer(block, span([block.slot])))
         elif block.stop:
@@ -149,7 +258,7 @@ def generate(work, entry, data, blocks, mapping=None):
                 cases.append(f'MACHINE.halt("{block.stop}");')
         else:
             cases.append(f"next = 0x{block.end:08x}u;")
-        if extent:
+        if extent and not in_app(block.start) and not (skip and mapped(block.start)):
             address = entry + offset + block.start - va if mapped(block.start) else block.start
             protection.append(f"state.protect(0x{address:08x}u, {extent});")
         cases.append("}" if block.stop else "return next; }")
@@ -163,21 +272,27 @@ def generate(work, entry, data, blocks, mapping=None):
 
     symbols = section("initial", entry, skip, len(data) - skip, funcs[0])
     if funcs[1]:
-        symbols += section("mapped", va, offset, length, funcs[1])
+        symbols += section("mapped", va, offset + skip, length, funcs[1])
+    if funcs[2]:
+        symbols += section("application", app, len(data), len(image), funcs[2])
     files = {"symbols.toml": symbols,
              "recomp.toml": '[input]\nrom_file_path="image.bin"\nsymbols_file_path="symbols.toml"\n'
-                            'output_func_path="generated"\nfunctions_per_output_file=4096\n'
+                            'output_func_path="generated"\nfunctions_per_output_file=32768\n'
                             '[patches]\nhook=[\n' + ",\n".join(hooks) + "\n]\n"}
     for name, text in files.items():
         (work / name).write_text(text, encoding="ascii")
-    (work / "image.bin").write_bytes(data)
+    (work / "image.bin").write_bytes(data + image if app else data)
     subprocess.run([GENERATOR, "recomp.toml"], cwd=work, stdout=subprocess.DEVNULL, check=True, timeout=60)
     generated = work / "generated/funcs_0.c"
     if generated.read_bytes().count(b"MACHINE.enter(") != len(hooks) or (work / "generated/funcs_1.c").exists():
         raise ValueError("Incomplete N64Recomp output")
-    program = ['#include "generated/funcs_0.c"', *cases, 'static void execute(n64::Machine& state) {',
-               f'state.load(0x{entry:08x}u, {len(data)}, "{hashlib.sha256(data).hexdigest()}");',
+    payload = data + imem
+    program = ['#include "generated/funcs_0.c"', *generate_rsp(rsp_words or {}, tasks), *cases,
+               'static void execute(n64::Machine& state) {',
+               f'state.load(0x{entry:08x}u, {len(payload)}, {len(cart)}, "{hashlib.sha256(payload+cart).hexdigest()}");',
+               *([f"state.r22 = {boot_flag}; state.known |= 1u << 22;"] if boot_flag is not None else []),
                *protection, f'uint32_t next = 0x{entry:08x}u;',
-               'for (;;) { switch (next) {', *dispatch,
-               'default: state.halt("unresolved native target", next);', '} } }']
+               'for (;;) { try { switch (next) {', *dispatch,
+               'default: state.halt("unresolved native target", next);', '} } catch (n64::ExceptionVector) {',
+               'next = state.select_vector({' + ','.join(f'{pc}u' for pc in vectors) + '});', '} } }']
     (work / "program.inc").write_text("\n".join(program), encoding="ascii")

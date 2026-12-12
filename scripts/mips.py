@@ -1,9 +1,10 @@
 """Conservative offline reachability for the initial cartridge load. No guest interpreter."""
 from collections import deque
 from dataclasses import dataclass
+import re
 import struct
 
-WORD_LIMIT = 2048
+WORD_LIMIT = 16384
 WINDOW = 1024 * 1024
 RAM_SIZE = 4 * 1024 * 1024
 IPL3_ENTRY = 0xa4000040
@@ -47,27 +48,53 @@ class Insn:
     def operands(self):
         """Read registers and destination for validated scalar and TLB instructions."""
         if self.op == 16:
-            if self.word == 0x42000002:
+            if self.word in (0x42000001, 0x42000002, 0x42000008):
                 return (), 0
             if not self.word & 0x7ff:
-                if self.rs == 0 and self.rd == 10:
+                if self.rs == 0 and self.rd in (0, 2, 3, 5, 9, 10, 12, 13, 14):
                     return (), self.rt
-                if self.rs == 4 and self.rd in (0, 2, 3, 5, 9, 10, 11, 13):
+                if self.rs == 4 and self.rd in (0, 2, 3, 5, 9, 10, 11, 12, 13, 14, 28, 29):
                     return (self.rt,), 0
+        if self.op == 17 and not self.word & 0x7ff:
+            if self.rs == 0 or (self.rs == 2 and self.rd == 31):
+                return (), self.rt
+            if self.rs == 4 or (self.rs == 6 and self.rd == 31):
+                return (self.rt,), 0
+        if self.op == 17 and self.rs == 16 and (self.word & 0x7ff) in (0x32, 0x3c, 0x3e):
+            return (), 0
+        if self.op == 17 and ((self.rs == 16 and self.fn in (0, 1, 2, 3)) or
+                              (self.rt == 0 and (self.rs, self.fn) in ((20, 32), (16, 36), (16, 13), (16, 33)))):
+            return (), 0
         if self.op == 0:
-            if self.fn in (0, 2, 3) and not self.rs:
+            if self.fn in (0x10, 0x12) and not (self.rs or self.rt or self.word & 0x7c0):
+                return (), self.rd
+            if self.fn in (0x11, 0x13) and not self.word & 0x1fffc0:
+                return (self.rs,), 0
+            if self.fn in (0x18, 0x19, 0x1a, 0x1b, 0x1d, 0x1f) and not self.word & 0xffc0:
+                return (self.rs, self.rt), 0
+            if self.fn in (4, 6, 7) and not self.word & 0x7c0:
+                return (self.rs, self.rt), self.rd
+            if self.fn in (0, 2, 3, 0x38, 0x3a, 0x3b, 0x3c, 0x3e, 0x3f) and not self.rs:
                 return (self.rt,), self.rd
             if self.fn in (0x20, 0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2a, 0x2b, 0x2d, 0x2f) and not self.word & 0x7c0:
                 return (self.rs, self.rt), self.rd
         if self.op == 15 and not self.rs:
             return (), self.rt
-        if self.op in (8, 9, 10, 11, 12, 13, 14, 25, 32, 33, 34, 35, 36, 37, 38):
+        if self.op in (8, 9, 10, 11, 12, 13, 14, 25, 32, 33, 34, 35, 36, 37, 38, 55):
             return (self.rs,), self.rt
-        if self.op in (40, 41, 42, 43, 46):
+        if self.op == 47 and self.rt in (0, 1, 8, 9, 0x10, 0x11, 0x15, 0x19):
+            return (self.rs,), 0
+        if self.op in (49, 53, 57, 61):
+            return (self.rs,), 0
+        if self.op in (40, 41, 42, 43, 46, 63):
             return (self.rs, self.rt), 0
         return None
 
     def control(self):
+        if self.word == 0x42000018:
+            return "eret"
+        if self.op == 17 and self.rs == 8 and self.rt <= 3:
+            return "bc1"
         if self.op == 0 and self.fn in (8, 9) and not self.rt and not self.word & 0x7c0:
             if self.fn == 8 and not self.rd:
                 return "jr"
@@ -75,6 +102,8 @@ class Insn:
                 return "jalr"
         if self.op in (2, 3):
             return "j" if self.op == 2 else "jal"
+        if self.op == 1 and self.rs == 0 and self.rt == 17:
+            return "bal"
         if self.op in (4, 5, 20, 21) or (self.op in (6, 7, 22, 23) and self.rt == 0):
             return "branch"
         if self.op == 1 and self.rt in (0, 1, 2, 3):
@@ -128,20 +157,44 @@ def mapped_window(entry, length, page):
     return va + begin - pa, begin - start, end - begin
 
 
-def discover(entry, data, mapping=None, *, ipl3=False):
+def vector_stubs(entry, data):
+    """Position-independent LUI, ADDIU/ORI, JR, NOP stubs for the common vector."""
+    matches = {}
+    for m in re.finditer(rb"\x3c.{9}\x00\x08\x00{4}", data, re.S):
+        if m.start() & 3:
+            continue
+        a, b, c, _ = (Insn(0, word) for word in struct.unpack_from(">4I", data, m.start()))
+        if not a.rs and a.rt and b.op in (9, 13) and b.rs == b.rt == a.rt and c.word == (a.rt << 21) | 8:
+            matches.setdefault(m.group(), entry + m.start())
+            if len(matches) > 8:
+                raise ValueError("Too many candidate exception vectors")
+    return list(matches.values())
+
+
+def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=()):
     if ipl3:
-        if entry != IPL3_ENTRY or len(data) != DMEM_SIZE - HEADER_SIZE or not any(data) or mapping:
+        if entry != IPL3_ENTRY or len(data) != DMEM_SIZE - HEADER_SIZE or not any(data):
             raise ValueError("Missing or invalid cartridge IPL3")
+        if mapping:
+            va, offset, size = mapping
+            if ((va | offset | size) & 3 or not 0x80000000 <= va <= 0x80000000 + RAM_SIZE - DMEM_SIZE
+                    or offset < 0 or size < 4 or offset + size > len(data)):
+                raise ValueError("Invalid observed IPL3 relocation")
     elif entry & 3 or not 0x80000000 <= entry < 0x80000000 + RAM_SIZE:
         raise ValueError("Unsupported entry mapping for the diagnostic KSEG0 handoff")
-    elif not data or len(data) % 4 or len(data) > WINDOW or entry + len(data) > 0x80000000 + RAM_SIZE:
+    elif not data or len(data) % 4 or (len(data) > WINDOW and not modules) or entry + len(data) > 0x80000000 + RAM_SIZE:
         raise ValueError("Invalid initial cartridge load extent")
-    pending = deque([entry])
+    if (len(roots) > 32 or any(type(pc) is not int or pc & 3 or
+                               not entry <= pc < entry + len(data) for pc in roots)):
+        raise ValueError("Invalid observed application targets")
+    pending = deque([entry, *roots])
     blocks, covered, slots = {}, set(), set()
-    leaders = {entry}
+    leaders = set(pending)
 
     def read(pc):
         if not pc & 3 and entry <= pc < entry + len(data):
+            if modules and pc >= modules[0][0] and not any(a <= pc < a+n for a, n, _ in modules):
+                return None
             return Insn(pc, struct.unpack_from(">I", data, pc - entry)[0])
         if mapping and not pc & 3 and mapping[0] <= pc < mapping[0] + mapping[2]:
             return Insn(pc, struct.unpack_from(">I", data, pc - mapping[0] + mapping[1])[0])
@@ -184,17 +237,25 @@ def discover(entry, data, mapping=None, *, ipl3=False):
             if not kind:
                 block.stop = ins.reason()
                 break
+            if kind == "eret":
+                block.control = ins
+                break
             if len(covered) >= WORD_LIMIT:
                 block.stop = "static discovery limit"
                 break
             slot = read(pc + 4)
-            if not slot or slot.operands() is None or pc + 4 in covered:
+            if not slot or slot.operands() is None:
                 block.stop = "unsupported or missing delay slot"
                 break
-            covered.add(pc + 4)
-            slots.add(pc + 4)
+            if pc + 4 in covered:
+                # A different predecessor has already discovered this word
+                # as ordinary code. Keep both entry semantics.
+                leaders.add(pc + 4)
+            else:
+                covered.add(pc + 4)
+                slots.add(pc + 4)
             block.control, block.slot = ins, slot
-            if kind == "branch":
+            if kind in ("branch", "bal", "bc1"):
                 block.target = pc + 4 + 4 * signed(ins.imm)
             elif kind in ("j", "jal"):
                 block.target = ((pc + 4) & 0xf0000000) | (ins.word & 0x3ffffff) << 2
@@ -203,7 +264,7 @@ def discover(entry, data, mapping=None, *, ipl3=False):
             equal = ins.rs == ins.rt and ins.op in (4, 5, 20, 21)
             if not equal or ins.op in (4, 20):
                 follow(block.target)
-            if kind in ("jal", "jalr") or (kind == "branch" and (not equal or ins.op in (5, 21))):
+            if kind in ("jal", "jalr", "bal", "bc1") or (kind == "branch" and (not equal or ins.op in (5, 21))):
                 follow(pc + 8)
             break
 
@@ -227,7 +288,7 @@ def discover(entry, data, mapping=None, *, ipl3=False):
 
 
 def summary(blocks):
-    words = sum(len(b.body) + 2 * bool(b.control) for b in blocks.values())
+    words = sum(len(b.body) + bool(b.control) + bool(b.slot) for b in blocks.values())
     return dict(blocks=len(blocks), mapped_words=words,
                 calls=[hex(b.target) for b in blocks.values() if b.control and
                        b.control.control() in ("jal", "jalr") and b.target is not None],

@@ -2,11 +2,15 @@
 
 #include "recomp.h"
 #include "sha256.hpp"
+#include "rdram.hpp"
+#include "rsp.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstdint>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -21,6 +25,8 @@
 #endif
 
 namespace n64 {
+struct ExceptionVector {};
+
 struct Halt {
     const char* reason;
     uint32_t detail;
@@ -31,10 +37,40 @@ struct Machine : recomp_context {
     static constexpr uint32_t sp_base = 0x04000000;
     static constexpr uint32_t dmem_size = 4096;
     static constexpr uint32_t memory_size = ram_size + 2 * dmem_size;
+    static constexpr uint32_t absent = 0x00800000;
     static constexpr uint32_t max_steps = 2'000'000;
-    enum : uint8_t { present = 1, code = 2, written = 4 };
+    static constexpr uint32_t boot_steps = 80'000'000;
+    enum : uint8_t { present = 1, code = 2, written = 4, invalidated = 8,
+                     executed = 16, stale = 32, pif_token = 64 };
     std::vector<uint8_t> ram, flags;
-    std::array<uint32_t, 3> vi{};
+    std::vector<uint8_t> cartridge;
+    bool boot = false;
+    struct {
+        uint32_t dram = 0, bus = 0, length = 0, remaining = 0, transferred = 0;
+        bool interrupt = false;
+        std::array<uint32_t, 8> timing{};
+    } pi;
+    std::array<uint32_t, 3> ai{};
+    uint32_t mi_mask = 0, si_status = 0;
+    bool dp_interrupt = false, ai_interrupt = false, pif_terminated = false;
+    uint32_t pif_gprs = 0;
+    bool pending_pif = false, store_pif = false;
+    uint32_t dp_clock_start = 0, dp_tmem_busy = 0;
+    uint32_t app_entry = 0, app_size = 0, app_started = 0;
+    struct Module {
+        uint32_t base, size;
+        std::string_view hash;
+        std::vector<uint8_t> code;
+    };
+    std::vector<Module> modules;
+    uint32_t module_start = 0, modules_checked = 0;
+    struct Source { uint32_t begin, end; };
+    std::array<Source, 16> dma_sources{};
+    uint32_t source_count = 0;
+    std::array<uint32_t, 14> vi{};
+    uint32_t vi_fields = 0, count_epoch = 0;
+    uint64_t vi_phase = 0;
+    bool vi_interrupt = false;
     unsigned vi_mask = 0;
     uint32_t pc = 0, retired = 0, known = 1, pending = 0;
     uint32_t stores = 0, zero_words = 0, first_zero = 0, zero_end = 0;
@@ -48,11 +84,24 @@ struct Machine : recomp_context {
     };
     std::array<Entry, 32> tlb{};
     Entry latch;
+    bool unknown_asid = false;
     Field index_register, count_write, compare, software_interrupts;
+    Field fcsr, epc;
+    uint32_t vector_source = 0, cause = 0, fp_faults = 0, interrupts_taken = 0, returns = 0;
+    bool in_slot = false;
+    uint64_t fp_known = 0;
+    uint32_t absent_reads = 0, absent_writes = 0, opaque_loads = 0;
+    uint32_t discarded_words = 0, cache_ops = 0;
+    bool hi_known = false, lo_known = false;
     std::optional<bool> timer_pending;
-    std::array<Field, 4> ri{};
+    std::array<Field, 5> ri{};
+    Rdram rdram;
+    Rsp sp;
+    Field tag_lo, tag_hi;
     Field mi_repeat_length, dram_delay, dram_id, dram_refresh_row;
     uint32_t mapped_start = 0, mapped_size = 0, mapped_physical = 0, fetch_size = 0;
+    std::vector<uint8_t> relocated;
+    uint32_t relocated_base = 0;
 
     Machine() : recomp_context{}, ram(memory_size), flags(memory_size) {}
 
@@ -60,32 +109,493 @@ struct Machine : recomp_context {
         throw Halt{why, detail};
     }
 
+    void check_store(uint32_t offset) {
+        if (!(flags[offset] & code)) return;
+        const uint32_t word = offset & ~3u;
+        const bool completed_ipl = app_started && word + 0x80000000u - relocated_base < relocated.size();
+        // A caller may reclaim a returned module's memory. Invalidate the
+        // old translation and reject any later fetch from the changed word.
+        auto* owner = loaded_module(0x80000000u + word);
+        const bool released = owner && !owner->code.empty() && pc - owner->base >= owner->size;
+        if ((flags[word] & executed) && !completed_ipl && !released && (offset < ram_size || pc >= 0xa4000000))
+            memory_fault("write to translated code", offset);
+        // Static reachability includes calls into future overlays. Poison a
+        // speculative word as soon as its physical backing changes.
+        if (!(flags[word] & stale)) ++discarded_words;
+        flags[word] |= stale;
+    }
+
+    void mark_byte(uint32_t offset, uint8_t state) {
+        flags[offset] = (flags[offset] & stale) | state;
+    }
+
+    void step_rsp();
+
+    uint32_t interrupts() const {
+        return (sp.interrupt ? 1u : 0u) | (si_status & 0x1000 ? 2u : 0u)
+             | (ai_interrupt ? 4u : 0u) | (vi_interrupt ? 8u : 0u)
+             | (pi.interrupt ? 16u : 0u) | (dp_interrupt ? 32u : 0u);
+    }
+
+    void vi_tick() {
+        if (!vi[6] || !(vi[7] & 4095)) return;
+        // Fractional line phase for the NTSC diagnostic clock. No scanout
+        // or field presentation is inferred from register writes alone.
+        const auto period = (uint64_t(vi[7] & 4095) + 1) * 93'750'000;
+        vi_phase += 48'681'818;
+        if (vi_phase < period) return;
+        vi_phase -= period;
+        vi[4] += 2;
+        if (vi[4] >= vi[6]) {
+            ++vi_fields;
+            vi[4] = vi[0] & 0x40 ? vi_fields & 1 : 0;
+        }
+        if ((vi[4] >> 1) == (vi[3] >> 1)) vi_interrupt = true;
+    }
+
+    uint32_t sp_fetch(uint32_t address) const {
+        uint32_t word = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto index = ram_size + dmem_size + address + i;
+            require_byte(index);
+            word = (word << 8) | ram[index];
+        }
+        return word;
+    }
+
+    bool match_task(unsigned id, unsigned start, std::initializer_list<uint32_t> words) {
+        if (sp.image_base[sp.pc/4] != start || sp.image_end[sp.pc/4] != start + 4*words.size())
+            return false;
+        auto address = start;
+        for (auto word : words) {
+            if (sp_fetch(address) != word) return false;
+            address += 4;
+        }
+        std::fill_n(sp.variant.begin() + start/4, words.size(), uint8_t(id));
+        ++sp.image_matches;
+        return true;
+    }
+
+    uint32_t sp_load(uint32_t address) const {
+        uint32_t word = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto index = ram_size + ((address + i) & 4095);
+            require_byte(index);
+            word = (word << 8) | ram[index];
+        }
+        return word;
+    }
+
+    void sp_store(unsigned address, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto index = ram_size + ((address+i) & 4095);
+            check_store(index);
+            ram[index] = uint8_t(value >> (24-8*i));
+            mark_byte(index, present | written);
+        }
+    }
+
+    void sp_sqv(unsigned reg, unsigned address) {
+        if (address & 15) halt("unaligned RSP vector store", address);
+        for (unsigned i = 0; i < 8; i += 2)
+            sp_store(address+2*i, uint32_t(sp.v[reg][i]) << 16 | sp.v[reg][i+1]);
+    }
+
+    void sp_lqv(unsigned reg, unsigned address) {
+        if (address & 15) halt("unaligned RSP vector load", address);
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto index = ram_size + (address & 4095) + 2*i;
+            require_byte(index);
+            require_byte(index + 1);
+            sp.v[reg][i] = uint16_t(ram[index] << 8 | ram[index + 1]);
+        }
+    }
+
+    uint32_t sp_read(unsigned reg) {
+        switch (reg) {
+        case 0: return sp.local;
+        case 1: return sp.dram;
+        case 4: return sp.halted | (sp.broken << 1) | ((sp.remaining != 0) << 2) |
+                       (sp.single << 5) | (sp.on_break << 6) | (sp.signals << 7);
+        case 5: return 0; // The second DMA slot is never accepted while busy.
+        case 6: return sp.remaining != 0;
+        case 7: {
+            bool previous = sp.semaphore;
+            sp.semaphore = true;
+            return previous;
+        }
+        // No DP command submission is accepted by this probe. The command
+        // buffer remains ready, with no start/end pair or pending DMA.
+        case 11: return 1u << 7;
+        case 12: return uint32_t((uint64_t(retired - dp_clock_start) * 2 / 3) & 0xffffff);
+        default: halt("unsupported RSP register read", reg);
+        }
+    }
+
+    void sp_write(unsigned reg, uint32_t value) {
+        if (reg < 4 && sp.remaining) halt("queued SP DMA", reg);
+        switch (reg) {
+        case 0: sp.local = value & 0x1ff8; break;
+        case 1: sp.dram = value & 0xfffff8; break;
+        case 2: case 3:
+            sp.to_ram = reg == 3;
+            sp.load_start = sp.local & 4095;
+            sp.remaining = sp.length = (value & 0xff8) + 8;
+            sp.rows = 1 + ((value >> 12) & 255);
+            sp.skip = (value >> 20) & 0xff8;
+            break;
+        case 4: sp.control(value); break;
+        case 7: sp.semaphore = false; break;
+        case 11:
+            if (value & ~0x240u) halt("unsupported DP control", value);
+            if (value & 0x40) dp_tmem_busy = 0;
+            if (value & 0x200) dp_clock_start = retired;
+            break;
+        default: halt("unsupported RSP register write", reg);
+        }
+    }
+
+    void sp_tick() {
+        if (sp.remaining) {
+            if (sp.dram > ram_size - 8) halt("SP DMA outside RDRAM", sp.dram);
+            if (!sp.to_ram && sp.local >= 4096 && app_started) {
+                if (sp.rows != 1 || sp.load_start + sp.length > 4096)
+                    halt("unsupported IMEM DMA extent", sp.local);
+                for (unsigned i = (sp.local & 4095)/4; i < (sp.local & 4095)/4 + 2; ++i) {
+                    sp.variant[i] = 0;
+                    sp.image_base[i] = uint16_t(sp.load_start);
+                    sp.image_end[i] = uint16_t(sp.load_start + sp.length);
+                }
+            }
+            for (unsigned i = 0; i < 8; ++i) {
+                const auto mem = ram_size + sp.local + i;
+                const auto dram = sp.dram + i;
+                const auto dest = sp.to_ram ? dram : mem;
+                const auto src = sp.to_ram ? mem : dram;
+                check_store(dest);
+                ram[dest] = ram[src];
+                mark_byte(dest, flags[src] & present ? present | written : invalidated);
+            }
+            sp.local = (sp.local & 4096) | ((sp.local + 8) & 4095);
+            sp.dram += 8;
+            sp.remaining -= 8;
+            if (!sp.remaining) {
+                if (--sp.rows) {
+                    sp.remaining = sp.length;
+                    sp.dram += sp.skip;
+                } else ++sp.transfers;
+            }
+        }
+        if (!sp.halted) {
+            ++sp.ticks;
+            if (sp.bubble) sp.bubble = false;
+            else step_rsp();
+        }
+    }
+
+    uint32_t pending_ip() const {
+        return software_interrupts.value_or(0) | ((interrupts() & mi_mask) ? 0x400u : 0u)
+             | (timer_pending.value_or(false) ? 0x8000u : 0u);
+    }
+
+    [[noreturn]] void exception(uint32_t reason) {
+        if (!app_started || (status_reg & 0x400006)) halt("unsupported exception state", status_reg);
+        epc = pc - (in_slot ? 4 : 0);
+        cause = reason | (in_slot ? 0x80000000u : 0u);
+        status_reg |= 2;
+        started = in_slot = false; // The interrupted instruction did not retire.
+        if (reason) ++fp_faults;
+        else ++interrupts_taken;
+        throw ExceptionVector{};
+    }
+
+    void check_fp() {
+        if (!(status_reg & 0x20000000)) exception((1u << 28) | (11u << 2));
+    }
+
+    uint32_t select_vector(std::initializer_list<uint32_t> candidates) {
+        // Only reuse a position-independent, non-linking 16-byte trampoline
+        // when the guest has actually installed those exact instructions.
+        for (unsigned i = 0; i < 16; ++i) require_byte(0x180 + i);
+        for (auto candidate : candidates) {
+            const auto source = cartridge.begin() + dmem_size + (candidate - app_entry);
+            if (std::equal(ram.begin()+0x180, ram.begin()+0x190, source))
+                return vector_source = candidate;
+        }
+        halt("unprepared exception vector", 0x80000180);
+    }
+
+    Module* loaded_module(uint32_t address) {
+        if (!app_started || modules.empty() || address < modules.front().base) return nullptr;
+        for (auto& m : modules)
+            if (address - m.base < m.size) return &m;
+        return nullptr;
+    }
+
     N64_NOINLINE void enter(uint32_t address, uint32_t reads, uint32_t writes) {
         if (started) {
             ++retired;
+            pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;
             known = pending_bytes == 15 ? known | pending : known & ~pending;
             if (pending && pending_bytes != 15)
                 partial[std::countr_zero(pending)] = pending_bytes;
         }
         started = true;
-        pc = address;
-        if (retired == max_steps)
+        if (address - vector_source >= 16) vector_source = 0;
+        pc = vector_source ? 0x80000180 + (address - vector_source) : address;
+        if (retired == (boot ? boot_steps : max_steps))
             halt("instruction limit");
+        if (pi.remaining && !--pi.remaining) complete_pi();
+        if (vi[6]) vi_tick();
+        if (count_write && compare && retired != count_epoch &&
+            !(retired - count_epoch & 1) && *count_write + (retired-count_epoch)/2 == *compare)
+            timer_pending = true;
+        if (!sp.halted || sp.remaining) {
+            sp.phase += 2;
+            if (sp.phase >= 3) {
+                sp.phase -= 3;
+                sp_tick();
+            }
+        }
+        if (app_started && (status_reg & 7) == 1 && (status_reg & pending_ip())) exception(0);
         if (pc - mapped_start < mapped_size && physical(pc, false) != mapped_physical + (pc - mapped_start))
             halt("changed code mapping", pc);
+        if (!vector_source && pc - relocated_base < relocated.size()) {
+            const uint32_t at = physical(pc, false);
+            for (unsigned i = 0; i < 4; ++i) {
+                require_byte(at + i);
+                if (ram[at+i] != relocated[pc - relocated_base + i]) halt("changed relocated code", pc);
+                flags[at+i] |= code;
+            }
+        }
+        if (auto* m = loaded_module(address)) {
+            const auto start = m->base - 0x80000000u;
+            if (m->code.empty()) {
+                if (start >= ram_size || m->size > ram_size - start)
+                    halt("invalid module extent", m->base);
+                for (uint32_t i = 0; i < m->size; ++i) require_byte(start + i);
+                auto bytes = std::span(ram).subspan(start, m->size);
+                Sha256 hash;
+                hash.update(bytes);
+                if (hash.finish() != m->hash) halt("module image mismatch", m->base);
+                m->code.assign(bytes.begin(), bytes.end());
+                if (!module_start) module_start = retired;
+                ++modules_checked;
+            }
+            const auto at = physical(pc, false);
+            for (unsigned i = 0; i < 4; ++i) {
+                require_byte(at + i);
+                if (ram[at+i] != m->code[address - m->base + i]) halt("changed module code", pc);
+                flags[at+i] |= code;
+            }
+        } else if (app_entry && address - app_entry < app_size) {
+            if (!app_started) {
+                if (pc != app_entry || pi.transferred < app_size)
+                    halt("application before initial DMA", pc);
+                app_started = retired;
+            }
+            const auto at = physical(pc, false);
+            for (unsigned i = 0; i < 4; ++i) {
+                require_byte(at + i);
+                if (ram[at+i] != cartridge[dmem_size + address - app_entry + i])
+                    halt("changed application code", pc);
+                flags[at+i] |= code;
+            }
+        }
+        const uint32_t fetch = pc - mapped_start < mapped_size ? mapped_physical + (pc - mapped_start)
+                             : pc >= 0xa4000000 && pc < 0xa4002000 ? ram_size + pc - 0xa4000000
+                             : pc - 0x80000000u;
+        if (fetch < memory_size) {
+            if (!vector_source && (flags[fetch] & stale)) memory_fault("changed prepared word", fetch);
+            flags[fetch] |= executed;
+        }
+        if (vector_source && pc == 0x8000018c) vector_source = 0;
         if (reads & ~known)
             halt("unknown initial GPR", std::countr_zero(reads & ~known));
         pending = writes;
+        pending_pif = store_pif = false;
         pending_bytes = 15;
         store_known = true;
     }
 
-    void store_source(unsigned reg) { store_known = (known & (1u << reg)) != 0; }
+    void store_source(unsigned reg) {
+        store_known = (known & (1u << reg)) != 0;
+        store_pif = (pif_gprs & (1u << reg)) != 0;
+    }
 
-    gpr read_entry_hi() {
-        if (!latch.hi) pending_bytes = 0;
-        // The backing bits of an unknown register are never observable as guest data.
-        return gpr(int32_t(latch.hi.value_or(0)));
+    // A PIF status read contains opaque bytes. Preserve the read/modify/write
+    // dependency across word spills without exposing invented register bits.
+    void before_ori(unsigned source, unsigned immediate) {
+        if (known & (1u << source)) return;
+        if (!(pif_gprs & (1u << source)) || immediate != 8 || pif_terminated)
+            halt("unknown ORI source", source);
+        pending_pif = true;
+        pending_bytes = 0;
+    }
+
+    void move_source(unsigned reg) {
+        if (!(known & (1u << reg))) {
+            pending_bytes = partial[reg];
+            pending_pif = (pif_gprs & (1u << reg)) != 0;
+        }
+    }
+
+    uint8_t valid_bytes(unsigned reg) const {
+        return known & (1u << reg) ? 15 : partial[reg];
+    }
+
+    void mask_source(unsigned reg, unsigned mask) {
+        pending_bytes = valid_bytes(reg) | 12 | ((mask & 255) ? 0 : 1) | ((mask >> 8) ? 0 : 2);
+    }
+
+    void or_sources(unsigned left, unsigned right) {
+        pending_bytes = valid_bytes(left) & valid_bytes(right);
+    }
+
+    template<class Word> void divide(Word a, Word b) {
+        if (!b) halt("zero divisor");
+        lo = gpr(int32_t(int64_t(a) / b));
+        hi = gpr(int32_t(int64_t(a) % b));
+        hi_known = lo_known = true;
+    }
+
+    uint32_t exception_return() {
+        if (!epc || (status_reg & 6) != 2) halt("unsupported exception return");
+        if (*epc & 3) halt("unaligned EPC", *epc);
+        status_reg &= ~2u;
+        ++returns;
+        return *epc;
+    }
+
+    void cache_hit(gpr address, unsigned operation) {
+        const auto offset = translate(address, 1, false);
+        if (offset >= ram_size) halt("cache operation outside RDRAM", offset);
+        if ((operation == 8 || operation == 9) && (tag_lo != 0 || tag_hi != 0))
+            halt("unsupported cache tag state", operation);
+        // In the coherent CPU-only probe writes already reach backing memory.
+        // Invalidation cannot make a stale instruction executable again.
+        ++cache_ops;
+    }
+
+    gpr product(bool high) const {
+        if (!(high ? hi_known : lo_known)) halt("unknown HI/LO");
+        return high ? hi : lo;
+    }
+
+    gpr optional_word(Field value) {
+        if (!value) pending_bytes = 0;
+        return gpr(int32_t(value.value_or(0)));
+    }
+
+    gpr read_cp0(unsigned rd) {
+        if (rd == 0) return optional_word(index_register);
+        if (rd == 2) return optional_word(latch.even);
+        if (rd == 3) return optional_word(latch.odd);
+        if (rd == 5) return optional_word(latch.mask);
+        if (rd == 9 && count_write) return gpr(int32_t(*count_write + (retired-count_epoch)/2));
+        if (rd == 10) {
+            if (unknown_asid) pending_bytes = 14;
+            return optional_word(latch.hi);
+        }
+        if (rd == 12) return gpr(int32_t(status_reg));
+        if (rd == 13) {
+            if (!software_interrupts) halt("unknown interrupt state");
+            return gpr(int32_t(cause | pending_ip()));
+        }
+        if (rd == 14) return optional_word(epc);
+        halt("unsupported CP0 read", rd);
+    }
+
+    gpr fpu_control(bool write, gpr value) {
+        if (!(status_reg & 0x20000000)) halt("COP1 disabled");
+        if (!write) return optional_word(fcsr);
+        // CTC1 may restore sticky flags and masked causes. An enabled
+        // cause or the unimplemented-operation bit would trap immediately.
+        if ((value & 0x20000) || ((value >> 5) & value & 0x0f80))
+            halt("unsupported FPU exception cause", uint32_t(value));
+        fcsr = uint32_t(value) & 0x0183ffffu;
+        return 0;
+    }
+
+    template<unsigned width> unsigned fp_slot(unsigned reg) const {
+        if (!(status_reg & 0x20000000)) halt("COP1 disabled");
+        if (!mips3_float_mode && width == 64 && (reg & 1)) halt("odd COP1 pair", reg);
+        return mips3_float_mode ? 2 * reg : 2 * (reg & ~1u) + (reg & 1);
+    }
+
+    bool fp_condition() const {
+        if (!fcsr || !(status_reg & 0x20000000)) halt("unknown FPU condition");
+        return (*fcsr & 0x800000) != 0;
+    }
+
+    float finite_single(uint32_t bits) const {
+        const auto magnitude = bits & 0x7fffffffu;
+        if (!fcsr || (magnitude && (magnitude < 0x00800000 || magnitude >= 0x7f800000)))
+            halt("unmodeled floating operand", bits);
+        return std::bit_cast<float>(bits);
+    }
+
+    template<unsigned op> void compare_single(uint32_t a, uint32_t b) {
+        const auto x = finite_single(a), y = finite_single(b);
+        const bool result = op == 0x32 ? x == y : op == 0x3c ? x < y : x <= y;
+        *fcsr = (*fcsr & ~0x83f000u) | (uint32_t(result) << 23);
+    }
+
+    template<unsigned op> uint32_t single(uint32_t a, uint32_t b = 0) {
+        if (!fcsr) halt("unknown FPU control");
+        const unsigned mode = *fcsr & 3;
+        *fcsr &= ~0x3f000u;
+        const auto inexact = [&] {
+            if (*fcsr & 0x80) halt("enabled inexact exception");
+            *fcsr |= 0x1004;
+        };
+        if constexpr (op == 36 || op == 13) {
+            const double x = finite_single(a);
+            if (op == 36 && mode != 1) halt("unsupported word rounding mode", mode);
+            const auto value = std::trunc(x);
+            if (value < INT32_MIN || value > INT32_MAX) halt("floating conversion out of range");
+            if (value != x) inexact();
+            return uint32_t(int32_t(value));
+        }
+        if (mode != 0) halt("unsupported single rounding mode", mode);
+        double value;
+        if constexpr (op == 32) value = int32_t(a);
+        else {
+            const double x = finite_single(a), y = finite_single(b);
+            if constexpr (op == 3) {
+                if (!y) halt("floating division by zero");
+                value = x / y;
+            } else if constexpr (op == 2) value = x * y;
+            else {
+                value = op == 0 ? x + y : x - y;
+                if (value - x != (op == 0 ? y : -y) || value - (op == 0 ? y : -y) != x)
+                    halt("unsupported floating exponent gap");
+            }
+        }
+        if (std::abs(value) > std::numeric_limits<float>::max() ||
+            (value && std::abs(value) < std::numeric_limits<float>::min()))
+            halt("single result out of range");
+        const float result = float(value);
+        if (double(result) != value) inexact();
+        return std::bit_cast<uint32_t>(result);
+    }
+
+    template<unsigned width> void set_fp(unsigned reg, fpr& exact, fpr& pair, uint64_t value) {
+        const auto slot = fp_slot<width>(reg);
+        auto& bits = (mips3_float_mode ? exact : pair).u64;
+        if constexpr (width == 64) bits = value;
+        else {
+            const unsigned shift = 32 * (slot & 1);
+            bits = (bits & ~(0xffffffffull << shift)) | (uint64_t(uint32_t(value)) << shift);
+        }
+        fp_known |= (width == 64 ? 3ull : 1ull) << slot;
+    }
+
+    template<unsigned width> uint64_t get_fp(unsigned reg, fpr& exact, fpr& pair) const {
+        const auto slot = fp_slot<width>(reg);
+        const uint64_t mask = (width == 64 ? 3ull : 1ull) << slot;
+        if ((fp_known & mask) != mask) halt("unknown floating-point register", reg);
+        return (mips3_float_mode ? exact : pair).u64 >> (32 * (slot & 1));
     }
 
     void write_cp0(unsigned rd, unsigned reg, gpr value) {
@@ -98,20 +608,31 @@ struct Machine : recomp_context {
         case 2: latch.even = field(0x03ffffff); break;
         case 3: latch.odd = field(0x03ffffff); break;
         case 5: latch.mask = field(0x01ffe000); break;
-        // Record writes only. A timed Count read requires a guest event timeline.
-        case 9: count_write = field(0xffffffff); break;
-        case 10: latch.hi = field(0xffffe0ff); break;
+        case 9: count_write = field(0xffffffff); count_epoch = retired; break;
+        case 10:
+            unknown_asid = valid_bytes(reg) == 14;
+            latch.hi = unknown_asid ? Field(uint32_t(value) & 0xffffe000u) : field(0xffffe0ff);
+            break;
         case 11:
             compare = field(0xffffffff);
             timer_pending = false;
             break;
+        case 12:
+            if (!field(0xffffffff)) halt("unknown CP0 status");
+            if (value & 0x02000018u) halt("unsupported CPU mode", uint32_t(value));
+            status_reg = uint32_t(value) & 0xff57ffffu;
+            mips3_float_mode = uint8_t(status_reg >> 26 & 1);
+            break;
         case 13: software_interrupts = field(0x300); break;
+        case 14: epc = field(0xffffffff); break;
+        case 28: tag_lo = field(0xffffffff); break;
+        case 29: tag_hi = field(0xffffffff); break;
         default: halt("unsupported CP0 register", rd);
         }
     }
 
     void tlb_write() {
-        if (!index_register || !latch.hi || !latch.even || !latch.odd)
+        if (!index_register || !latch.hi || unknown_asid || !latch.even || !latch.odd)
             halt("incomplete indexed TLB write");
         if (!latch.mask && ((*latch.even | *latch.odd) & 2))
             halt("unknown PageMask");
@@ -119,18 +640,43 @@ struct Machine : recomp_context {
         ++tlb_writes;
     }
 
+    void tlb_read() {
+        if (!index_register || *index_register >= tlb.size()) halt("unknown TLB index");
+        latch = tlb[*index_register];
+        unknown_asid = false;
+    }
+
+    bool matches(const Entry& item, uint32_t va) const {
+        // Even a 16 MiB page pair cannot ignore the upper seven VPN bits.
+        if ((va ^ *item.hi) & 0xfe000000u) return false;
+        if (!item.mask) halt("unknown TLB PageMask", va);
+        if ((va ^ *item.hi) & ~(*item.mask | 0x1fffu)) return false;
+        if (*item.even & *item.odd & 1) return true;
+        if (!latch.hi || unknown_asid) halt("unknown address space ID", va);
+        return !((*latch.hi ^ *item.hi) & 255);
+    }
+
+    void tlb_probe() {
+        if (!latch.hi) halt("unknown TLB probe address");
+        Field found;
+        for (uint32_t i = 0; i < tlb.size(); ++i) {
+            const auto& item = tlb[i];
+            if (!item.hi) halt("unknown TLB probe entry", i);
+            if (!matches(item, *latch.hi)) continue;
+            if (found) halt("ambiguous TLB probe", *latch.hi);
+            found = i;
+        }
+        index_register = found.value_or(0x80000000u);
+    }
+
     uint32_t physical(uint32_t va, bool store, uint32_t* page_size = nullptr) const {
         if (va >= 0x80000000u && va < 0xc0000000u)
             return va & 0x1fffffffu;
         Field result;
         for (const auto& item : tlb) {
-            if (!item.mask || !item.hi) continue;
+            if (!item.hi) continue;
             const auto pair = *item.mask | 0x1fffu;
-            if ((va ^ *item.hi) & ~pair) continue;
-            if (!(*item.even & *item.odd & 1)) {
-                if (!latch.hi) halt("unknown address space ID", va);
-                if ((*latch.hi ^ *item.hi) & 255) continue;
-            }
+            if (!matches(item, va)) continue;
             const auto size = (pair + 1) / 2;
             if (!std::has_single_bit(size) || std::countr_zero(size) % 2)
                 halt("unsupported PageMask", *item.mask);
@@ -157,28 +703,113 @@ struct Machine : recomp_context {
         return gpr(result);
     }
 
-    void load(uint32_t entry, uint32_t size, const char* expected) {
+    void load(uint32_t entry, uint32_t size, uint32_t extra, const char* expected) {
         const bool ipl3 = entry == 0xa4000040;
+        boot = ipl3;
         const auto start = ipl3 ? ram_size : entry - 0x80000000u;
-        if (ipl3 ? size != dmem_size : (start >= ram_size || size > ram_size - start))
+        if (ipl3 ? (size != dmem_size && size != dmem_size + 0x648 && size != dmem_size + 0x64c)
+                 : (start >= ram_size || size > ram_size - start))
             throw std::runtime_error("invalid handoff extent");
         auto data = std::span(ram).subspan(start, size);
-        if (!std::cin.read(reinterpret_cast<char*>(data.data()), size) || std::cin.peek() != EOF)
+        if (extra > (ipl3 ? 64u * 1024 * 1024 - dmem_size : dmem_size))
+            throw std::runtime_error("invalid cartridge extent");
+        const auto prefix = ipl3 ? dmem_size : 0u;
+        cartridge.resize(prefix + extra);
+        if (!std::cin.read(reinterpret_cast<char*>(data.data()), size) ||
+            (extra && !std::cin.read(reinterpret_cast<char*>(cartridge.data() + prefix), extra)) ||
+            std::cin.peek() != EOF)
             throw std::runtime_error("incorrect handoff byte count");
+        if (ipl3) std::copy_n(data.begin(), prefix, cartridge.begin());
         Sha256 hash;
         hash.update(data);
+        if (extra) hash.update(std::span(cartridge).subspan(prefix));
         if (hash.finish() != expected)
             throw std::runtime_error("handoff hash mismatch");
         std::fill_n(flags.begin() + start, size, present);
+        // IPL1 enables CU0, CU1 and FR. The application probe assumes this same
+        // cold handoff without claiming that the preceding IPL3 has executed.
+        status_reg = 0x34000000;
+        mips3_float_mode = 1;
+        if (cartridge.size() >= 4) {
+            pi.timing[0] = cartridge[3];
+            pi.timing[1] = cartridge[2];
+            pi.timing[2] = cartridge[1] & 15;
+            pi.timing[3] = cartridge[1] >> 4 & 3;
+        }
         if (ipl3) {
-            // Cold cartridge handoff. Leave TV type, CIC state, PIF version
-            // and the previous contents of IMEM unknown until verified.
+            // Only IPL2's copied range is defined in IMEM. The remaining SP
+            // memory, CIC state and PIF revision are not inferred from the title.
             r19 = 0;
             r21 = 0;
             r29 = gpr(int32_t(0xa4001ff0u));
             known |= (1u << 19) | (1u << 21) | (1u << 29);
+            if (size > dmem_size) {
+                const bool mpal = size == dmem_size + 0x64c;
+                r11 = gpr(int32_t(entry));
+                r20 = mpal ? 2 : 1;
+                r31 = gpr(int32_t(mpal ? 0xa4001554u : 0xa4001550u));
+                known |= (1u << 11) | (1u << 20) | (1u << 31);
+            }
             ri[3] = 0; // RI_SELECT on cold power-on only.
         }
+    }
+
+    void begin_pi(uint32_t value) {
+        const uint32_t n = (value & 0xffffff) + 1;
+        const uint32_t offset = pi.bus - 0x10000000u;
+        if ((pi.dram | offset | n) & 7) halt("unaligned PI transfer", pi.dram);
+        if (pi.dram >= ram_size || n > ram_size - pi.dram) halt("PI outside RDRAM", pi.dram);
+        if (offset >= cartridge.size() || n > cartridge.size() - offset)
+            halt("PI outside cartridge window", pi.bus);
+        pi.length = n;
+        const auto page = 4u << pi.timing[2];
+        const auto pages = ((offset & (page-1)) + n + page - 1) / page;
+        // Nominal bus timing for aligned reads. Timing is diagnostic until
+        // CPU stall costs and contention with the other buses are validated.
+        const uint64_t clocks = uint64_t(pages) * (15 + pi.timing[0]) +
+            uint64_t(n / 2) * (2 + pi.timing[1] + pi.timing[3]) + ((n+127)/128)*28;
+        pi.remaining = uint32_t((clocks*3 + 1) / 2);
+    }
+
+    void complete_pi() {
+        const auto offset = pi.bus - 0x10000000u;
+        if (app_started && offset >= dmem_size) {
+            const auto pos = offset - dmem_size;
+            auto& last = dma_sources[(source_count-1) % dma_sources.size()];
+            if (source_count && last.end == pos) last.end += pi.length;
+            else dma_sources[source_count++ % dma_sources.size()] = {pos, pos + pi.length};
+        }
+        for (uint32_t i = 0; i < pi.length; ++i) check_store(pi.dram + i);
+        std::copy_n(cartridge.begin() + offset, pi.length, ram.begin() + pi.dram);
+        for (uint32_t i = 0; i < pi.length; ++i) mark_byte(pi.dram + i, present | written);
+        pi.dram += pi.length;
+        pi.bus += pi.length;
+        pi.transferred += pi.length;
+        pi.interrupt = true;
+    }
+
+    uint32_t pi_read(uint32_t pa) const {
+        if (pa == 0x04600000) return pi.dram;
+        if (pa == 0x04600004) return pi.bus;
+        if (pa == 0x04600010) return (pi.remaining != 0) | (uint32_t(pi.interrupt) << 3);
+        if (pa >= 0x04600014) return pi.timing[(pa - 0x04600014) / 4];
+        halt("unmodeled PI read", pa);
+    }
+
+    void pi_write(uint32_t pa, uint32_t value) {
+        if (pa == 0x04600010) {
+            if (value & 1) pi.remaining = 0;
+            if (value & 2) pi.interrupt = false;
+            return;
+        }
+        if (pi.remaining) halt("PI busy during register write", pa);
+        if (pa == 0x04600000) pi.dram = value & 0xfffffe;
+        else if (pa == 0x04600004) pi.bus = value & ~1u;
+        else if (pa == 0x0460000c) begin_pi(value);
+        else if (pa >= 0x04600014) {
+            const unsigned index = (pa - 0x04600014) / 4;
+            pi.timing[index] = value & (index == 2 ? 15 : index == 3 ? 3 : 255);
+        } else halt("unmodeled PI write", pa);
     }
 
     N64_NOINLINE void protect(uint32_t address, uint32_t size) {
@@ -189,6 +820,15 @@ struct Machine : recomp_context {
             flags[i] |= code;
     }
 
+    void expect_copy(uint32_t address, uint32_t source, uint32_t size) {
+        if (address < 0x80000000 || address - 0x80000000 > ram_size - dmem_size ||
+            source > dmem_size || size > dmem_size - source || ((address | source | size) & 3))
+            throw std::runtime_error("invalid IPL3 copy extent");
+        relocated_base = address;
+        auto first = ram.begin() + ram_size + source;
+        relocated.assign(first, first + size);
+    }
+
     uint32_t translate(gpr address, unsigned width, bool store) const {
         const uint32_t va = uint32_t(address);
         if (address != gpr(int32_t(va)))
@@ -196,17 +836,31 @@ struct Machine : recomp_context {
         if (va % width)
             halt("unaligned access", va);
         const auto pa = physical(va, store);
-        if (pa < ram_size || (width == 4 && pa >= 0x04400000 && pa <= 0x04400008))
+        if (pa < ram_size || (width == 4 && pa >= 0x04400000 && pa <= 0x04400034))
             return pa;
         if (pa >= sp_base && pa < sp_base + 2 * dmem_size)
             return ram_size + (pa - sp_base);
-        if (pa < 2 * ram_size) halt("unmodeled expansion memory", pa);
-        if (pa == 0x04600010) halt("unmodeled PI status", pa);
-        if (width == 4 && pa >= 0x04700000 && pa <= 0x0470000c) return pa;
+        if (width == 4 && ((pa >= 0x04040000 && pa <= 0x0404001c) || pa == 0x04080000)) return pa;
+        // With the 4 MiB board profile no RDRAM chip selects this bank. Keep
+        // the bus result distinct from both uninitialised RAM and SP storage.
+        if (pa < 2 * ram_size && va >= 0xa0000000 && va < 0xc0000000 && width == 4)
+            return absent;
+        if (pa < 2 * ram_size) halt("unmodeled expansion access", pa);
+        if (width == 4 && pa >= 0x04600000 && pa <= 0x04600030) return pa;
+        if (!store && width == 4 && pa >= 0x06000000 && pa < 0x08000000) return pa;
+        if (!store && width == 4 && pa >= 0x10000000 && pa < 0x1fc00000) return pa;
+        if (width == 4 && pa == 0x04800018) return pa;
+        if (width == 4 && pa == 0x1fc007fc) return pa;
+        if (width == 4 && store && (pa == 0x0430000c || (pa >= 0x04500008 && pa <= 0x04500014))) return pa;
+        if (width == 4 && pa >= 0x04700000 && pa <= 0x04700010) return pa;
         if (width == 4 && store && pa == 0x04300000) return pa;
-        if (pa == 0x04300004) halt("unknown MI revision", pa);
-        if (width == 4 && store && (pa == 0x03f80004 || pa == 0x03f80008 || pa == 0x03f80014))
+        if (pa == 0x04300004 && width == 4 && !store) return pa;
+        if (pa == 0x04300008 && width == 4 && !store) return pa;
+        if (pa == 0x0430000c && width == 4) return pa;
+        if (width == 4 && store && (pa == 0x03f80004 || pa == 0x03f80008 ||
+                                    pa == 0x03f8000c || pa == 0x03f80014))
             return pa;
+        if (width == 4 && pa >= 0x03f00000 && pa < 0x03f80000 && rdram.configuring) return pa;
         if (pa >= 0x03f00000 && pa < sp_base) halt("unmodeled RDRAM device register", pa);
         halt("unimplemented physical address", pa);
     }
@@ -220,8 +874,46 @@ struct Machine : recomp_context {
             memory_fault(offset < ram_size ? "unknown RDRAM byte" : "unknown SP memory byte", offset);
     }
 
-    template<class T> T read(gpr address) const {
+    template<class T> T read(gpr address) {
         auto pa = translate(address, sizeof(T), false);
+        if (pa == absent) {
+            ++absent_reads;
+            return 0;
+        }
+        if (pa == 0x04300004) return T(0x02020102); // RCP 2.0
+        if (pa == 0x04300008) return T(interrupts());
+        // Cartridge-only board with no drive on PI domain 1 address 1.
+        if (pa >= 0x06000000 && pa < 0x08000000) return T(0xffffffffu);
+        if (pa == 0x0430000c) return T(mi_mask);
+        if (pa == 0x1fc007fc) {
+            if (pif_terminated) halt("unmodeled PIF command read", pa);
+            pending_pif = true;
+            pending_bytes = 0;
+            return 0;
+        }
+        if (pa >= 0x10000000) {
+            const uint32_t i = pa - 0x10000000;
+            if (i + 4 > cartridge.size()) halt("outside cartridge window", pa);
+            return T(uint32_t(cartridge[i]) << 24 | uint32_t(cartridge[i+1]) << 16 |
+                     uint32_t(cartridge[i+2]) << 8 | cartridge[i+3]);
+        }
+        if (pa == 0x04800018) return T(si_status);
+        if (pa >= 0x04600000 && pa <= 0x04600030) return T(pi_read(pa));
+        if (pa == 0x04080000) return T(sp.pc);
+        if (pa >= 0x04040000 && pa <= 0x0404001c) return T(sp_read((pa - 0x04040000) / 4));
+        if (pa >= 0x03f00000 && pa < 0x03f80000) {
+            if (!rdram.selected) halt("RDRAM device read without MI selection", pa);
+            auto* chip = rdram.device(pa);
+            if (!chip) return 0;
+            switch (pa & 1023) {
+            case 0: return T(0xb4190010);
+            case 4: return T(chip->id);
+            case 12: return T(chip->mode ^ 0xc0c0c0c0u);
+            case 24: return T(chip->interval);
+            case 36: return T(0x500);
+            default: halt("unmodeled RDRAM read", pa);
+            }
+        }
         if (pa >= 0x04700000) {
             const auto index = (pa - 0x04700000) / 4;
             if (index == 2 || !ri[index]) halt("unknown RI register", pa);
@@ -229,15 +921,35 @@ struct Machine : recomp_context {
         }
         if (pa >= memory_size) {
             const auto index = (pa - 0x04400000) / 4;
+            if (index == 4) return T(vi[4]);
             if (!(vi_mask & (1u << index)))
                 halt("unknown VI register", pa);
             return T(vi[index]);
         }
-        uint32_t result = 0;
+        if (sizeof(T) == 4 && (flags[pa] & pif_token)) {
+            for (unsigned i = 0; i < 4; ++i)
+                if (!(flags[pa+i] & pif_token)) halt("partial PIF status spill", pa);
+            pending_pif = true;
+            pending_bytes = 0;
+            return T(ram[pa+3]);
+        }
+        // A word copied out of untouched RDRAM can be carried opaquely. It
+        // cannot drive address arithmetic, branching or device writes.
+        if (sizeof(T) == 4 && pending &&
+            ((pa < ram_size && !flags[pa] && !flags[pa+1] && !flags[pa+2] && !flags[pa+3]) ||
+             (pa >= ram_size && flags[pa] == invalidated && flags[pa+1] == invalidated &&
+              flags[pa+2] == invalidated && flags[pa+3] == invalidated))) {
+            ++opaque_loads;
+            pending_bytes = 0;
+            return 0;
+        }
+        uint64_t result = 0;
         for (unsigned i = 0; i < sizeof(T); ++i) {
             require_byte(pa+i);
             result = (result << 8) | ram[pa+i];
         }
+        if (pa < ram_size && sizeof(T) == 4 && rdram.configuring)
+            return T(rdram.read(pa, uint32_t(result)));
         return T(result);
     }
 
@@ -248,7 +960,7 @@ struct Machine : recomp_context {
         const auto first = left ? pa : pa - offset;
         if constexpr (store) {
             for (unsigned i = 0; i < count; ++i)
-                if (flags[first+i] & code) memory_fault("write to translated code", first+i);
+                check_store(first+i);
             ++stores;
         } else if (!(known & (1u << reg))) {
             pending_bytes = partial[reg];
@@ -259,7 +971,7 @@ struct Machine : recomp_context {
             const auto shift = byte * 8;
             if constexpr (store) {
                 ram[first+i] = uint8_t(word >> shift);
-                flags[first+i] = present | written;
+                mark_byte(first+i, present | written);
             } else {
                 require_byte(first+i);
                 word = (word & ~(255u << shift)) | (uint32_t(ram[first+i]) << shift);
@@ -271,19 +983,71 @@ struct Machine : recomp_context {
 
     template<class T> void write(gpr address, T value) {
         const auto pa = translate(address, sizeof(T), true);
+        if (pa == absent) {
+            ++absent_writes;
+            return;
+        }
         if (pa >= memory_size) {
+            if (pa == 0x1fc007fc) {
+                if (pif_terminated || !store_pif || value != 8) halt("unsupported PIF command", pa);
+                pif_terminated = true;
+                return;
+            }
             if (!store_known) halt("unknown MMIO store", pa);
+            if (pa == 0x04800018) {
+                si_status &= ~0x1000u;
+                return;
+            }
+            if (pa >= 0x04600000 && pa <= 0x04600030) {
+                pi_write(pa, uint32_t(value));
+                return;
+            }
+            if (pa == 0x0430000c) {
+                for (unsigned i = 0; i < 6; ++i) {
+                    if (value & (1u << (2*i))) mi_mask &= ~(1u << i);
+                    if (value & (2u << (2*i))) mi_mask |= 1u << i;
+                }
+                return;
+            }
+            if (pa >= 0x04500008 && pa <= 0x04500014) {
+                if (pa == 0x04500008) ai[0] = value & 1;
+                if (pa == 0x0450000c) ai_interrupt = false;
+                if (pa == 0x04500010) ai[1] = value & 0x3fff;
+                if (pa == 0x04500014) ai[2] = value & 15;
+                return;
+            }
+            if (pa == 0x04080000) {
+                if (!sp.halted) halt("SP PC write while running");
+                sp.pc = uint32_t(value) & 4092;
+                sp.next = (sp.pc + 4) & 4095;
+                return;
+            }
+            if (pa >= 0x04040000 && pa <= 0x0404001c) {
+                sp_write((pa - 0x04040000) / 4, uint32_t(value));
+                return;
+            }
             if (pa >= 0x04700000) {
                 ri[(pa - 0x04700000) / 4] = uint32_t(value);
                 return;
             }
             if (pa == 0x04300000) {
+                if (value == 0x800) {
+                    dp_interrupt = false;
+                    return;
+                }
+                if (value == 0x1000 || value == 0x2000) {
+                    rdram.selected = value == 0x2000;
+                    return;
+                }
+                if (!value) {
+                    mi_repeat_length.reset();
+                    return;
+                }
                 if ((uint32_t(value) & ~0x7fu) != 0x100) halt("unmodeled MI command", uint32_t(value));
                 mi_repeat_length = (uint32_t(value) & 0x7f) + 1;
                 return;
             }
             if (pa < sp_base) {
-                // Only the initial broadcast sequence is independent of chip selection.
                 if (!ri[2] || ri[3] != 0x14) halt("unconfigured RDRAM interface", pa);
                 if (pa == 0x03f80008 && !dram_delay && mi_repeat_length == 16) {
                     dram_delay = std::rotl(uint32_t(value), 16) & 0x38381838u;
@@ -292,31 +1056,59 @@ struct Machine : recomp_context {
                 }
                 if (!dram_delay || ((*dram_delay >> 3) & 7) != 1 || mi_repeat_length)
                     halt("unmodeled RDRAM delay", pa);
-                if (pa == 0x03f80004) dram_id = uint32_t(value);
+                if (pa < 0x03f80000) {
+                    auto* chip = rdram.device(pa);
+                    if (!chip) return;
+                    switch (pa & 1023) {
+                    case 4:
+                        if (uint32_t(value) & 0x03ffffff) halt("unsupported RDRAM ID", uint32_t(value));
+                        chip->id = uint32_t(value);
+                        break;
+                    case 12: chip->mode = uint32_t(value); break;
+                    case 24: chip->interval = uint32_t(value); break;
+                    default: halt("unmodeled RDRAM write", pa);
+                    }
+                }
+                else if (pa == 0x03f80004) {
+                    if (uint32_t(value) & 0x03ffffff) halt("unsupported RDRAM ID", uint32_t(value));
+                    dram_id = uint32_t(value);
+                    rdram.broadcast_id(*dram_id);
+                }
+                else if (pa == 0x03f8000c) rdram.broadcast_mode(uint32_t(value));
                 else if (pa == 0x03f80014) dram_refresh_row = uint32_t(value);
                 else halt("unmodeled RDRAM reconfiguration", pa);
                 return;
             }
             const auto index = (pa - 0x04400000) / 4;
-            constexpr uint32_t mask[]{0xffffffff, 0xffffff, 0xfff};
+            if (index == 4) {
+                vi_interrupt = false;
+                return;
+            }
+            constexpr uint32_t mask[]{0xffffffff, 0xffffff, 0xfff, 0x3ff, 0, 0x3fffffff,
+                                      0x3ff, 0x1fffff, 0xfff0fff, 0x3ff03ff, 0x3ff03ff,
+                                      0x3ff03ff, 0xfff0fff, 0xfff0fff};
             vi[index] = uint32_t(value) & mask[index];
             vi_mask |= 1u << index;
             return;
         }
-        for (unsigned i = 0; i < sizeof(T); ++i)
-            if (flags[pa+i] & code)
-                memory_fault("write to translated code", pa+i);
+        for (unsigned i = 0; i < sizeof(T); ++i) check_store(pa+i);
+        if (sizeof(T) == 4 && store_pif) {
+            for (unsigned i = 0; i < 4; ++i) mark_byte(pa+i, pif_token);
+            ram[pa+3] = uint8_t(value);
+            ++stores;
+            return;
+        }
         if (!store_known) {
             // A stack spill may preserve an unknown incoming register. Invalidate
             // the exact bytes and stop on any read that depends on their value.
-            std::fill_n(flags.begin() + pa, sizeof(T), 0);
+            for (unsigned i = 0; i < sizeof(T); ++i) mark_byte(pa+i, invalidated);
             ++stores;
             ++unknown_stores;
             return;
         }
         for (unsigned i = 0; i < sizeof(T); ++i) {
-            ram[pa+i] = uint8_t(uint32_t(value) >> ((sizeof(T) - 1 - i) * 8));
-            flags[pa+i] = present | written;
+            ram[pa+i] = uint8_t(uint64_t(value) >> ((sizeof(T) - 1 - i) * 8));
+            mark_byte(pa+i, present | written);
         }
         ++stores;
         if (pa < ram_size && sizeof(T) == 4 && value == 0) {
@@ -329,7 +1121,7 @@ struct Machine : recomp_context {
     }
 
     std::span<const uint8_t> vi_bytes() const {
-        if (vi_mask != 7 || vi[1] >= ram_size) return {};
+        if ((vi_mask & 7) != 7 || vi[1] >= ram_size) return {};
         uint32_t end = vi[1];
         while (end < ram_size && flags[end] & written)
             ++end;
@@ -345,10 +1137,73 @@ struct Machine : recomp_context {
         if (known & 4) std::cout << ",\"v0\":" << r2;
         if (known & 8) std::cout << ",\"v1\":" << r3;
         if (known & (1u << 29)) std::cout << ",\"sp\":" << uint32_t(r29);
+        std::cout << ",\"absent_reads\":" << absent_reads << ",\"absent_writes\":" << absent_writes
+                  << ",\"opaque_loads\":" << opaque_loads << ",\"cp0_status\":" << status_reg;
+        if (fcsr) std::cout << ",\"fcsr\":" << *fcsr;
+        if (ai[1]) std::cout << ",\"ai_dacrate\":" << ai[1] << ",\"ai_bitrate\":" << ai[2];
+        std::cout << ",\"invalidated_words\":" << discarded_words << ",\"cache_ops\":" << cache_ops;
         if (software_interrupts) std::cout << ",\"software_ip\":" << *software_interrupts;
         if (count_write) std::cout << ",\"count_write\":" << *count_write;
         if (compare) std::cout << ",\"compare\":" << *compare;
         if (ri[3]) std::cout << ",\"ri_select\":" << *ri[3];
+        if (ri[4]) std::cout << ",\"ri_refresh\":" << *ri[4];
+        std::cout << ",\"pi_bytes\":" << pi.transferred;
+        std::cout << ",\"pif_terminated\":" << (pif_terminated ? "true" : "false");
+        if (app_started) std::cout << ",\"application_start\":" << app_started;
+        if (module_start) std::cout << ",\"module_execution\":" << module_start
+                                    << ",\"modules_checked\":" << modules_checked;
+        if ((std::string_view(stop.reason) == "changed application code" ||
+             std::string_view(stop.reason) == "unprepared physical code") &&
+            pc - 0x80000000u <= ram_size - 64 && source_count) {
+            Sha256 hash;
+            hash.update(std::span(ram).subspan(pc - 0x80000000u, 64));
+            std::cout << ",\"code_sha256\":\"" << hash.finish() << "\",\"dma_sources\":[";
+            for (unsigned i = 0; i < std::min<size_t>(source_count, dma_sources.size()); ++i) {
+                if (i) std::cout << ',';
+                std::cout << '[' << dma_sources[i].begin << ',' << dma_sources[i].end << ']';
+            }
+            std::cout << ']';
+        }
+        if (returns || interrupts_taken || fp_faults)
+            std::cout << ",\"eret\":" << returns << ",\"interrupts\":" << interrupts_taken
+                      << ",\"fp_faults\":" << fp_faults << ",\"cause\":" << cause;
+        std::cout << ",\"rsp_retired\":" << sp.retired << ",\"sp_dma\":" << sp.transfers
+                  << ",\"rsp_pc\":" << sp.pc << ",\"rsp_break\":" << (sp.broken ? "true" : "false");
+        if (app_started) std::cout << ",\"task_instructions\":" << sp.task_instructions
+                                   << ",\"task_loads\":" << sp.image_matches;
+        if (std::string_view(stop.reason) == "unprepared RSP task" && !sp.remaining) {
+            const auto begin = sp.image_base[sp.pc/4], end = sp.image_end[sp.pc/4];
+            const auto imem = flags.begin() + ram_size + dmem_size;
+            if (std::all_of(imem + begin, imem + end, [](auto f) { return f & present; })) {
+                std::cout << ",\"task_base\":" << begin << ",\"task_words\":[";
+                for (unsigned i = begin; i < end; i += 4) {
+                    if (i != begin) std::cout << ',';
+                    std::cout << sp_fetch(i);
+                }
+                std::cout << ']';
+            }
+        }
+        if (std::string_view(stop.reason) == "unprepared RSP code") {
+            std::cout << ",\"observed_imem\":[";
+            uint32_t pc = stop.detail;
+            for (; pc < 4096; pc += 4) {
+                const auto index = ram_size + dmem_size + pc;
+                if (!(flags[index] & written) || !(flags[index+1] & written) ||
+                    !(flags[index+2] & written) || !(flags[index+3] & written)) break;
+                if (pc != stop.detail) std::cout << ',';
+                std::cout << sp_fetch(pc);
+            }
+            std::cout << ']';
+        }
+        if (std::string_view(stop.reason) == "unprepared physical code" && stop.detail < ram_size) {
+            uint32_t end = stop.detail;
+            while (end < ram_size && end - stop.detail < dmem_size && flags[end] & written) ++end;
+            if (end > stop.detail) {
+                Sha256 hash;
+                hash.update(std::span(ram).subspan(stop.detail, end - stop.detail));
+                std::cout << ",\"copy_bytes\":" << end - stop.detail << ",\"copy_sha256\":\"" << hash.finish() << '"';
+            }
+        }
         if (mi_repeat_length) std::cout << ",\"mi_repeat_length\":" << *mi_repeat_length;
         if (dram_delay) std::cout << ",\"dram_delay\":" << *dram_delay;
         if (dram_id) std::cout << ",\"dram_id\":" << *dram_id;
@@ -356,7 +1211,8 @@ struct Machine : recomp_context {
         if (fetch_size && pc < 0x80000000 && stop.detail < ram_size)
             std::cout << ",\"fetch_page\":[" << (pc & ~(fetch_size - 1)) << ','
                       << (stop.detail & ~(fetch_size - 1)) << ',' << fetch_size << ']';
-        if (vi_mask == 7) {
+        if (vi_fields) std::cout << ",\"vi_fields\":" << vi_fields;
+        if ((vi_mask & 7) == 7) {
             std::cout << ",\"vi\":{\"control\":" << vi[0] << ",\"origin\":" << vi[1]
                       << ",\"width\":" << vi[2] << '}';
             if (vi[1] < ram_size) {

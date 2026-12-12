@@ -1,0 +1,102 @@
+"""Generate a closed native dispatch table for observed RSP IMEM words."""
+from mips import Insn, signed
+
+
+def instruction(i):
+    rs, rt = f"sp.get({i.rs})", f"sp.get({i.rt})"
+
+    def put(expr):
+        return f"sp.put({i.rt}, {expr});"
+
+    if not i.word:
+        return ""
+    if i.op == 0 and i.fn in (0, 2) and not i.rs:
+        shift = "<<" if i.fn == 0 else ">>"
+        return f"sp.put({i.rd}, {rt} {shift} {i.word >> 6 & 31});"
+    if i.op == 0 and i.fn == 8 and not (i.word & 0x1fffc0):
+        return f"sp.next = {rs} & 4092;"
+    if i.op == 16 and not i.word & 0x7ff:
+        if i.rs == 0:
+            return put(f"sp_read({i.rd})")
+        if i.rs == 4:
+            return f"sp_write({i.rd}, {rt});"
+    if i.op == 2:
+        return f"sp.next = {(i.word << 2) & 0xfff};"
+    if i.op in (4, 5) or i.op == 1 and i.rt in (0, 1, 16, 17) or i.op in (6, 7) and not i.rt:
+        cmp = {4: f"{rs} == {rt}", 5: f"{rs} != {rt}",
+               6: f"int32_t({rs}) <= 0", 7: f"int32_t({rs}) > 0",
+               1: f"int32_t({rs}) " + (">= 0" if i.rt & 1 else "< 0")}[i.op]
+        link = f" sp.put(31, {(i.pc + 8) & 4095});" if i.op == 1 and i.rt & 16 else ""
+        return f"if ({cmp}) sp.next = {(i.pc + 4 + 4 * signed(i.imm)) & 0xfff};" + link
+    if i.op in (8, 9):
+        return put(f"{rs} + uint32_t({signed(i.imm)})")
+    if i.op in (12, 13, 14):
+        return put(f"{rs} " + {12: "&", 13: "|", 14: "^"}[i.op] + f" {i.imm}u")
+    if i.op == 15 and not i.rs:
+        return put(f"0x{i.imm << 16:x}u")
+    if i.op == 35:
+        return put(f"sp_load({rs} + uint32_t({signed(i.imm)}))")
+    if i.op == 43:
+        return f"sp_store({rs} + uint32_t({signed(i.imm)}), {rt});"
+    if i.op == 50 and i.rd == 4 and not (i.word & 0x780):
+        offset = ((i.word & 127) ^ 64) - 64
+        return f"sp_lqv({i.rt}, {rs} + uint32_t({offset * 16}));"
+    if i.op == 58 and i.rd == 4 and not (i.word & 0x780):
+        offset = ((i.word & 127) ^ 64) - 64
+        return f"sp_sqv({i.rt}, {rs} + uint32_t({offset * 16}));"
+    if i.op == 18 and i.rs == 0 and not i.word & 0x7ff:
+        return put(f"uint32_t(int16_t(sp.v[{i.rd}][0]))")
+    if i.op == 18 and i.rs >= 16 and i.fn in (0x11, 0x14, 0x2c, 0x2d):
+        return f"sp.vector_op<{i.fn}>({i.word >> 6 & 31}, {i.rd}, {i.rt}, {i.rs & 15});"
+    if i.op == 0 and i.fn == 13:
+        return "sp.broken = sp.halted = true; sp.interrupt |= sp.on_break;"
+    return f'halt("unsupported RSP instruction", {i.pc});'
+
+
+def generate_rsp(words, tasks=()):
+    rows = ["void n64::Machine::step_rsp() {",
+            "const auto address = sp.pc; const auto fetched = sp_fetch(address);",
+            "if (app_started && !sp.variant[address/4]) {"]
+    if len(tasks) > 16:
+        raise ValueError("Too many RSP task images")
+    cases = [(0, pc, word) for pc, word in sorted(words.items())]
+    for index, (start, code) in enumerate(tasks, 1):
+        if (type(start) is not int or start & 3 or start < 0 or not code or start+len(code)*4 > 4096 or
+                any(type(word) is not int or not 0 <= word < 2**32 for word in code)):
+            raise ValueError("Invalid RSP task image")
+        cases.extend((index, start + 4*i, word) for i, word in enumerate(code))
+        values = ",".join(f"{word}u" for word in code)
+        rows.append(f"if (!sp.variant[address/4]) match_task({index}, {start}, {{{values}}});")
+    rows += ['if (!sp.variant[address/4]) halt("unprepared RSP task", address);', "}",
+             "switch (sp.variant[address/4]*4096 + address) {"]
+    for index, pc, word in cases:
+        if type(pc) is not int or pc & 3 or not 0 <= pc < 4096 or type(word) is not int or not 0 <= word < 2**32:
+            raise ValueError("Invalid RSP code map")
+        i = Insn(pc, word)
+        rows += [f"case {index*4096+pc}:", f'if (fetched != {word}u) halt("changed RSP code", address);']
+        sources = {i.rs} if i.op in (0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14, 35, 43, 50, 58) else set()
+        if i.op in (0, 4, 5, 43) or i.op == 16 and i.rs == 4:
+            sources.add(i.rt)
+        for source in sorted(sources - {0}):
+            rows.append(f"if (sp.scalar_ready[{source}] > sp.ticks) return;")
+        if i.op == 18 and i.rs >= 16:
+            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks || sp.vector_ready[{i.rt}] > sp.ticks) return;")
+            rows.append(f"sp.vector_ready[{i.word >> 6 & 31}] = sp.ticks + 4;")
+        if i.op == 18 and i.rs == 0:
+            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks) return;")
+            rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
+        if i.op == 58:
+            rows.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) return;")
+        if i.op == 16:
+            rows.append("if (sp.ticks == sp.last_load + 2) return;")
+        if i.op in (35, 16, 50):
+            rows.append("sp.last_load = sp.ticks;")
+        if i.op == 50:
+            rows.append(f"sp.vector_ready[{i.rt}] = sp.ticks + 4;")
+        if i.op == 35 or i.op == 16 and i.rs == 0:
+            rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
+        rows += ["sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
+                 "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i), "break;"]
+    rows += ['default: halt("unprepared RSP code", address);',
+             "} ++sp.retired; if (app_started) ++sp.task_instructions; if (sp.single) sp.halted = true; }"]
+    return rows

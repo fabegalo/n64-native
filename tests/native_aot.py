@@ -128,6 +128,126 @@ class Native(unittest.TestCase):
         self.assertEqual(boot["execution"]["reason"], "unknown SP memory byte")
         self.assertEqual(boot["execution"]["detail"], "0x4001000")
 
+    def test_pif_identity(self):
+        path = self.rom.with_suffix(".bin")
+        self.rom.write_bytes(image())
+        for size in (1983, 1984, 1985):
+            path.write_bytes(bytes(size))
+            with self.assertRaisesRegex(ValueError, "Unknown PIF"):
+                aot.probe("analyze", self.rom, ipl3=True, pif=path)
+        with self.assertRaisesRegex(ValueError, "requires --ipl3"):
+            aot.probe("run", self.rom, pif=path)
+
+    def boot_image(self, payload):
+        # Original synthetic boot. PI brings in a small application. The SP
+        # executes an independent program from IMEM, then a copied stub calls
+        # the cartridge entry. No proprietary firmware is needed by this test.
+        rom = image(payload)
+        words = [
+            0x3c08a460, 0x24090400, 0xad090000, 0x3c091000, 0x35291000, 0xad090004,
+            0x24090000 + len(payload)-1, 0xad09000c, 0x8d0a0010, 0x314a0001, 0x1540fffd, 0,
+            0x3c0ba400, 0x3c092403, 0x35290001, 0xad691000, 0x2409000d, 0xad691004,
+            0x3c0ca404, 0x24090001, 0xad890010, 0x8d8a0010, 0x314a0001, 0x1140fffd, 0,
+            0x3c088000, 0x35080080, 0x8d690180, 0xad090000, 0x8d690184, 0xad090004,
+            0x8d690188, 0xad090008, 0x01000008, 0,
+        ]
+        struct.pack_into(f">{len(words)}I", rom, 64, *words)
+        struct.pack_into(">3I", rom, 0x180, 0x8d6c0008, 0x01800008, 0)
+        self.rom.write_bytes(rom)
+
+    def test_offline_boot_transfers(self):
+        self.boot_image(struct.pack(">4I", 0x3c0ca040, 0x8d820000, 0x2403002a, 13))
+        for expected in ("unprepared RSP code", "unprepared physical code", "breakpoint"):
+            status, run = aot.probe("run", self.rom, ipl3=True)
+            state = run["execution"]
+            self.assertEqual(state["reason"], expected)
+            self.assertNotIn("observed_imem", state)
+        self.assertEqual(status, 0)
+        self.assertEqual((state["rsp_retired"], state["pi_bytes"]), (2, 16))
+        self.assertTrue(state["rsp_break"])
+        self.assertGreater(state["application_start"], 0)
+        self.assertEqual((state["absent_reads"], state["v0"], state["v1"]), (1, 0, 42))
+        self.assertEqual(run["relocation"], [0x80000080, 0x140, 12])
+        self.assertTrue(aot.probe("run", self.rom, ipl3=True)[1]["reused"])
+
+    def test_guest_exception_in_delay_slot(self):
+        # Install a 16-byte vector, then fault in a branch slot. The handler
+        # reads Cause and EPC, enables CU1 and retries the original branch.
+        words = [0x3c088000, 0x40806800, 0x40806000]
+        for offset in range(0, 16, 4):
+            words.extend((0x8d090440 + offset, 0xad090180 + offset))
+        words.extend((0x10000001, 0x44800000, 13, 0, 0,
+                      0x3c1a8000, 0x275a0450, 0x03400008, 0,
+                      0x40026800, 0x40037000, 0x3c092000, 0x35290002, 0x40896000, 0x42000018))
+        self.boot_image(struct.pack(">26I", *words))
+        # RSP, relocated stub, then ERET into the middle of a block each
+        # need an offline observation before the fourth pass can finish.
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=3)
+        self.assertEqual(result["passes"], 3)
+        self.assertEqual(status, 3)
+        self.assertEqual(result["execution"]["reason"], "unresolved native target")
+        self.assertEqual(result["execution"]["detail"], "0x8000042c")
+        status, result = aot.probe("run", self.rom, ipl3=True)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["fp_faults"], state["eret"]), (1, 1))
+        self.assertEqual((state["v0"], state["v1"]), (0xffffffff9000002c, 0xffffffff8000042c))
+        self.assertEqual(state["cp0_status"], 0x20000000)
+
+    def test_float_conversion_and_tlb_probe(self):
+        # Index 0 is global. Only its VPN matters even with an unknown initial ASID.
+        state = self.execute("breakpoint", 0x40085000, 0x310800ff, 0x40802800, 0x2409001f,
+                             0x240a0007, 0x408a1000, 0x408a1800, 0x3c0b8000, 0x408b5000,
+                             0x40890000, 0x42000002, 0x2529ffff, 0x0521fffc, 0,
+                             0x40800000, 0x240a2000, 0x408a5000, 0x42000002, 0x01484025,
+                             0x40885000, 0x42000008, 0x40020000, 0x42000001, 0x40021000,
+                             0x44c0f800, 0x44820000, 0x468000a0, 0x46021102, 0x24090001,
+                             0x44c9f800, 0x460021a4, 0x44033000, 13)["execution"]
+        self.assertEqual(state["tlb_writes"], 33)
+        self.assertEqual((state["v0"], state["v1"]), (7, 49))
+
+    def test_rsp_task_replaces_boot_imem(self):
+        # DMA a new task into the same IMEM address, execute a vector
+        # operation and observe the result in DMEM through the CPU bus.
+        words = [0x3c08a404, 0x3c09a408, 0xad200000, 0x240a1000, 0xad0a0000,
+                 0x240a0460, 0xad0a0004, 0x240a0017, 0xad0a0008,
+                 0x8d0a0018, 0x1540fffe, 0, 0, 0x240a0005,
+                 0xad0a0010, 0x8d020010, 0x30420001, 0x1040fffd, 0, 0x3c0ba400,
+                 0x8d630020, 13, 0, 0,
+                 0x4a01086d, 0x48020800, 0xac020020, 13, 0, 0]
+        self.boot_image(struct.pack(">30I", *words))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=4)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["task_loads"], state["task_instructions"]), (1, 4))
+        self.assertEqual((state["sp_dma"], state["rsp_retired"]), (1, 6))
+        self.assertEqual(state["v1"], 2**64-1)
+
+    def test_rate_arithmetic(self):
+        # Divide 7.0 by 2.0, compare against 7.0, then read an unsigned quotient.
+        state = self.execute("breakpoint", 0x44c0f800, 0x3c0840e0, 0x3c094000, 0x44880000,
+                             0x44891000, 0x46020103, 0x4600203c, 0x44022000,
+                             0x2408ffff, 0x24090002, 0x0109001b, 0x00001812, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (0x40600000, 0x7fffffff))
+        self.assertEqual(state["fcsr"], 0x800000)
+        masked = self.execute("breakpoint", 0x24081804, 0x44c8f800, 0x4442f800, 13)
+        self.assertEqual(masked["execution"]["v0"], 0x1804)
+        self.execute("unsupported FPU exception cause", 0x24081080, 0x44c8f800, 13)
+
+    def test_speculative_code_and_unknown_data(self):
+        # The target has been prepared but not executed. Modifying even a
+        # single non-leading byte must invalidate the entire instruction.
+        self.execute("changed prepared word", 0x3c088000, 0xa1000413, 0x10000001, 0,
+                     0x2402002a, 13)
+        result = self.execute("unknown initial GPR", 0x3c088020, 0x8d090000, 0x11200001, 0, 13)
+        self.assertEqual(result["execution"]["opaque_loads"], 1)
+
+    def test_integer_and_control_registers(self):
+        state = self.execute("breakpoint", 0x2408fff9, 0x24090002, 0x0109001a, 0x00001012,
+                             0x00001810, 0x40086000, 0x40886000, 0x44c9f800, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (2**64-3, 2**64-1))
+        self.assertEqual((state["cp0_status"], state["fcsr"]), (0x34000000, 2))
+
     def test_protected_code_and_invalidation(self):
         first = self.execute("write to translated code", 0x3c08a000, 0xad000400, 13)
         second = self.execute("unaligned access", 0x3c08a000, 0x8d000401, 13)
