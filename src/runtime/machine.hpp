@@ -52,7 +52,15 @@ struct Machine : recomp_context, Memory {
         bool interrupt = false;
         std::array<uint32_t, 8> timing{};
     } pi;
-    std::array<uint32_t, 3> ai{};
+    struct {
+        struct Transfer { uint32_t address = 0, remaining = 0; };
+        Transfer queue[2]{};
+        unsigned count = 0, samples = 0, nonzero = 0;
+        uint32_t rate = 0, bits = 0;
+        uint64_t phase = 0;
+        bool enabled = false, carry = false;
+        Sha256 pcm;
+    } ai;
     uint32_t mi_mask = 0;
     Serial si;
     bool dp_interrupt = false, ai_interrupt = false, pif_terminated = false;
@@ -141,6 +149,52 @@ struct Machine : recomp_context, Memory {
     }
 
     void step_rsp();
+
+    void ai_write(uint32_t pa, uint32_t value) {
+        switch (pa) {
+        case 0x04500000:
+            if (ai.count < 2) ai.queue[ai.count].address = value & 0xfffff8;
+            break;
+        case 0x04500004:
+            if (ai.count < 2) {
+                if (!ai.count) ai_interrupt = true;
+                ai.queue[ai.count++].remaining = value & 0x3fff8;
+            }
+            break;
+        case 0x04500008: ai.enabled = value & 1; break;
+        case 0x0450000c: ai_interrupt = false; break;
+        case 0x04500010: ai.rate = value & 0x3fff; ai.phase = 0; break;
+        case 0x04500014: ai.bits = value & 15; break;
+        }
+    }
+
+    void ai_tick() {
+        // One signed 16-bit stereo pair per DAC period on the NTSC clock.
+        ai.phase += 48'681'818;
+        const uint64_t period = (ai.rate + 1) * 93'750'000ull;
+        if (ai.phase < period) return;
+        ai.phase -= period;
+        if (!ai.count || !ai.enabled) return;
+        auto& transfer = ai.queue[0];
+        if (transfer.remaining) {
+            // The address carry across an 8 KiB boundary is delayed until
+            // the next sample, even when that sample starts a new buffer.
+            auto address = (transfer.address + (ai.carry ? 8192 : 0)) & 0xffffff;
+            if (address >= ram_size) halt("AI outside RDRAM", address);
+            for (unsigned i = 0; i < 4; ++i) require_byte(address+i);
+            const auto pair = ram.subspan(address, 4);
+            ai.pcm.update(pair);
+            if (pair[0] | pair[1] | pair[2] | pair[3]) ++ai.nonzero;
+            ++ai.samples;
+            ai.carry = (address & 8191) == 8188;
+            transfer.address = (address & ~8191u) | ((address + 4) & 8191);
+            transfer.remaining -= 4;
+        }
+        if (!transfer.remaining && --ai.count) {
+            transfer = ai.queue[1];
+            ai_interrupt = true;
+        }
+    }
 
     void submit_dp() {
 #ifdef N64_ORIGINAL_GPU
@@ -279,12 +333,13 @@ struct Machine : recomp_context, Memory {
 
     uint32_t sp_read(unsigned reg) {
         switch (reg) {
-        case 0: return sp.local;
-        case 1: return sp.dram;
-        case 4: return sp.halted | (sp.broken << 1) | ((sp.remaining != 0) << 2) |
+        case 0: return sp.dma.local;
+        case 1: return sp.dma.dram;
+        case 4: return sp.halted | (sp.broken << 1) | ((sp.dma.remaining != 0) << 2) |
+                       ((sp.queued.remaining != 0) << 3) |
                        (sp.single << 5) | (sp.on_break << 6) | (sp.signals << 7);
-        case 5: return 0; // The second DMA slot is never accepted while busy.
-        case 6: return sp.remaining != 0;
+        case 5: return sp.queued.remaining != 0;
+        case 6: return sp.dma.remaining != 0;
         case 7: {
             bool previous = sp.semaphore;
             sp.semaphore = true;
@@ -300,16 +355,18 @@ struct Machine : recomp_context, Memory {
     }
 
     void sp_write(unsigned reg, uint32_t value) {
-        if (reg < 4 && sp.remaining) halt("queued SP DMA", reg);
+        auto& request = sp.queued;
+        if (reg < 4 && request.remaining) halt("full SP DMA queue", reg);
         switch (reg) {
-        case 0: sp.local = value & 0x1ff8; break;
-        case 1: sp.dram = value & 0xfffff8; break;
+        case 0: request.local = value & 0x1ff8; break;
+        case 1: request.dram = value & 0xfffff8; break;
         case 2: case 3:
-            sp.to_ram = reg == 3;
-            sp.load_start = sp.local & 4095;
-            sp.remaining = sp.length = (value & 0xff8) + 8;
-            sp.rows = 1 + ((value >> 12) & 255);
-            sp.skip = (value >> 20) & 0xff8;
+            request.to_ram = reg == 3;
+            request.load_start = request.local & 4095;
+            request.remaining = request.length = (value & 0xff8) + 8;
+            request.rows = 1 + ((value >> 12) & 255);
+            request.skip = (value >> 20) & 0xff8;
+            if (!sp.dma.remaining) sp.start_dma();
             break;
         case 4: sp.control(value); break;
         case 7: sp.semaphore = false; break;
@@ -335,34 +392,38 @@ struct Machine : recomp_context, Memory {
     }
 
     void sp_tick() {
-        if (sp.remaining) {
-            if (sp.dram > ram_size - 8) halt("SP DMA outside RDRAM", sp.dram);
-            if (!sp.to_ram && sp.local >= 4096 && app_started) {
-                if (sp.rows != 1 || sp.load_start + sp.length > 4096)
-                    halt("unsupported IMEM DMA extent", sp.local);
-                for (unsigned i = (sp.local & 4095)/4; i < (sp.local & 4095)/4 + 2; ++i) {
+        auto& dma = sp.dma;
+        if (dma.remaining) {
+            if (dma.dram > ram_size - 8) halt("SP DMA outside RDRAM", dma.dram);
+            if (!dma.to_ram && dma.local >= 4096 && app_started) {
+                if (dma.rows != 1 || dma.load_start + dma.length > 4096)
+                    halt("unsupported IMEM DMA extent", dma.local);
+                for (unsigned i = (dma.local & 4095)/4; i < (dma.local & 4095)/4 + 2; ++i) {
                     sp.variant[i] = 0;
-                    sp.image_base[i] = uint16_t(sp.load_start);
-                    sp.image_end[i] = uint16_t(sp.load_start + sp.length);
+                    sp.image_base[i] = uint16_t(dma.load_start);
+                    sp.image_end[i] = uint16_t(dma.load_start + dma.length);
                 }
             }
             for (unsigned i = 0; i < 8; ++i) {
-                const auto mem = ram_size + sp.local + i;
-                const auto dram = sp.dram + i;
-                const auto dest = sp.to_ram ? dram : mem;
-                const auto src = sp.to_ram ? mem : dram;
+                const auto mem = ram_size + dma.local + i;
+                const auto dram = dma.dram + i;
+                const auto dest = dma.to_ram ? dram : mem;
+                const auto src = dma.to_ram ? mem : dram;
                 check_store(dest);
                 ram[dest] = ram[src];
                 mark_byte(dest, flags[src] & present ? present | written : invalidated);
             }
-            sp.local = (sp.local & 4096) | ((sp.local + 8) & 4095);
-            sp.dram += 8;
-            sp.remaining -= 8;
-            if (!sp.remaining) {
-                if (--sp.rows) {
-                    sp.remaining = sp.length;
-                    sp.dram += sp.skip;
-                } else ++sp.transfers;
+            dma.local = (dma.local & 4096) | ((dma.local + 8) & 4095);
+            dma.dram += 8;
+            dma.remaining -= 8;
+            if (!dma.remaining) {
+                if (--dma.rows) {
+                    dma.remaining = dma.length;
+                    dma.dram += dma.skip;
+                } else {
+                    ++sp.transfers;
+                    if (sp.queued.remaining) sp.start_dma();
+                }
             }
         }
         if (!sp.halted) {
@@ -426,11 +487,12 @@ struct Machine : recomp_context, Memory {
             halt("instruction limit");
         if (pi.remaining && !--pi.remaining) complete_pi();
         if (si.remaining && !--si.remaining) complete_si();
+        if (ai.rate || ai.count) ai_tick();
         if (vi[6]) vi_tick();
         if (count_write && compare && retired != count_epoch &&
             !(retired - count_epoch & 1) && *count_write + (retired-count_epoch)/2 == *compare)
             timer_pending = true;
-        if (!sp.halted || sp.remaining) {
+        if (!sp.halted || sp.dma.remaining) {
             sp.phase += 2;
             if (sp.phase >= 3) {
                 sp.phase -= 3;
@@ -996,7 +1058,8 @@ struct Machine : recomp_context, Memory {
         if (width == 4 && (pa == 0x04800018 || pa == 0x04800000 ||
                            (store && (pa == 0x04800004 || pa == 0x04800010)))) return pa;
         if (width == 4 && pa == 0x1fc007fc) return pa;
-        if (width == 4 && store && (pa == 0x0430000c || (pa >= 0x04500008 && pa <= 0x04500014))) return pa;
+        if (width == 4 && ((store && pa >= 0x04500000 && pa <= 0x04500014) ||
+                           pa == 0x04500004 || pa == 0x0450000c)) return pa;
         if (width == 4 && pa >= 0x04700000 && pa <= 0x04700010) return pa;
         if (width == 4 && store && pa == 0x04300000) return pa;
         if (pa == 0x04300004 && width == 4 && !store) return pa;
@@ -1027,6 +1090,9 @@ struct Machine : recomp_context, Memory {
         }
         if (pa == 0x04300004) return T(0x02020102); // RCP 2.0
         if (pa == 0x04300008) return T(interrupts());
+        if (pa == 0x04500004) return T(ai.queue[0].remaining);
+        if (pa == 0x0450000c) return T(0x01100000u | (ai.enabled ? 0x02000000u : 0) |
+                                      (ai.count ? 0x40000000u : 0) | (ai.count == 2 ? 0x80000001u : 0));
         // Cartridge-only board with no drive on PI domain 1 address 1.
         if (pa >= 0x06000000 && pa < 0x08000000) return T(0xffffffffu);
         if (pa == 0x0430000c) return T(mi_mask);
@@ -1155,11 +1221,8 @@ struct Machine : recomp_context, Memory {
                 }
                 return;
             }
-            if (pa >= 0x04500008 && pa <= 0x04500014) {
-                if (pa == 0x04500008) ai[0] = value & 1;
-                if (pa == 0x0450000c) ai_interrupt = false;
-                if (pa == 0x04500010) ai[1] = value & 0x3fff;
-                if (pa == 0x04500014) ai[2] = value & 15;
+            if (pa >= 0x04500000 && pa <= 0x04500014) {
+                ai_write(pa, uint32_t(value));
                 return;
             }
             if (pa == 0x04080000) {
@@ -1286,7 +1349,12 @@ struct Machine : recomp_context, Memory {
         std::cout << ",\"absent_reads\":" << absent_reads << ",\"absent_writes\":" << absent_writes
                   << ",\"opaque_loads\":" << opaque_loads << ",\"cp0_status\":" << status_reg;
         if (fcsr) std::cout << ",\"fcsr\":" << *fcsr;
-        if (ai[1]) std::cout << ",\"ai_dacrate\":" << ai[1] << ",\"ai_bitrate\":" << ai[2];
+        if (ai.rate) std::cout << ",\"ai_dacrate\":" << ai.rate << ",\"ai_bitrate\":" << ai.bits;
+        if (ai.samples) {
+            auto hash = ai.pcm;
+            std::cout << ",\"stereo_pairs\":" << ai.samples << ",\"nonzero_pairs\":" << ai.nonzero
+                      << ",\"pcm_sha256\":\"" << hash.finish() << '"';
+        }
         std::cout << ",\"invalidated_words\":" << discarded_words << ",\"cache_ops\":" << cache_ops;
         if (software_interrupts) std::cout << ",\"software_ip\":" << *software_interrupts;
         if (count_write) std::cout << ",\"count_write\":" << *count_write;
@@ -1350,7 +1418,7 @@ struct Machine : recomp_context, Memory {
                   << ",\"rsp_pc\":" << sp.pc << ",\"rsp_break\":" << (sp.broken ? "true" : "false");
         if (app_started) std::cout << ",\"task_instructions\":" << sp.task_instructions
                                    << ",\"task_loads\":" << sp.image_matches;
-        if (std::string_view(stop.reason) == "unprepared RSP task" && !sp.remaining) {
+        if (std::string_view(stop.reason) == "unprepared RSP task" && !sp.dma.remaining) {
             const auto begin = sp.image_base[sp.pc/4], end = sp.image_end[sp.pc/4];
             const auto imem = flags.begin() + ram_size + dmem_size;
             if (std::all_of(imem + begin, imem + end, [](auto f) { return f & present; })) {

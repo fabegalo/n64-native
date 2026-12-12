@@ -176,7 +176,10 @@ def vector_stubs(entry, data):
     return list(matches.values())
 
 
-def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=()):
+def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0):
+    if type(extra_words) is not int or not 0 <= extra_words <= WORD_LIMIT:
+        raise ValueError("Invalid extended analysis budget")
+    limit = WORD_LIMIT + extra_words
     if ipl3:
         if entry != IPL3_ENTRY or len(data) != DMEM_SIZE - HEADER_SIZE or not any(data):
             raise ValueError("Missing or invalid cartridge IPL3")
@@ -227,7 +230,7 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=()):
             if not ins or pc & 3:
                 block.stop = "target outside aligned initial load"
                 break
-            if len(covered) >= WORD_LIMIT:
+            if len(covered) >= limit:
                 block.stop = "static discovery limit"
                 break
             covered.add(pc)
@@ -246,7 +249,7 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=()):
             if kind == "eret":
                 block.control = ins
                 break
-            if len(covered) >= WORD_LIMIT:
+            if len(covered) >= limit:
                 block.stop = "static discovery limit"
                 break
             slot = read(pc + 4)

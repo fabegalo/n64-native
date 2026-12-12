@@ -15,13 +15,20 @@ struct Rsp {
     uint32_t ticks = 0, last_load = 0;
     std::array<uint32_t, 32> scalar_ready{}, vector_ready{};
     uint32_t pc = 0, next = 4, retired = 0, signals = 0, phase = 0;
-    uint32_t local = 0, dram = 0, transfers = 0;
+    struct Dma {
+        uint32_t local = 0, dram = 0, length = 0, remaining = 0;
+        uint32_t rows = 0, skip = 0, load_start = 0;
+        bool to_ram = false;
+    } dma, queued;
+    uint32_t transfers = 0;
     // IMEM can hold a task loader and a separately replaced payload.
     std::array<uint16_t, 1024> image_base{}, image_end{};
     std::array<uint8_t, 1024> variant{};
-    uint32_t load_start = 0, task_instructions = 0, image_matches = 0;
-    uint32_t length = 0, remaining = 0, rows = 0, skip = 0;
-    bool to_ram = false;
+    uint32_t task_instructions = 0, image_matches = 0;
+    void start_dma() {
+        dma = queued;
+        queued.remaining = 0;
+    }
     std::array<uint32_t, 32> r{};
     uint32_t known = 1;
     using Vector = std::array<uint16_t, 8>;

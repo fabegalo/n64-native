@@ -13,7 +13,8 @@ import zlib
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
-from mips import DMEM_SIZE, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, discover, mapped_window, summary, vector_stubs
+from mips import DMEM_SIZE, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, WORD_LIMIT
+from mips import discover, mapped_window, summary, vector_stubs
 
 WIN = sys.platform == "win32"
 RELEASE = ROOT / ".local/build/release"
@@ -246,6 +247,13 @@ def module_image(entry, cart, modules):
 
 
 def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
+    if stop["reason"] == "static discovery limit" and application and stop.get("application_start"):
+        pc = int(stop["pc"], 16)
+        extra = observed.get("extra_words", 0)
+        if extra < WORD_LIMIT and any(b.end == pc and b.stop == stop["reason"] for b in application.values()):
+            observed["extra_words"] = min(WORD_LIMIT, extra + 8192)
+            return True
+        return False
     live = bytes.fromhex(stop.pop("observed_text", ""))
     begin = stop.pop("observed_start", 0)
     words = stop.pop("task_words", [])
@@ -380,7 +388,9 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False):
             spec["modules"] = modules
             result["modules"] = [hex(m[0]) for m in modules]
             spec["vectors"] = vector_stubs(app, image[:modules[0][0]-app] if modules else image)
-            application = discover(app, image, roots=spec["roots"] + spec["vectors"], modules=modules)
+            spec["extra_words"] = observed.get("extra_words", 0)
+            application = discover(app, image, roots=spec["roots"] + spec["vectors"], modules=modules,
+                                   extra_words=spec["extra_words"])
             spec["application"] = summary(application)
             result["application_words"] = spec["application"]["mapped_words"]
     if action == "analyze":

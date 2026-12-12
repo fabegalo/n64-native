@@ -68,6 +68,22 @@ class Discovery(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mips.mapped_window(ENTRY, 12, bad)
 
+    def test_extend_only_an_executed_boundary(self):
+        data = struct.pack(">4I", 0, 0x10000001, 0, 13)
+        with patch.object(mips, "WORD_LIMIT", 2), patch.object(aot, "WORD_LIMIT", 2):
+            blocks = mips.discover(ENTRY, data)
+            state = {}
+            stop = dict(reason="static discovery limit", application_start=10, pc=hex(ENTRY))
+            self.assertFalse(aot.boot_evidence(stop, b"", state, blocks))
+            stop["pc"] = hex(ENTRY+4)
+            self.assertTrue(aot.boot_evidence(stop, b"", state, blocks))
+            self.assertFalse(aot.boot_evidence(stop, b"", state, blocks))
+            extended = mips.discover(ENTRY, data, extra_words=state["extra_words"])
+            self.assertEqual(extended[ENTRY+12].stop, "breakpoint")
+            for invalid in (True, -1, 3):
+                with self.assertRaises(ValueError):
+                    mips.discover(ENTRY, data, extra_words=invalid)
+
     def test_source_lock(self):
         sources = json.loads(LOCK.read_bytes())["n64recomp_sources"]
         validate_sources(sources)

@@ -279,6 +279,30 @@ class Native(unittest.TestCase):
         self.assertEqual(masked["execution"]["v0"], 0x1804)
         self.execute("unsupported FPU exception cause", 0x24081080, 0x44c8f800, 13)
 
+    def test_sp_dma_queue(self):
+        # Transfer the program into DMEM, then immediately queue the
+        # first eight bytes back to a different address in RDRAM.
+        state = self.execute("breakpoint", 0x3c08a404, 0x24090100, 0x240a0400,
+                             0xad090000, 0xad0a0004, 0x240b007f, 0xad0b0008,
+                             0x240a0600, 0xad090000, 0xad0a0004, 0xad00000c,
+                             0x8d020014, 0x8d0a0018, 0x1540fffe, 0, 0x3c0c8000,
+                             0x8d830600, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (1, 0x3c08a404))
+        self.assertEqual(state["sp_dma"], 2)
+
+    def test_audio_fifo(self):
+        # Queue the first four program words as PCM while disabled. The
+        # second transfer must raise AI again after the first acknowledgement.
+        words = [0x3c08a450, 0x2409000f, 0xad090010, 0x24090400, 0xad090000,
+                 0x240a0008, 0xad0a0004, 0xad00000c, 0x25290008, 0xad090000,
+                 0xad0a0004, 0x8d02000c, 0x240b0001, 0xad0b0008, 0x8d0a0004,
+                 0x1540fffe, 0, 0x3c0ca430, 0x8d830008, 13]
+        state = self.execute("breakpoint", *words)["execution"]
+        self.assertEqual(state["v0"] & 0xffffffff, 0xc1100001)
+        self.assertEqual(state["v1"] & 4, 4)
+        self.assertEqual(state["stereo_pairs"], 4)
+        self.assertEqual(state["pcm_sha256"], hashlib.sha256(struct.pack(">4I", *words[:4])).hexdigest())
+
     def test_controller_dma(self):
         # Write and read a PIF packet, polling SI busy and acknowledging both
         # interrupts. Keep the command buffer away from the translated code.
