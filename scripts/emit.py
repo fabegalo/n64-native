@@ -53,7 +53,7 @@ def transfer(block, slot):
 
 
 def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,
-             application=None, vectors=(), image=b"", modules=(), tasks=()):
+             application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag=""):
     skip = HEADER_SIZE if entry == IPL3_ENTRY else 0
     funcs, hooks, cases, protection = [[], [], []], [], [], []
     app = None
@@ -83,7 +83,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
 
     def scalar_span(instructions):
         start = instructions[0].pc
-        name = f"span_{start:08x}"
+        name = f"{tag}span_{start:08x}"
         if start in emitted:
             if start not in shared or len(instructions) != 1:
                 raise ValueError("Unexpected overlapping scalar span")
@@ -262,7 +262,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     dispatch = []
     ranges = []
     for block in blocks.values():
-        name = f"block_{block.start:08x}"
+        name = f"{tag}block_{block.start:08x}"
         dispatch.append(f"case 0x{block.start:08x}u: next = {name}(state); break;")
         cases.append(f"static N64_NOINLINE uint32_t {name}(n64::Machine& state) {{")
         cases.append("recomp_context* ctx = &state; uint32_t next;")
@@ -295,7 +295,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         cases.append("}" if block.stop else "return next; }")
 
     if not any(funcs):
-        raise ValueError(f"No scalar span at entry {entry:#x}: {blocks[entry].stop}")
+        raise ValueError(f"No scalar span for image at {entry:#x}")
     # Input names and generated C identifiers are independent of user paths and header strings.
     def section(name, base, rom, size, spans):
         return (f'[[section]]\nname="{name}"\nrom={rom}\nvram={base}\nsize={size}\n'
@@ -328,12 +328,28 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                        '    state.resume_pc = next; next = it->start; continue;',
                        '}'])
     resume.append('state.halt("unresolved native target", next); }')
-    program = ['#include "generated/funcs_0.c"', *generate_rsp(rsp_words or {}, tasks), *cases,
+    if tag:
+        return [f'#include "{tag}/generated/funcs_0.c"', *cases,
+                f'static uint32_t {tag}dispatch(n64::Machine& state, uint32_t next) {{',
+                'for (;;) { switch (next) {', *dispatch, *resume, '} return next; } }']
+
+    translated, select = [], []
+    if variants:
+        select.append('switch (state.select_variant(next)) {')
+        for i, (base, text, digest, graph) in enumerate(variants, 1):
+            name = f"overlay_{i}_"
+            folder = work / name
+            folder.mkdir()
+            translated.extend(generate(folder, base, text, graph, tag=name))
+            protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
+            select.append(f'case {i}: next = {name}dispatch(state, next); continue;')
+        select.append('}')
+    program = ['#include "generated/funcs_0.c"', *generate_rsp(rsp_words or {}, tasks), *cases, *translated,
                'static void execute(n64::Machine& state) {',
                f'state.load(0x{entry:08x}u, {len(payload)}, {len(cart)}, "{hashlib.sha256(payload+cart).hexdigest()}");',
                *([f"state.r22 = {boot_flag}; state.known |= 1u << 22;"] if boot_flag is not None else []),
                *protection, f'uint32_t next = 0x{entry:08x}u;',
-               'for (;;) { try { switch (next) {', *dispatch,
+               'for (;;) { try {', *select, 'switch (next) {', *dispatch,
                *resume, '} } catch (n64::ExceptionVector) {',
                'next = state.select_vector({' + ','.join(f'{pc}u' for pc in vectors) + '});', '} } }']
     (work / "program.inc").write_text("\n".join(program), encoding="ascii")

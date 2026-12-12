@@ -40,6 +40,8 @@ Each `<canonical SHA-256>/<record SHA-256>.json` holds the source identity and a
 
 The diagnostic uses the [SP DMA registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp) and [AI FIFO behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp) as behavioral references. It counts stereo pairs and hashes guest PCM before any host processing. The NTSC clocks currently advance with retired CPU instructions. Cycle accuracy and audio playback remain unverified.
 
+**CPU overlay decision approved on 2026-12-12.** Compile overlapping CPU text variants offline with their original guest addresses. Select a single translation by full text identity in shared RDRAM after the guest loader has relocated it. Reject ambiguous matches and changes during execution. Never restore an earlier module's memory from its translation.
+
 ### Preparation experiment and failure conditions
 
 Read [N64Recomp configuration](https://github.com/N64Recomp/N64Recomp/blob/598ce2080004a5672d604dceadbda436045307b7/src/config.cpp) and [generated-code ABI](https://github.com/N64Recomp/N64Recomp/blob/598ce2080004a5672d604dceadbda436045307b7/include/recomp.h) together. The TOML describes an ELF or symbol-file input with corresponding binary data, entry and output settings. Sections, ROM offsets, virtual addresses, function starts and sizes, data ranges, overlay identity and relocations must agree. A retail ROM does not generally provide those maps.

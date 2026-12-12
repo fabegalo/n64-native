@@ -243,6 +243,16 @@ class Discovery(unittest.TestCase):
         loaded, ranges = aot.module_image(ENTRY, compressed, evidence["modules"])
         self.assertEqual(loaded[32:], live)
         self.assertEqual(ranges[0][:2], [base, 80])
+        # A target inside the text includes relocated instructions in
+        # its first 64 bytes. Hash the live window, then verify all text.
+        inner = dict(stop, detail=hex(base+16), observed_text=live.hex(), observed_start=base,
+                     code_sha256=hashlib.sha256(live[16:]).hexdigest())
+        other = {}
+        self.assertTrue(aot.boot_evidence(inner.copy(), header, other, True, len(compressed), compressed))
+        self.assertEqual(other["modules"], evidence["modules"])
+        self.assertEqual(other["roots"], [base+16])
+        self.assertFalse(aot.boot_evidence(dict(inner, code_sha256="0"*64), header, {}, True,
+                                           len(compressed), compressed))
         for offset in (0, 64, 68, 72):
             altered = bytearray(live)
             altered[offset] ^= 0x80

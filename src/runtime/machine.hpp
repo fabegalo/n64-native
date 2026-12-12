@@ -87,6 +87,8 @@ struct Machine : recomp_context, Memory {
         std::vector<uint8_t> code;
     };
     std::vector<Module> modules;
+    std::vector<Module> variants;
+    Module* running_variant = nullptr;
     uint32_t module_start = 0, modules_checked = 0;
     struct Source { uint32_t begin, end; };
     std::array<Source, 16> dma_sources{};
@@ -135,6 +137,8 @@ struct Machine : recomp_context, Memory {
     }
 
     void check_store(uint32_t offset) {
+        if (running_variant && 0x80000000u + offset - running_variant->base < running_variant->size)
+            halt("write to executing overlay", offset);
         if (!(flags[offset] & code)) return;
         const uint32_t word = offset & ~3u;
         const bool completed_ipl = app_started && word + 0x80000000u - relocated_base < relocated.size();
@@ -476,6 +480,38 @@ struct Machine : recomp_context, Memory {
         halt("unprepared exception vector", 0x80000180);
     }
 
+    unsigned select_variant(uint32_t address) {
+        running_variant = nullptr;
+        if (!app_started) return 0;
+        unsigned selected = 0;
+        bool covered = false;
+        for (unsigned i = 0; i < variants.size(); ++i) {
+            auto& m = variants[i];
+            if (address - m.base >= m.size) continue;
+            covered = true;
+            const auto start = m.base - 0x80000000u;
+            if (start >= ram_size || m.size > ram_size-start) halt("invalid overlay extent", m.base);
+            auto bytes = ram.subspan(start, m.size);
+            if (m.code.empty()) {
+                Sha256 hash;
+                hash.update(bytes);
+                if (hash.finish() != m.hash) continue;
+            } else if (!std::equal(bytes.begin(), bytes.end(), m.code.begin())) continue;
+            if (!std::all_of(flags.begin()+start, flags.begin()+start+m.size,
+                             [](uint8_t f) { return f & present; })) continue;
+            if (selected) halt("ambiguous overlay identity", address);
+            if (m.code.empty()) {
+                m.code.assign(bytes.begin(), bytes.end());
+                if (!module_start) module_start = retired;
+                ++modules_checked;
+            }
+            running_variant = &m;
+            selected = i+1;
+        }
+        if (covered && !selected) halt("unresolved native target", address);
+        return selected;
+    }
+
     Module* loaded_module(uint32_t address) {
         if (!app_started || modules.empty() || address < modules.front().base) return nullptr;
         for (auto& m : modules)
@@ -523,7 +559,16 @@ struct Machine : recomp_context, Memory {
                 flags[at+i] |= code;
             }
         }
-        if (auto* m = loaded_module(address)) {
+        if (running_variant) {
+            const auto delta = address - running_variant->base;
+            if (delta >= running_variant->size || physical(pc, false) != address - 0x80000000u)
+                halt("invalid overlay fetch", address);
+            for (unsigned i = 0; i < 4; ++i) {
+                const auto at = address - 0x80000000u + i;
+                require_byte(at);
+                if (ram[at] != running_variant->code[delta+i]) halt("changed overlay code", address);
+            }
+        } else if (auto* m = loaded_module(address)) {
             const auto start = m->base - 0x80000000u;
             if (m->code.empty()) {
                 if (start >= ram_size || m->size > ram_size - start)

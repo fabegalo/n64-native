@@ -115,7 +115,7 @@ def cache_path(spec):
     return CACHE / hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
-def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image):
+def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants=()):
     output = cache_path(spec)
     path = output / BINARY
     if output.exists():
@@ -129,7 +129,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         work = Path(temp)
         generate(work, entry, data, blocks, mapping, imem,
                  {int(k): v for k, v in spec.get("rsp", {}).items()}, cart, spec.get("boot_flag"), application,
-                 spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []))
+                 spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []), variants)
         stage = work / "output"
         stage.mkdir()
         exe = stage / BINARY
@@ -197,9 +197,9 @@ def overlay_text(image, live=None, fields=()):
     text, data, rodata, _, count = struct.unpack_from(">5I", image, pos)
     if not text or text % 4 or text + data + rodata != pos or 24 + count*4 > trailer:
         raise ValueError("Invalid overlay sections")
-    code = bytearray(image[:text])
     if live is not None and len(live) < text:
         raise ValueError("Incomplete overlay observation")
+    code = bytearray(image[:text])
     changed = []
     masks = {4: 0x03ffffff, 5: 0xffff, 6: 0xffff}
     values = dict(fields)
@@ -251,6 +251,31 @@ def module_image(entry, cart, modules):
     return image, ranges
 
 
+def variant_images(entry, cart, records, roots):
+    if len(records) > 8:
+        raise ValueError("Too many observed modules")
+    image, modules = module_image(entry, cart, [m for m in records if len(m) != 4])
+    variants = []
+    external = set()
+    for record in records:
+        if len(record) != 4:
+            continue
+        base, offset, digest, fields = record
+        text, _ = overlay_text(decode_yaz0(cart, offset), fields=fields)
+        if (type(base) is not int or base & 3 or base < entry + len(image) or
+                base + len(text) > 0x80000000 + RAM_SIZE or hashlib.sha256(text).hexdigest() != digest):
+            raise ValueError("Invalid overlay identity")
+        targets = [pc for pc in roots if base <= pc < base + len(text)]
+        if not targets:
+            raise ValueError("Missing observed overlay entry")
+        graph = discover(base, text, roots=targets, include_entry=False)
+        external.update(pc for pc in graph if entry <= pc < entry+len(image))
+        local = {pc: b for pc, b in graph.items() if base <= pc < base+len(text)}
+        variants.append((base, text, digest, local))
+    core = [pc for pc in roots if not any(a <= pc < a+len(t) for a, t, _, _ in variants)]
+    return image, modules, variants, core + sorted(external.difference(core))
+
+
 def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
     if stop["reason"] == "static discovery limit" and application and stop.get("application_start"):
         pc = int(stop["pc"], 16)
@@ -273,6 +298,9 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
         entry = int.from_bytes(data[8:12], "big")
         indirect = stop["reason"] == "unresolved native target"
         pc = int(stop["detail"] if indirect else stop["pc"], 16)
+        if indirect and (pc < begin or pc-begin+64 > len(live) or
+                         hashlib.sha256(live[pc-begin:pc-begin+64]).hexdigest() != stop["code_sha256"]):
+            return False
         candidates = []
         offsets = set()
         for start, end in stop["dma_sources"]:
@@ -290,28 +318,33 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
             except ValueError:
                 continue
             view = memoryview(image)
-            for i in range(0, len(image)-63, 4):
+            # Even the first 64 bytes at an indirect target can contain
+            # relocated operands. Compare the whole bounded observation.
+            extent = min(len(image), pc-begin+1) if indirect else len(image)-63
+            for i in range(0, extent, 4):
                 if not entry <= pc-i <= 0x80000000 + RAM_SIZE - len(image):
                     continue
-                if hashlib.sha256(view[i:i+64]).hexdigest() == stop["code_sha256"]:
-                    code, extra = image, []
-                    if indirect:
-                        if pc-i < begin:
-                            continue
-                        try:
-                            code, changes = overlay_text(image, live[pc-i-begin:])
-                        except ValueError:
-                            continue
-                        extra.append(changes)
-                    candidates.append([pc-i, offset, hashlib.sha256(code).hexdigest(), *extra])
-                    if len(candidates) > 1:
-                        return False
+                code, extra = image, []
+                if indirect:
+                    try:
+                        code, changes = overlay_text(image, live[pc-i-begin:])
+                    except ValueError:
+                        continue
+                    if i >= len(code):
+                        continue
+                    extra.append(changes)
+                elif hashlib.sha256(view[i:i+64]).hexdigest() != stop["code_sha256"]:
+                    continue
+                candidates.append([pc-i, offset, hashlib.sha256(code).hexdigest(), *extra])
+                if len(candidates) > 1:
+                    return False
         if candidates and candidates[0] not in observed.get("modules", []):
             if indirect:
                 roots = observed.setdefault("roots", [])
-                if pc in roots or len(roots) >= ROOT_LIMIT:
+                if pc not in roots and len(roots) >= ROOT_LIMIT:
                     return False
-                roots.append(pc)
+                if pc not in roots:
+                    roots.append(pc)
             observed.setdefault("modules", []).append(candidates[0])
             observed["modules"].sort()
             return True
@@ -410,6 +443,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     blocks = discover(entry, data[HEADER_SIZE:] if ipl3 else data, mapping, ipl3=ipl3)
     application = None
     image = b""
+    variants = []
     info = summary(blocks)
     result = dict(sha256=meta["sha256"], game_code=meta["game_code"], revision=meta["revision"],
                   handoff=handoff, entry=hex(entry), load_bytes=len(data),
@@ -422,19 +456,21 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             if app < mapping[0] + mapping[2]:
                 raise ValueError("Overlapping application transfer")
             spec["roots"] = observed.get("roots", [])
-            image, modules = module_image(app, cart, observed.get("modules", []))
+            image, modules, variants, roots = variant_images(app, cart, observed.get("modules", []), spec["roots"])
             spec["modules"] = modules
-            result["modules"] = [hex(m[0]) for m in modules]
+            spec["variants"] = [[a, len(t), h, summary(g)] for a, t, h, g in variants]
+            result["modules"] = [hex(m[0]) for m in modules + spec["variants"]]
             spec["vectors"] = vector_stubs(app, image[:modules[0][0]-app] if modules else image)
             spec["extra_words"] = observed.get("extra_words", 0)
-            application = discover(app, image, roots=spec["roots"] + spec["vectors"], modules=modules,
+            application = discover(app, image, roots=roots + spec["vectors"], modules=modules,
                                    extra_words=spec["extra_words"])
             spec["application"] = summary(application)
-            result["application_words"] = spec["application"]["mapped_words"]
+            result["application_words"] = spec["application"]["mapped_words"] + sum(
+                v[3]["mapped_words"] for v in spec["variants"])
     if action == "analyze":
         result["analysis"] = info
         return 0, result
-    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image)
+    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants)
     if mapping and not ipl3:
         result["fetch_page"] = spec["fetch_page"]
     if ipl3:
@@ -470,7 +506,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         raise ValueError("Unexpected native output")
     # A stopped process can supply evidence for a later offline build. Never
     # compile inside a session or resume it with a modified dispatch table.
-    if ipl3 and boot_evidence(stop, data, observed, application, len(image), cart):
+    window = max([len(image)] + [a + len(t) - app for a, t, _, _ in variants])
+    if ipl3 and boot_evidence(stop, data, observed, application, window, cart):
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             staged = Path(tmp) / "boot.json"
             staged.write_text(json.dumps(observed), encoding="ascii")

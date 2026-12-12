@@ -1,5 +1,6 @@
 """Windows x64 integration. Requires the Release CLI and the locked offline generator."""
 import hashlib
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -333,6 +334,35 @@ class Native(unittest.TestCase):
             second = self.execute("breakpoint", *code)
             self.assertTrue(second["reused"])
             self.assertEqual(second["execution"]["v0"], code[0])
+
+    def test_overlapping_native_overlays(self):
+        # The guest installs two different routines at the same address.
+        # Each adds to V0 and returns. A third, unprepared image must stop.
+        words = [0x3c088000, 0x35082000, 0x24020000, 0x3c0a03e0, 0x354a0008]
+        for value in (1, 2, 4):
+            words.extend([0x3c092442, 0x35290000 | value, 0xad090000, 0xad0a0004,
+                          0xad000008, 0x0100f809, 0])
+        words.extend([13, 0])
+        payload = struct.pack(f">{len(words)}I", *words)
+        records = []
+        for value in (1, 2):
+            text = struct.pack(">3I", 0x24420000 | value, 0x03e00008, 0)
+            image_data = text + struct.pack(">6I", 12, 0, 0, 0, 0, 24)
+            records.append([0x80002000, len(payload), hashlib.sha256(text).hexdigest(), []])
+            payload += b"Yaz0" + struct.pack(">I8x", len(image_data)) + b"".join(
+                b"\xff" + image_data[i:i+8] for i in range(0, len(image_data), 8))
+        self.boot_image(payload.ljust((len(payload)+7) & ~7, bytes(1)))
+        aot.run_passes("run", self.rom, ipl3=True, passes=2)
+        path = next(aot.CACHE.glob("*/boot.json"))
+        evidence = json.loads(path.read_bytes())
+        evidence.update(roots=[0x80002000], modules=records)
+        path.write_text(json.dumps(evidence))
+        status, result = aot.probe("run", self.rom, ipl3=True)
+        state = result["execution"]
+        self.assertEqual(status, 3, state)
+        self.assertEqual((state["reason"], state["detail"]), ("unresolved native target", "0x80002000"))
+        self.assertEqual(state["v0"], 3)
+        self.assertEqual(state["modules_checked"], 2)
 
     def test_audio_fifo(self):
         # Queue the first four program words as PCM while disabled. The

@@ -214,7 +214,7 @@ def switch_targets(jump, read):
     return targets
 
 
-def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0):
+def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0, include_entry=True):
     if type(extra_words) is not int or not 0 <= extra_words <= WORD_LIMIT:
         raise ValueError("Invalid extended analysis budget")
     limit = WORD_LIMIT + extra_words
@@ -234,7 +234,7 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
     if (len(roots) > ROOT_LIMIT + 8 or any(type(pc) is not int or pc & 3 or
                                not entry <= pc < entry + len(data) for pc in roots)):
         raise ValueError("Invalid observed application targets")
-    pending = deque([entry, *roots])
+    pending = deque([entry, *roots] if include_entry else roots)
     blocks, covered, slots = {}, set(), set()
     leaders = set(pending)
 
