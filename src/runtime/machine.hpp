@@ -15,6 +15,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -46,9 +47,12 @@ struct Machine : recomp_context, Memory {
                      executed = 16, stale = 32, pif_token = 64 };
     std::vector<uint8_t> flags;
     std::vector<uint8_t> cartridge;
+    std::vector<uint8_t> sram;
     bool boot = false;
     struct {
         uint32_t dram = 0, bus = 0, length = 0, remaining = 0, transferred = 0;
+        uint32_t sram_reads = 0, sram_writes = 0;
+        bool media = false, to_cart = false;
         bool interrupt = false;
         std::array<uint32_t, 8> timing{};
     } pi;
@@ -71,6 +75,7 @@ struct Machine : recomp_context, Memory {
     bool dp_start_valid = false, dp_xbus = false;
 #ifdef N64_ORIGINAL_GPU
     std::unique_ptr<OriginalGpu> gpu;
+    std::vector<uint8_t> before_draw;
     uint32_t dp_commands = 0, dp_syncs = 0, dp_changes = 0;
     unsigned scans = 0, scan_width = 0, scan_height = 0;
     std::vector<uint8_t> scan;
@@ -225,14 +230,19 @@ struct Machine : recomp_context, Memory {
         if (words.empty()) return;
         // This read-only comparison snapshot tracks changes to translated
         // code and known bytes. Both processors use the same RAM allocation.
-        const std::vector<uint8_t> before(ram.begin(), ram.begin() + ram_size);
+        before_draw.assign(ram.begin(), ram.begin() + ram_size);
         if (!gpu) gpu = std::make_unique<OriginalGpu>(*this);
         gpu->submit(words);
-        for (unsigned i = 0; i < ram_size; ++i) {
-            if (ram[i] == before[i]) continue;
-            check_store(i);
-            mark_byte(i, present | written);
-            ++dp_changes;
+        constexpr unsigned page = 4096;
+        static_assert(ram_size % page == 0);
+        for (unsigned start = 0; start < ram_size; start += page) {
+            if (!std::memcmp(ram.data() + start, before_draw.data() + start, page)) continue;
+            for (unsigned i = start; i < start + page; ++i) {
+                if (ram[i] == before_draw[i]) continue;
+                check_store(i);
+                mark_byte(i, present | written);
+                ++dp_changes;
+            }
         }
         dp_current = cursor;
         dp_commands += commands;
@@ -963,34 +973,49 @@ struct Machine : recomp_context, Memory {
         ++si.transfers;
     }
 
-    void begin_pi(uint32_t value) {
+    void begin_pi(uint32_t value, bool to_cart) {
         const uint32_t n = (value & 0xffffff) + 1;
-        const uint32_t offset = pi.bus - 0x10000000u;
+        const bool media = pi.bus >= 0x08000000u && pi.bus < 0x10000000u;
+        const uint32_t offset = pi.bus - (media ? 0x08000000u : 0x10000000u);
         if ((pi.dram | offset | n) & 7) halt("unaligned PI transfer", pi.dram);
         if (pi.dram >= ram_size || n > ram_size - pi.dram) halt("PI outside RDRAM", pi.dram);
-        if (offset >= cartridge.size() || n > cartridge.size() - offset)
+        if (media && sram.empty()) halt("unknown cartridge storage", pi.bus);
+        if (!media && to_cart) halt("PI write outside SRAM", pi.bus);
+        const auto size = media ? sram.size() : cartridge.size();
+        if (offset >= size || n > size - offset)
             halt("PI outside cartridge window", pi.bus);
+        pi.media = media;
+        pi.to_cart = to_cart;
         pi.length = n;
-        const auto page = 4u << pi.timing[2];
+        const auto timing = pi.timing.data() + (media ? 4 : 0);
+        const auto page = 4u << timing[2];
         const auto pages = ((offset & (page-1)) + n + page - 1) / page;
         // Nominal bus timing for aligned reads. Timing is diagnostic until
         // CPU stall costs and contention with the other buses are validated.
-        const uint64_t clocks = uint64_t(pages) * (15 + pi.timing[0]) +
-            uint64_t(n / 2) * (2 + pi.timing[1] + pi.timing[3]) + ((n+127)/128)*28;
+        const uint64_t clocks = uint64_t(pages) * (15 + timing[0]) +
+            uint64_t(n / 2) * (2 + timing[1] + timing[3]) + ((n+127)/128)*28;
         pi.remaining = uint32_t((clocks*3 + 1) / 2);
     }
 
     void complete_pi() {
-        const auto offset = pi.bus - 0x10000000u;
-        if (app_started && offset >= dmem_size) {
+        const auto offset = pi.bus - (pi.media ? 0x08000000u : 0x10000000u);
+        if (!pi.media && app_started && offset >= dmem_size) {
             const auto pos = offset - dmem_size;
             auto& last = dma_sources[(source_count-1) % dma_sources.size()];
             if (source_count && last.end == pos) last.end += pi.length;
             else dma_sources[source_count++ % dma_sources.size()] = {pos, pos + pi.length};
         }
-        for (uint32_t i = 0; i < pi.length; ++i) check_store(pi.dram + i);
-        std::copy_n(cartridge.begin() + offset, pi.length, ram.begin() + pi.dram);
-        for (uint32_t i = 0; i < pi.length; ++i) mark_byte(pi.dram + i, present | written);
+        if (pi.to_cart) {
+            for (uint32_t i = 0; i < pi.length; ++i) require_byte(pi.dram + i);
+            std::copy_n(ram.begin() + pi.dram, pi.length, sram.begin() + offset);
+            ++pi.sram_writes;
+        } else {
+            const auto& source = pi.media ? sram : cartridge;
+            for (uint32_t i = 0; i < pi.length; ++i) check_store(pi.dram + i);
+            std::copy_n(source.begin() + offset, pi.length, ram.begin() + pi.dram);
+            for (uint32_t i = 0; i < pi.length; ++i) mark_byte(pi.dram + i, present | written);
+            if (pi.media) ++pi.sram_reads;
+        }
         pi.dram += pi.length;
         pi.bus += pi.length;
         pi.transferred += pi.length;
@@ -1014,10 +1039,10 @@ struct Machine : recomp_context, Memory {
         if (pi.remaining) halt("PI busy during register write", pa);
         if (pa == 0x04600000) pi.dram = value & 0xfffffe;
         else if (pa == 0x04600004) pi.bus = value & ~1u;
-        else if (pa == 0x0460000c) begin_pi(value);
+        else if (pa == 0x04600008 || pa == 0x0460000c) begin_pi(value, pa == 0x04600008);
         else if (pa >= 0x04600014) {
             const unsigned index = (pa - 0x04600014) / 4;
-            pi.timing[index] = value & (index == 2 ? 15 : index == 3 ? 3 : 255);
+            pi.timing[index] = value & (index % 4 == 2 ? 15 : index % 4 == 3 ? 3 : 255);
         } else halt("unmodeled PI write", pa);
     }
 
@@ -1352,6 +1377,12 @@ struct Machine : recomp_context, Memory {
         std::cout << ",\"absent_reads\":" << absent_reads << ",\"absent_writes\":" << absent_writes
                   << ",\"opaque_loads\":" << opaque_loads << ",\"cp0_status\":" << status_reg;
         if (fcsr) std::cout << ",\"fcsr\":" << *fcsr;
+        if (!sram.empty()) {
+            Sha256 hash;
+            hash.update(sram);
+            std::cout << ",\"sram_reads\":" << pi.sram_reads << ",\"sram_writes\":" << pi.sram_writes
+                      << ",\"sram_sha256\":\"" << hash.finish() << '"';
+        }
         if (ai.rate) std::cout << ",\"ai_dacrate\":" << ai.rate << ",\"ai_bitrate\":" << ai.bits;
         if (ai.samples) {
             auto hash = ai.pcm;

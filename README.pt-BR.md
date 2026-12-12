@@ -98,6 +98,8 @@ No Windows x64, este teste requer o `glslc` do Vulkan SDK 1.4.363.0 com o hash r
 
 Use `--steps` com `run --ipl3` para limitar o diagnóstico entre 1 e 800.000.000 de instruções. O padrão é 80.000.000. Acrescente `--save-scan` a `--original-gpu` para conferir a última leitura da VI e salvar os pixels RGB sem redimensionamento em um PNG privado em `.local/aot/`. O quadro pode estar preto. Atingir o limite de instruções ainda retorna 3.
 
+Cartuchos com SRAM de 32 KiB confirmada usam arquivos brutos em `.local/saves/<sha256-normalizado>.sra`. Uma memória nova começa zerada. O diagnóstico grava os dados escritos pelo jogo por substituição atômica ao fim da execução. Tentativas de descoberta que exigem outra compilação deixam o arquivo intacto. Cartuchos de armazenamento desconhecido param no acesso.
+
 ## Contribuição e licença
 
 Consulte [como contribuir](CONTRIBUTING.md), [segurança](SECURITY.md), [BSD-3-Clause](LICENSE) e [avisos de terceiros](THIRD_PARTY_NOTICES.md). Nunca envie conteúdo proprietário de jogos, firmware, chaves, saves ou código recompilado de jogos comerciais. Nintendo 64 é marca da Nintendo. O projeto é independente e não tem vínculo ou endosso da Nintendo.

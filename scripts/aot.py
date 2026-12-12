@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
+import sram
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
@@ -86,7 +87,7 @@ def inputs(meta, original_gpu=False):
     if not compiler:
         raise ValueError("No native compiler in PATH. Use scripts/devshell.cmd on Windows")
     compiler = Path(compiler).resolve()
-    files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "src/runtime/probe.cpp",
+    files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "scripts/sram.py", "src/runtime/probe.cpp",
              "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/rdram.hpp",
              "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/runtime/memory.hpp", "src/content/sha256.hpp")
     tools = [compiler]
@@ -100,6 +101,8 @@ def inputs(meta, original_gpu=False):
                 compiler={p.name: sha(p) for p in tools}, flags=FLAGS,
                 code={name: sha(ROOT / name) for name in files}, content=sha(CONTENT),
                 version=subprocess.check_output([CLI, "--version"], text=True).strip())
+    if meta["sha256"] in sram.BOARDS:
+        spec["sram_size"] = sram.SIZE
     if original_gpu:
         from bootstrap_gpu import RECEIPT as gpu_receipt, identity
         if not WIN or not gpu_receipt.is_file() or json.loads(gpu_receipt.read_bytes()) != identity():
@@ -133,6 +136,8 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         includes = [("/I" if WIN else "-I") + str(folder)
                     for folder in (work, SOURCE / "include", ROOT / "src/content")]
         cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", CONTENT]
+        if "sram_size" in spec:
+            cmd.append(("/D" if WIN else "-D") + f"N64_SRAM_SIZE={spec['sram_size']}")
         if "original_gpu" in spec:
             from bootstrap_gpu import LIB
             cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
@@ -444,11 +449,25 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     if save_scan:
         args.append("--vi-scan")
     timeout = (60 if original_gpu else 20) + (steps or 0) // 4_000_000
-    native = subprocess.run(args, input=data + imem + cart, stdout=subprocess.PIPE, timeout=timeout, cwd=exe.parent)
+    media = b""
+    if "sram_size" in spec:
+        save = sram.SAVES / (meta["sha256"] + ".sra")
+        original = sram.read(save)
+        media = original if original is not None else bytes(sram.SIZE)
+    native = subprocess.run(args, input=media + data + imem + cart, stdout=subprocess.PIPE,
+                            timeout=timeout, cwd=exe.parent)
     if native.returncode not in (0, 3):
         raise ValueError(f"Native probe failed with exit code {native.returncode}")
     report, _, pixels = native.stdout.partition(b"\n")
     stop = result["execution"] = json.loads(report)
+    if media:
+        updated = media
+        if stop["sram_writes"]:
+            updated, pixels = pixels[:sram.SIZE], pixels[sram.SIZE:]
+        if len(updated) != sram.SIZE or hashlib.sha256(updated).hexdigest() != stop["sram_sha256"]:
+            raise ValueError("SRAM transfer verification failed")
+    if pixels and not save_scan:
+        raise ValueError("Unexpected native output")
     # A stopped process can supply evidence for a later offline build. Never
     # compile inside a session or resume it with a modified dispatch table.
     if ipl3 and boot_evidence(stop, data, observed, application, len(image), cart):
@@ -467,6 +486,9 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         result["new_mapping_for_next_preparation"] = True
     if save_scan and not result.get("new_mapping_for_next_preparation"):
         result["scanout"] = save_scanout(stop, pixels)
+    # Speculative preparation passes must not modify the user's save.
+    if media and stop["sram_writes"] and not result.get("new_mapping_for_next_preparation"):
+        sram.save(save, original, updated)
     return native.returncode, result
 
 

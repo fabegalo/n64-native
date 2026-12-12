@@ -26,26 +26,20 @@ int main(int argc, char** argv) {
 #endif
     if (!capture && !scan && argc != 1) return 2;
 #ifdef _WIN32
-    if (_setmode(_fileno(stdin), _O_BINARY) == -1 ||
-        ((capture || scan) && _setmode(_fileno(stdout), _O_BINARY) == -1))
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
         return 1;
 #endif
     try {
         n64::Machine state;
+#ifdef N64_SRAM_SIZE
+        state.sram.resize(N64_SRAM_SIZE);
+        if (!std::cin.read(reinterpret_cast<char*>(state.sram.data()), state.sram.size())) return 1;
+#endif
         if (steps) state.boot_steps = steps;
         try {
             execute(state);
             throw std::runtime_error("missing native exit");
         } catch (const n64::Halt& halt) {
-#ifdef N64_ORIGINAL_GPU
-            if (scan) {
-                state.report(halt);
-                if (!state.scan.empty())
-                    std::cout.write(reinterpret_cast<const char*>(state.scan.data()), state.scan.size());
-                if (!std::cout) return 1;
-                return std::string_view(halt.reason) == "breakpoint" ? 0 : 3;
-            }
-#endif
             if (capture) {
                 const auto data = state.vi_bytes();
                 if (std::string_view(halt.reason) != "breakpoint" || data.empty()) return 3;
@@ -53,6 +47,13 @@ int main(int argc, char** argv) {
                 return std::cout ? 0 : 1;
             }
             state.report(halt);
+            if (state.pi.sram_writes)
+                std::cout.write(reinterpret_cast<const char*>(state.sram.data()), state.sram.size());
+#ifdef N64_ORIGINAL_GPU
+            if (scan && !state.scan.empty())
+                std::cout.write(reinterpret_cast<const char*>(state.scan.data()), state.scan.size());
+#endif
+            if (!std::cout) return 1;
             return std::string_view(halt.reason) == "breakpoint" ? 0 : 3;
         }
     } catch (const std::exception& error) {

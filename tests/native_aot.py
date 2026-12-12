@@ -312,6 +312,28 @@ class Native(unittest.TestCase):
         self.assertEqual((state["v0"], state["v1"]), (1, 0x3c08a404))
         self.assertEqual(state["sp_dma"], 2)
 
+    def test_sram_dma_and_restart(self):
+        # The first read goes to scratch RDRAM. Write the first eight
+        # program bytes back to the same SRAM offset and boot again.
+        def transfer(dram, register):
+            return [0x240a0000 | dram, 0xad0a0000, 0xad090004, 0xad0b0000 | register,
+                    0x8d0c0010, 0x318c0001, 0x1580fffd, 0]
+        code = ([0x3c08a460, 0x3c090800, 0x240b0007] + transfer(0x600, 12) +
+                [0x3c0d8000, 0x8da20600, 0x240c0002, 0xad0c0010] +
+                transfer(0x400, 8) + [0x3c0ea430, 0x8dc30008, 13])
+        self.execute("unknown cartridge storage", *code)
+        sha = hashlib.sha256(self.rom.read_bytes()).hexdigest()
+        target = self.rom.parent / "isolated"
+        with patch.object(aot.sram, "BOARDS", {sha}), patch.object(aot.sram, "SAVES", target):
+            first = self.execute("breakpoint", *code)["execution"]
+            self.assertEqual((first["v0"], first["v1"] & 16), (0, 16))
+            self.assertEqual((first["sram_reads"], first["sram_writes"]), (1, 1))
+            raw = (target / (sha + ".sra")).read_bytes()
+            self.assertEqual(raw, struct.pack(">2I", *code[:2]) + bytes(32760))
+            second = self.execute("breakpoint", *code)
+            self.assertTrue(second["reused"])
+            self.assertEqual(second["execution"]["v0"], code[0])
+
     def test_audio_fifo(self):
         # Queue the first four program words as PCM while disabled. The
         # second transfer must raise AI again after the first acknowledgement.

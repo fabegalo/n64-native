@@ -168,6 +168,24 @@ class Discovery(unittest.TestCase):
                 aot.save_scanout(frame, rgba)
             self.assertEqual(path.read_bytes(), b"user")
 
+    def test_atomic_sram(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "isolated.sra"
+            original, replacement = bytes(32768), bytes([1]) * 32768
+            aot.sram.save(path, None, original)
+            with self.assertRaisesRegex(ValueError, "changed"):
+                aot.sram.save(path, None, replacement)
+            with patch.object(Path, "replace", side_effect=OSError("simulated failure")):
+                with self.assertRaises(OSError):
+                    aot.sram.save(path, original, replacement)
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+            self.assertEqual(path.read_bytes(), original)
+            aot.sram.save(path, original, replacement)
+            self.assertEqual(aot.sram.read(path), replacement)
+            path.write_bytes(b"truncated")
+            with self.assertRaisesRegex(ValueError, "Invalid SRAM"):
+                aot.sram.read(path)
+
     def test_overlapping_predecessor_and_delay(self):
         # One path lands on the instruction executed in another jump's slot.
         blocks = analyze(0x11000002, 0, 0x10000002, 0x2402002a, 13, 13)
