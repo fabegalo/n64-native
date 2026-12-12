@@ -115,6 +115,21 @@ class Discovery(unittest.TestCase):
             self.assertEqual(blocks[ENTRY].stop, "static discovery limit")
             self.assertEqual(mips.summary(blocks)["mapped_words"], 1)
 
+    def test_overlay_edges_do_not_consume_observation_slots(self):
+        data = struct.pack(">I", 13) * 256
+        targets = list(range(ENTRY+4, ENTRY+len(data), 4))
+        blocks = mips.discover(ENTRY, data, overlay_targets=targets)
+        self.assertEqual(len(blocks), 256)
+        with self.assertRaisesRegex(ValueError, "observed"):
+            mips.discover(ENTRY, data, roots=targets)
+        with self.assertRaisesRegex(ValueError, "observed"):
+            aot.variant_images(ENTRY, data, [], targets[:mips.ROOT_LIMIT+1])
+        for pc in (ENTRY-4, ENTRY+1, ENTRY+len(data)):
+            with self.assertRaisesRegex(ValueError, "address"):
+                mips.discover(ENTRY, data, overlay_targets=[pc])
+        with patch.object(mips, "WORD_LIMIT", 4), self.assertRaises(ValueError):
+            mips.discover(ENTRY, data, overlay_targets=targets)
+
     def test_mapping_is_clipped_to_the_loaded_bytes(self):
         page = mips.mapped_window(ENTRY, 4096, [0x2000, 0, 4096])
         self.assertEqual(page, (0x2400, 0, 3072))

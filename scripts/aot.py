@@ -253,6 +253,8 @@ def module_image(entry, cart, modules):
 
 
 def variant_images(entry, cart, records, roots):
+    if len(roots) > ROOT_LIMIT:
+        raise ValueError("Too many observed application targets")
     if len(records) > 8:
         raise ValueError("Too many observed modules")
     image, modules = module_image(entry, cart, [m for m in records if len(m) != 4])
@@ -274,7 +276,7 @@ def variant_images(entry, cart, records, roots):
         local = {pc: b for pc, b in graph.items() if base <= pc < base+len(text)}
         variants.append((base, text, digest, local))
     core = [pc for pc in roots if not any(a <= pc < a+len(t) for a, t, _, _ in variants)]
-    return image, modules, variants, core + sorted(external.difference(core))
+    return image, modules, variants, core, sorted(external.difference(core))
 
 
 def overlay_offsets(image, live, target):
@@ -491,14 +493,15 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             if app < mapping[0] + mapping[2]:
                 raise ValueError("Overlapping application transfer")
             spec["roots"] = observed.get("roots", [])
-            image, modules, variants, roots = variant_images(app, cart, observed.get("modules", []), spec["roots"])
+            image, modules, variants, roots, linked = variant_images(
+                app, cart, observed.get("modules", []), spec["roots"])
             spec["modules"] = modules
             spec["variants"] = [[a, len(t), h, summary(g)] for a, t, h, g in variants]
             result["modules"] = [hex(m[0]) for m in modules + spec["variants"]]
             spec["vectors"] = vector_stubs(app, image[:modules[0][0]-app] if modules else image)
             spec["extra_words"] = observed.get("extra_words", 0)
             application = discover(app, image, roots=roots + spec["vectors"], modules=modules,
-                                   extra_words=spec["extra_words"])
+                                   extra_words=spec["extra_words"], overlay_targets=linked)
             spec["application"] = summary(application)
             result["application_words"] = spec["application"]["mapped_words"] + sum(
                 v[3]["mapped_words"] for v in spec["variants"])

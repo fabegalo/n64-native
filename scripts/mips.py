@@ -5,7 +5,7 @@ import re
 import struct
 
 WORD_LIMIT = 32768
-EXTRA_LIMIT = 98304
+EXTRA_LIMIT = 131072
 ROOT_LIMIT = 128
 WINDOW = 1024 * 1024
 RAM_SIZE = 4 * 1024 * 1024
@@ -263,7 +263,8 @@ def call_targets(jump, read):
     return table_targets(read, table, bound.imm, sentinel.imm)
 
 
-def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0, include_entry=True):
+def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0,
+             include_entry=True, overlay_targets=()):
     if type(extra_words) is not int or not 0 <= extra_words <= EXTRA_LIMIT:
         raise ValueError("Invalid extended analysis budget")
     limit = WORD_LIMIT + extra_words
@@ -279,11 +280,14 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
         raise ValueError("Unsupported entry mapping for the diagnostic KSEG0 handoff")
     elif not data or len(data) % 4 or (len(data) > WINDOW and not modules) or entry + len(data) > 0x80000000 + RAM_SIZE:
         raise ValueError("Invalid initial cartridge load extent")
-    # Allow the observed execution targets plus eight proven vector shapes.
-    if (len(roots) > ROOT_LIMIT + 8 or any(type(pc) is not int or pc & 3 or
-                               not entry <= pc < entry + len(data) for pc in roots)):
+    # Static edges from translated overlays use the word budget, separate
+    # from the observed execution targets and eight proven vector shapes.
+    if len(roots) > ROOT_LIMIT + 8 or len(overlay_targets) > limit:
         raise ValueError("Invalid observed application targets")
-    pending = deque([entry, *roots] if include_entry else roots)
+    targets = [*roots, *overlay_targets]
+    if any(type(pc) is not int or pc & 3 or not entry <= pc < entry + len(data) for pc in targets):
+        raise ValueError("Invalid application target address")
+    pending = deque([entry, *targets] if include_entry else targets)
     blocks, covered, slots = {}, set(), set()
     leaders = set(pending)
 
