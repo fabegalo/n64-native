@@ -4,6 +4,8 @@ find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/compute_version.py"
   OUTPUT_VARIABLE N64_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
 message(STATUS "n64-native ${N64_VERSION}")
+file(WRITE "${CMAKE_BINARY_DIR}/toolchain.txt"
+  "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\n${CMAKE_VERSION}\n${CMAKE_BUILD_TYPE}\n${N64_VERSION}\n")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/scripts/compute_version.py" "${PROJECT_SOURCE_DIR}/.git/HEAD")
 if(EXISTS "${PROJECT_SOURCE_DIR}/.git/refs/heads/main")
@@ -32,4 +34,5 @@ enable_testing()
 add_test(NAME content.cli COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/content.py"
   "$<TARGET_FILE:n64-native>" "${N64_VERSION}")
 add_test(NAME version.rules COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/version.py")
-set_tests_properties(content.cli version.rules PROPERTIES TIMEOUT 60)
+add_test(NAME distribution.gates COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/distribution.py")
+set_tests_properties(content.cli version.rules distribution.gates PROPERTIES TIMEOUT 60)

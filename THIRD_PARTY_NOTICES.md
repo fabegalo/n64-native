@@ -2,7 +2,7 @@
 
 The cartridge CLI links no third-party project library. The compiler and host system libraries retain their own terms. No SDK, game, firmware or prepared game code is included.
 
-Policy, version rules and packaging conventions are adapted from [x360-native](https://github.com/fabegalo/x360-native/tree/701a6fcecfdbb1c80028252f8dfd8b4caba7fc07). The upstream notice follows.
+Policy, version rules and packaging conventions are adapted from [x360-native](https://github.com/fabegalo/x360-native/tree/701a6fcecfdbb1c80028252f8dfd8b4caba7fc07) under BSD-3-Clause. The upstream notice follows.
 
 ```text
 Copyright (c) 2026, x360-native

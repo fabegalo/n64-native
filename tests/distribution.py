@@ -1,0 +1,105 @@
+from pathlib import Path
+import json
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from package import (LEGAL, PLATFORMS, REPOSITORY, ROOT, archive_name, check_machine, digest,
+                     executable, validate_lock, verify, write_archive)
+from release import authorize, check_assets, notes, precedence
+
+
+def binary(platform):
+    arm = platform.endswith("arm64")
+    data = bytearray(128)
+    if platform.startswith("windows-"):
+        data[:2] = b"MZ"
+        struct.pack_into("<I4sH", data, 60, 64, b"PE\0\0", 0xaa64 if arm else 0x8664)
+        struct.pack_into("<H", data, 88, 0x20b)
+    elif platform.startswith("linux-"):
+        data[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<H", data, 18, 183 if arm else 62)
+    else:
+        struct.pack_into("<II", data, 0, 0xfeedfacf, 0x100000c if arm else 0x1000007)
+    return bytes(data)
+
+
+class Distribution(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = dict(version="0.1.0", repository=REPOSITORY, event="push", ref="refs/tags/v0.1.0")
+
+    def test_lock(self):
+        validate_lock()
+
+    def test_machines(self):
+        for actual in PLATFORMS:
+            data = binary(actual)
+            check_machine(data, actual)
+            for other in PLATFORMS:
+                if actual != other:
+                    with self.assertRaises(ValueError):
+                        check_machine(data, other)
+
+    def test_archive_boundaries(self):
+        for target in ("linux-arm64", "macos-x64", "windows-x64"):
+            exe = executable(target)
+            path = self.root / archive_name("0.1.0", target)
+            files = {name: (ROOT / name).read_bytes() for name in LEGAL}
+            files[exe] = binary(target)
+            meta = dict(source=self.source, platform=target, compiler="test", libraries=["test"],
+                        cmake="3.25", ninja="1", configuration="Release",
+                        sha256={k: digest(v) for k, v in files.items()})
+            files["package.json"] = json.dumps(meta).encode()
+            write_archive(path, files, exe)
+            self.assertEqual(verify(path, target, self.source), files)
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                verify(path, target, dict(self.source, run="other"))
+            path.write_bytes(path.read_bytes() + b"x")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                verify(path, target, self.source)
+            write_archive(path, dict(files, LICENSE=b"wrong"), exe)
+            with self.assertRaisesRegex(ValueError, "hash"):
+                verify(path, target, self.source)
+            files["../extra"] = b"x"
+            write_archive(path, files, exe)
+            with self.assertRaisesRegex(ValueError, "member"):
+                verify(path, target, self.source)
+
+    def test_authorization(self):
+        args = ("fabegalo", "fabegalo", " ".join(PLATFORMS))
+        authorize(self.source, *args)
+        for changes in [dict(event="pull_request"), dict(event="workflow_dispatch"),
+                        dict(ref="refs/heads/main"), dict(ref="refs/tags/v0.2.0"), dict(repository="fork/repo")]:
+            with self.assertRaises(ValueError):
+                authorize(dict(self.source, **changes), *args)
+        for bad in [("other", args[1], args[2]), (args[0], "other", args[2]), (args[0], args[1], "")]:
+            with self.assertRaises(ValueError):
+                authorize(self.source, *bad)
+
+    def test_notes_and_draft_bytes(self):
+        versions = ["0.9.0", "0.10.0-alpha", "0.10.0-beta", "0.10.0-rc.2", "0.10.0-rc.10", "0.10.0", "1.0.0"]
+        self.assertEqual(sorted(reversed(versions), key=precedence), versions)
+        for suffix, channel in [("", "Stable Release"), ("-rc.1", "Release Candidate")]:
+            version = "0.1.0" + suffix
+            title = f"n64-native v{version} — {channel}"
+            for language in ("", ".pt-BR"):
+                (self.root / f"{version}{language}.md").write_text("# " + title + "\n\nBody", encoding="utf-8")
+            self.assertEqual(notes(version, self.root)[1], title)
+        local = self.root / "asset.zip"
+        remote = self.root / "download"
+        remote.mkdir()
+        local.write_bytes(b"original")
+        (remote / local.name).write_bytes(local.read_bytes())
+        check_assets([local], remote)
+        (remote / local.name).write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            check_assets([local], remote)
+
+
+if __name__ == "__main__":
+    unittest.main()

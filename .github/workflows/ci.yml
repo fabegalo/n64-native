@@ -1,0 +1,109 @@
+name: CI/CD
+
+on:
+  pull_request:
+    paths-ignore: ['docs/**', '**/*.md']
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['docs/**', '**/*.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  tooling:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check pinned manifests and licenses
+        run: PYTHONPATH=scripts python3 -c 'from package import validate_lock; validate_lock(online=True)'
+      - name: Compute version from the full history
+        id: version
+        run: |
+          version=$(python3 scripts/compute_version.py)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: tooling
+    name: Release / ${{ matrix.platform }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: windows-x64, runner: windows-2022}
+          - {platform: windows-arm64, runner: windows-11-arm}
+          - {platform: linux-x64, runner: ubuntu-24.04}
+          - {platform: linux-arm64, runner: ubuntu-24.04-arm}
+          - {platform: macos-x64, runner: macos-15-intel}
+          - {platform: macos-arm64, runner: macos-15}
+    runs-on: ${{ matrix.runner }}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build and test with MSVC, then verify the clean installation
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          call scripts\devshell.cmd cmake --preset release || exit /b 1
+          call scripts\devshell.cmd cmake --build --preset release || exit /b 1
+          ctest --preset release || exit /b 1
+          call scripts\devshell.cmd python scripts\package.py %PLATFORM% || exit /b 1
+      - name: Build and test with the native compiler, then verify the clean installation
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cmake --preset release
+          cmake --build --preset release
+          ctest --preset release
+          python3 scripts/package.py "$PLATFORM"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: n64-native-${{ needs.tooling.outputs.version }}-${{ matrix.platform }}
+          path: .local/packages/*
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'fabegalo/n64-native'
+    needs: [tooling, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: n64-native-*
+          merge-multiple: true
+          path: .local/packages
+      - name: Revalidate all packages and compare uploaded draft bytes before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALIFIED_PLATFORMS: ${{ vars.N64_DISTRIBUTION_PLATFORMS }}
+        run: python3 scripts/release.py
