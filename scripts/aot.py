@@ -145,7 +145,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
             cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
-        timeout = 300 if spec.get("extra_words", 0) >= 24576 else 180
+        timeout = 600 if spec.get("module_words") else 300 if spec.get("extra_words", 0) >= 24576 else 180
         result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
             raise ValueError("Host compilation failed\n" + result.stdout[:3000].decode(errors="replace"))
@@ -309,6 +309,19 @@ def overlay_offsets(image, live, target):
                 return None
         match = opcodes.find(prefix, match+1)
     return offsets
+
+
+def resident_entries(entry, image, modules):
+    # Gaps have no cartridge backing and must never become prepared code.
+    ranges = ([(entry, modules[0][0]-entry)] if modules else [(entry, len(image))])
+    ranges += [(base, length) for base, length, _ in modules]
+    words = sum(length//4 for _, length in ranges)
+    if words > WORD_LIMIT + EXTRA_LIMIT:
+        raise ValueError("Resident module preparation exceeds the offline word budget")
+    starts = []
+    for base, length in ranges:
+        starts.extend(text_entries(base, image[base-entry:base-entry+length]))
+    return starts, words
 
 
 def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", variants=()):
@@ -507,6 +520,11 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             result["modules"] = [hex(m[0]) for m in modules + spec["variants"]]
             spec["vectors"] = vector_stubs(app, image[:modules[0][0]-app] if modules else image)
             spec["extra_words"] = observed.get("extra_words", 0)
+            if modules:
+                complete, words = resident_entries(app, image, modules)
+                spec["module_words"] = words
+                spec["extra_words"] = max(spec["extra_words"], max(0, words-WORD_LIMIT))
+                linked = sorted(set(linked + complete))
             application = discover(app, image, roots=roots + spec["vectors"], modules=modules,
                                    extra_words=spec["extra_words"], overlay_targets=linked)
             spec["application"] = summary(application)

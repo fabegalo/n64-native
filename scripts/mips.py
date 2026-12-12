@@ -5,7 +5,7 @@ import re
 import struct
 
 WORD_LIMIT = 32768
-EXTRA_LIMIT = 131072
+EXTRA_LIMIT = 491520
 ROOT_LIMIT = 128
 WINDOW = 1024 * 1024
 RAM_SIZE = 4 * 1024 * 1024
@@ -264,7 +264,7 @@ def call_targets(jump, read):
 
 
 def text_entries(base, text):
-    """Enumerate run starts in an explicitly declared executable section."""
+    """Enumerate aligned run starts without marking input bytes executable."""
     starts = [base]
     for offset in range(0, len(text)-4, 4):
         ins = Insn(base+offset, struct.unpack_from(">I", text, offset)[0])

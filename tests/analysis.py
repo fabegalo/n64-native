@@ -130,6 +130,26 @@ class Discovery(unittest.TestCase):
         self.assertTrue(any(b.stop for b in graph.values() if b.end == ENTRY+24))
         self.assertTrue(all(ENTRY <= pc <= ENTRY+len(text) for pc in graph))
 
+    def test_resident_preparation_leaves_unmapped_gaps(self):
+        # The initial load and a verified module have independent entries.
+        image = struct.pack(">4I", 0x03e00008, 0, 0x03e00008, 0) + bytes(16)
+        image += struct.pack(">3I", 0x24020001, 0x03e00008, 0)
+        modules = [(ENTRY+32, 12, "verified")]
+        roots, words = aot.resident_entries(ENTRY, image, modules)
+        self.assertEqual(words, 11)
+        self.assertTrue(all(ENTRY <= pc < ENTRY+44 for pc in roots))
+        # The initial region ends at the first mapped module. A later gap
+        # must be skipped even when its bytes decode as scalar instructions.
+        modules.append((ENTRY+64, 12, "verified"))
+        image += bytes(20) + struct.pack(">3I", 0x24020002, 0x03e00008, 0)
+        roots, words = aot.resident_entries(ENTRY, image, modules)
+        self.assertEqual(words, 14)
+        self.assertFalse(any(ENTRY+44 <= pc < ENTRY+64 for pc in roots))
+        self.assertIn(ENTRY+64, roots)
+        with patch.object(aot, "EXTRA_LIMIT", 0), patch.object(aot, "WORD_LIMIT", 2):
+            with self.assertRaisesRegex(ValueError, "budget"):
+                aot.resident_entries(ENTRY, image, modules)
+
     def test_overlay_edges_do_not_consume_observation_slots(self):
         data = struct.pack(">I", 13) * 256
         targets = list(range(ENTRY+4, ENTRY+len(data), 4))
