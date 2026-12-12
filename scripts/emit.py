@@ -306,9 +306,12 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         symbols += section("mapped", va, offset + skip, length, funcs[1])
     if funcs[2]:
         symbols += section("application", app, len(data), len(image), funcs[2])
+    # The generator opens its next file as soon as it reaches the count.
+    # Keep every scalar span of this image in the checked translation unit.
+    per_file = sum(map(len, funcs)) + 1
     files = {"symbols.toml": symbols,
              "recomp.toml": '[input]\nrom_file_path="image.bin"\nsymbols_file_path="symbols.toml"\n'
-                            'output_func_path="generated"\nfunctions_per_output_file=32768\n'
+                            f'output_func_path="generated"\nfunctions_per_output_file={per_file}\n'
                             '[patches]\nhook=[\n' + ",\n".join(hooks) + "\n]\n"}
     for name, text in files.items():
         (work / name).write_text(text, encoding="ascii")

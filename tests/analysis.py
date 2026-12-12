@@ -132,7 +132,7 @@ class Discovery(unittest.TestCase):
             stop["pc"] = hex(ENTRY+4)
             self.assertTrue(aot.boot_evidence(stop, b"", state, blocks))
             self.assertEqual(state["extra_words"], 8192)
-            state["extra_words"] = mips.EXTRA_LIMIT - 1
+            state["extra_words"] = 32768
             self.assertTrue(aot.boot_evidence(stop, b"", state, blocks))
             self.assertEqual(state["extra_words"], mips.EXTRA_LIMIT)
             self.assertFalse(aot.boot_evidence(stop, b"", state, blocks))

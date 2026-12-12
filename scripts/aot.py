@@ -14,7 +14,7 @@ import sram
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
-from mips import DMEM_SIZE, EXTRA_LIMIT, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW
+from mips import DMEM_SIZE, EXTRA_LIMIT, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, WORD_LIMIT
 from mips import discover, mapped_window, summary, vector_stubs
 
 WIN = sys.platform == "win32"
@@ -309,7 +309,9 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
         pc = int(stop["pc"], 16)
         extra = observed.get("extra_words", 0)
         if extra < EXTRA_LIMIT and any(b.end == pc and b.stop == stop["reason"] for b in application.values()):
-            observed["extra_words"] = min(EXTRA_LIMIT, extra + 8192)
+            # Once the graph has filled 64 Ki words, avoid recompiling and
+            # replaying a long boot for every further 8 Ki of reachable code.
+            observed["extra_words"] = extra + 8192 if extra < WORD_LIMIT else EXTRA_LIMIT
             return True
         return False
     live = bytes.fromhex(stop.pop("observed_text", ""))
