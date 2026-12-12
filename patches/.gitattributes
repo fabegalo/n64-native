@@ -1,0 +1,2 @@
+# Each approved patch needs an ordered entry and byte hashes in deps.lock.json.
+*.patch -text -whitespace

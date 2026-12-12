@@ -1,0 +1,3 @@
+# Approved source checkouts must be explicitly pinned in deps.lock.json.
+*
+!.gitignore
