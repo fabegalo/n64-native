@@ -52,6 +52,17 @@ def transfer(block, slot):
             yield f"next = 0x{block.target:08x}u;"
 
 
+def merge_blocks(boot, application):
+    outside = "target outside aligned initial load"
+    result = {**boot, **application}
+    for pc in boot.keys() & application.keys():
+        if application[pc].stop == outside:
+            result[pc] = boot[pc]
+        elif boot[pc].stop != outside:
+            raise ValueError("Conflicting load addresses")
+    return result
+
+
 def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,
              application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag=""):
     skip = HEADER_SIZE if entry == IPL3_ENTRY else 0
@@ -59,9 +70,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     app = None
     if application:
         app = int.from_bytes(data[8:12], "big")
-        if any(blocks[pc].stop != "target outside aligned initial load" for pc in blocks.keys() & application.keys()):
-            raise ValueError("Conflicting load addresses")
-        blocks = {**blocks, **application}
+        blocks = merge_blocks(blocks, application)
         protection.append(f"state.app_entry = {app}u; state.app_size = {min(WINDOW, len(cart))}u;")
         for start, length, digest in modules:
             protection.append(f'state.modules.push_back({{{start}u, {length}u, "{digest}"}});')

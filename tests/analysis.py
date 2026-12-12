@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mips
 import aot
 import rsp
+import emit
 from bootstrap_aot import LOCK, validate_sources
 
 
@@ -129,6 +130,16 @@ class Discovery(unittest.TestCase):
         self.assertIn(ENTRY+12, addresses)
         self.assertTrue(any(b.stop for b in graph.values() if b.end == ENTRY+24))
         self.assertTrue(all(ENTRY <= pc <= ENTRY+len(text) for pc in graph))
+
+    def test_boot_application_placeholder_keeps_real_code(self):
+        pc = ENTRY
+        real = mips.Block(pc, [mips.Insn(pc, 0)], pc+4)
+        other = mips.Block(pc, [mips.Insn(pc, 0x24020001)], pc+4)
+        missing = mips.Block(pc, [], pc, stop="target outside aligned initial load")
+        self.assertIs(emit.merge_blocks({pc: real}, {pc: missing})[pc], real)
+        self.assertIs(emit.merge_blocks({pc: missing}, {pc: real})[pc], real)
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            emit.merge_blocks({pc: real}, {pc: other})
 
     def test_resident_preparation_leaves_unmapped_gaps(self):
         # The initial load and a verified module have independent entries.
