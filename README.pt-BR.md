@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="docs/assets/n64-native-banner.webp" alt="Arte conceitual de software de cartucho do Nintendo 64 transformado em código nativo; não é uma captura de jogo" width="100%" />
 
 # n64-native
 

@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="docs/assets/n64-native-banner.webp" alt="Concept art of Nintendo 64 cartridge software becoming native processor code; not a gameplay screenshot" width="100%" />
 
 # n64-native
 
