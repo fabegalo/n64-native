@@ -1,5 +1,6 @@
 #include "n64/cartridge.hpp"
 #include "sha256.hpp"
+#include "../platform/path.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -67,13 +68,15 @@ std::string describe(const Cartridge& cart) {
 }
 
 Cartridge import_cartridge(const fs::path& source, const fs::path& catalog) {
-    const auto path = fs::canonical(source);
+    const auto path = fs::canonical(io_path(source));
     const auto cart = inspect(path);
     const auto utf8 = path.u8string();
     std::string record = describe(cart);
     record.pop_back();
     record += ",\"path\":" + quote(std::string(utf8.begin(), utf8.end())) + "}\n";
-    const auto dir = catalog / cart.sha256;
+    if (catalog.empty())
+        throw std::runtime_error("Catalog path cannot be empty");
+    const auto dir = io_path(catalog) / cart.sha256;
     fs::create_directories(dir);
     if (!fs::is_directory(fs::symlink_status(dir)))
         throw std::runtime_error("Expected a catalog directory, not a link");
@@ -97,6 +100,8 @@ Cartridge import_cartridge(const fs::path& source, const fs::path& catalog) {
         std::error_code error;
         fs::rename(temp, target, error);
         if (error) {
+            if (!fs::exists(target))
+                throw fs::filesystem_error("Cannot publish catalog record", error);
             check_record(target, cart.sha256);
             fs::remove(temp);
         }
@@ -112,7 +117,7 @@ Cartridge import_cartridge(const fs::path& source, const fs::path& catalog) {
 
 std::vector<std::string> list_catalog(const fs::path& catalog) {
     std::vector<std::string> ids;
-    for (const auto& dir : fs::directory_iterator(catalog)) {
+    for (const auto& dir : fs::directory_iterator(io_path(catalog))) {
         if (!fs::is_directory(dir.symlink_status()))
             continue;
         const auto id = dir.path().filename().string();

@@ -1,5 +1,6 @@
 #include "n64/cartridge.hpp"
 #include "sha256.hpp"
+#include "../platform/path.hpp"
 
 #include <algorithm>
 #include <array>
@@ -49,7 +50,8 @@ std::string region(Byte code) {
 }
 } // namespace
 
-Cartridge inspect(const fs::path& source) {
+Cartridge inspect(const fs::path& input) {
+    const auto source = io_path(input);
     if (!fs::is_regular_file(source))
         throw std::runtime_error("Expected a regular cartridge file");
     const auto size = fs::file_size(source);

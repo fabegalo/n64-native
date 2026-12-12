@@ -22,7 +22,11 @@ def fixture(size=65536 + 60):
 
 class Content(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        # Use the extended prefix for test setup on Windows even with long paths disabled.
+        base = Path(tempfile.gettempdir()).resolve()
+        if sys.platform == "win32" and not str(base).startswith("\\\\?\\"):
+            base = Path("\\\\?\\" + str(base))
+        temp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name) / "Área de testes 日本"
         self.root.mkdir()
@@ -111,6 +115,17 @@ class Content(unittest.TestCase):
         self.cli("list", self.catalog, code=1)
         self.cli("import", self.rom, self.catalog, code=1)
         self.assertEqual(record.read_bytes(), b"broken")
+
+    def test_long_paths(self):
+        folder = self.root / ("a" * 115) / ("b" * 115)
+        folder.mkdir(parents=True)
+        source = folder / "test.z64"
+        source.write_bytes(fixture(64))
+        plain = str(source).removeprefix("\\\\?\\")
+        catalog = str(folder / "catalog").removeprefix("\\\\?\\")
+        info = json.loads(self.cli("import", plain, catalog))
+        self.assertEqual(self.cli("list", catalog), info["sha256"])
+        self.assertEqual(json.loads(self.cli("inspect", plain)), info)
 
 
 if __name__ == "__main__":
