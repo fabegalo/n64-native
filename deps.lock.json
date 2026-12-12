@@ -21,5 +21,55 @@
       "action_yml_sha256": "e98559b7a31ba31be4709f20d22102dc2737fa630f69a339eb89981151e505fe",
       "license": "MIT"
     }
-  }
+  },
+  "n64recomp_sources": [
+    {
+      "project": "N64Recomp/N64Recomp",
+      "commit": "598ce2080004a5672d604dceadbda436045307b7",
+      "sha256": "d3c2d6bd2ee725cde7ca64c27c803b9fbb72b9c715aaa5049cfe9241a637c830",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "d439b523a90a07f87182b0cf8fab9b09e385642f9f573b7ae67306d3fb68af88"
+    },
+    {
+      "project": "serge1/ELFIO",
+      "commit": "ad8b641f9682b6091ba8b9f7c8152255c1a2c803",
+      "sha256": "c2c9080184f1408d0db5ece87f51eb7436bb7775bd19c253672378fd6aa08ecf",
+      "license": "MIT",
+      "license_file": "LICENSE.txt",
+      "license_sha256": "54e2f5ccbae52ada660f9a38658cac957506b3fb94871fc0f056e9916c34aa2f"
+    },
+    {
+      "project": "fmtlib/fmt",
+      "commit": "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f",
+      "sha256": "0470bba08d31fc470a247d03a2c278000adce19502741fdc28b39c9cad2bda57",
+      "license": "MIT with fmt exception",
+      "license_file": "LICENSE",
+      "license_sha256": "07580f2a3b35709ce703d523f447b242f6dfec7582a8c0df102c7fa2849375f8"
+    },
+    {
+      "project": "Decompollaborate/rabbitizer",
+      "commit": "e0d8003047938e2ec3697eaf8d61a84d11d17b43",
+      "sha256": "e7eb64f8e827afbc92ea5a8caf22fe50477a419a79c5a292f7ba130abc904c1a",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "153ee8c5370552dcf673979821878f7f38f6503de1bf1b4b4dadc55b3fe726e3"
+    },
+    {
+      "project": "marzer/tomlplusplus",
+      "commit": "1f7884e59165e517462f922e7b6de131bd9844f3",
+      "sha256": "7f12a500122f76d5bd79e74d4e3b9e400380c657fd1b5d74b7772b1250a0af13",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "529bc3900a9571e49db285b0df432397e70b881cc3bf48de6667ae74ff4b06d8"
+    },
+    {
+      "project": "zherczeg/sljit",
+      "commit": "f6326087b3404efb07c6d3deed97b3c3b8098c0c",
+      "sha256": "a400b0deacad01e7323e88eb8e42126e1acff328062badb7b4155a6f05a74e6f",
+      "license": "BSD-2-Clause",
+      "license_file": "LICENSE",
+      "license_sha256": "5f216505c0f6ea3273caec89e766eef93cdeb7bbb0c429f9360116d7c938feeb"
+    }
+  ]
 }

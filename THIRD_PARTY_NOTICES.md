@@ -32,4 +32,34 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-GitHub's checkout, upload-artifact and download-artifact actions run only in CI under MIT terms. See [the lock](deps.lock.json) for exact revisions. They are not part of the application or archives. See [the architecture review](docs/architecture.md) for references considered but neither linked nor redistributed.
+GitHub's checkout, upload-artifact and download-artifact actions run only in CI under MIT terms. See [the lock](deps.lock.json) for exact revisions. They are not part of the application or archives. See [the architecture review](docs/architecture.md) for integration limits.
+
+## Offline AOT developer tools
+
+The source-only experiment builds [N64Recomp](https://github.com/N64Recomp/N64Recomp) by Wiseguy. The generated native probe uses its MIT header. Keep the following upstream license with any permitted redistribution. The CLI package excludes these tools and all generated probes. Never redistribute translations of commercial code.
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2024 Wiseguy
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+The [lock](deps.lock.json) pins the archives and exact license texts for ELFIO (Serge Lamikhov-Center, MIT), Rabbitizer (Decompollaborate, MIT), toml++ (Mark Gillard, MIT), fmt (Victor Zverovich and contributors, MIT with optional exception) and SLJIT (Zoltan Herczeg, BSD-2-Clause). The last is required to configure upstream CMake. The offline target does not build or link LiveRecomp or SLJIT. Their original notices remain in the local source trees. No N64ModernRuntime code is included.

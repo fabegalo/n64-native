@@ -14,6 +14,7 @@ import tempfile
 import urllib.request
 import zipfile
 
+from bootstrap_aot import validate_sources
 from compute_version import ROOT, current, git
 
 PLATFORMS = tuple(f"{os_name}-{cpu}" for os_name in ("windows", "linux", "macos") for cpu in ("x64", "arm64"))
@@ -34,6 +35,7 @@ def digest(data):
 
 def validate_lock(online=False):
     lock = json.loads((ROOT / "deps.lock.json").read_bytes())
+    validate_sources(lock["n64recomp_sources"])
     require(lock["schema_version"] == 1 and lock["dependencies"] == [] and lock["patches"] == [],
             "Unreviewed runtime dependency or patch")
     for folder, policy in (("external", ".gitignore"), ("patches", ".gitattributes")):
