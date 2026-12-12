@@ -4,7 +4,9 @@ import json
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
+import zlib
 from unittest.mock import patch
 
 from homebrew.bands import ENTRY, TEXT
@@ -140,9 +142,31 @@ class Discovery(unittest.TestCase):
         self.assertEqual(obs["tasks"], [[0, [1, 13]]])
 
     def test_pass_bounds(self):
+        for steps in (0, 800_000_001, True):
+            with self.assertRaisesRegex(ValueError, "steps"):
+                aot.probe("run", None, ipl3=True, steps=steps)
+        with self.assertRaisesRegex(ValueError, "save-scan"):
+            aot.probe("run", None, save_scan=True)
         for action, count in (("run", 0), ("run", 65), ("prepare", 2), ("analyze", 3)):
             with self.assertRaisesRegex(ValueError, "passes"):
                 aot.run_passes(action, None, passes=count)
+
+    def test_verified_scan(self):
+        rgba = bytes(range(16))
+        frame = dict(scan_width=2, scan_height=2, scan_sha256=hashlib.sha256(rgba).hexdigest())
+        with tempfile.TemporaryDirectory() as folder, patch.object(aot, "CACHE", Path(folder)/"cache"):
+            self.assertIsNone(aot.save_scanout({}, b""))
+            with self.assertRaisesRegex(ValueError, "readback"):
+                aot.save_scanout(frame, rgba[::-1])
+            path = Path(aot.save_scanout(frame, rgba))
+            self.assertEqual(str(path), aot.save_scanout(frame, rgba))
+            image = path.read_bytes()
+            self.assertEqual(zlib.decompress(image[image.index(b"IDAT")+4:]),
+                             bytes([0,0,1,2,4,5,6,0,8,9,10,12,13,14]))
+            path.write_bytes(b"user")
+            with self.assertRaisesRegex(ValueError, "overwrite"):
+                aot.save_scanout(frame, rgba)
+            self.assertEqual(path.read_bytes(), b"user")
 
     def test_overlapping_predecessor_and_delay(self):
         # One path lands on the instruction executed in another jump's slot.

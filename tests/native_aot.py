@@ -185,6 +185,11 @@ class Native(unittest.TestCase):
         self.assertEqual((state["absent_reads"], state["v0"], state["v1"]), (1, 0, 42))
         self.assertEqual(run["relocation"], [0x80000080, 0x140, 12])
         self.assertTrue(aot.probe("run", self.rom, ipl3=True)[1]["reused"])
+        status, short = aot.probe("run", self.rom, ipl3=True, steps=1)
+        self.assertTrue(short["reused"])
+        self.assertEqual(status, 3)
+        self.assertEqual((short["execution"]["reason"], short["execution"]["retired"]),
+                         ("instruction limit", 1))
 
     def test_guest_exception_in_delay_slot(self):
         # Install a 16-byte vector, then fault in a branch slot. The handler

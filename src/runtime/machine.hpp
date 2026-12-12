@@ -41,7 +41,7 @@ struct Machine : recomp_context, Memory {
     static constexpr uint32_t sp_base = 0x04000000;
     static constexpr uint32_t absent = 0x00800000;
     static constexpr uint32_t max_steps = 2'000'000;
-    static constexpr uint32_t boot_steps = 80'000'000;
+    uint32_t boot_steps = 80'000'000;
     enum : uint8_t { present = 1, code = 2, written = 4, invalidated = 8,
                      executed = 16, stale = 32, pif_token = 64 };
     std::vector<uint8_t> flags;

@@ -341,9 +341,42 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
     return False
 
 
-def probe(action, path, *, ipl3=False, pif=None, original_gpu=False):
+def save_scanout(state, rgba):
+    """Check the exact VI readback before storing its RGB channels losslessly."""
+    if not rgba and "scan_sha256" not in state:
+        return None
+    digest = hashlib.sha256(rgba).hexdigest()
+    width, height = state.get("scan_width", 0), state.get("scan_height", 0)
+    if not width or not height or len(rgba) != 4*width*height or digest != state.get("scan_sha256"):
+        raise ValueError("Invalid VI readback")
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag+data))
+
+    rows = bytearray((3*width + 1)*height)
+    for y in range(height):
+        row = y*(3*width + 1)
+        for channel in range(3):
+            rows[row+1+channel:row+1+3*width:3] = rgba[4*width*y+channel:4*width*(y+1):4]
+    header = struct.pack(">2I5B", width, height, 8, 2, 0, 0, 0)
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+           chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    path = CACHE.parent / f"vi-{digest[:12]}.png"
+    if path.is_symlink() or (path.exists() and path.read_bytes() != png):
+        raise ValueError("Refusing to overwrite a different VI capture")
+    if not path.exists():
+        with path.open("xb") as out:
+            out.write(png)
+    return str(path)
+
+
+def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False):
     if pif and not ipl3:
         raise ValueError("--pif requires --ipl3")
+    if steps is not None and (action != "run" or not ipl3 or type(steps) is not int or not 1 <= steps <= 800_000_000):
+        raise ValueError("Use --steps 1..800000000 with run --ipl3")
+    if save_scan and (action != "run" or not original_gpu):
+        raise ValueError("--save-scan requires run --original-gpu")
     profile, imem = pif_handoff(pif) if pif else (None, b"")
     meta, data = snapshot(path, ipl3)
     cart = meta["transfer"] if ipl3 else meta["header"] if len(data) == WINDOW else b""
@@ -405,11 +438,17 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False):
     result.update(preparation=exe.parent.name, reused=reused)
     if action == "prepare":
         return 0, result
-    native = subprocess.run([exe], input=data + imem + cart, stdout=subprocess.PIPE,
-                            timeout=60 if original_gpu else 20, cwd=exe.parent)
+    args = [exe]
+    if steps is not None:
+        args.extend(["--steps", str(steps)])
+    if save_scan:
+        args.append("--vi-scan")
+    timeout = (60 if original_gpu else 20) + (steps or 0) // 4_000_000
+    native = subprocess.run(args, input=data + imem + cart, stdout=subprocess.PIPE, timeout=timeout, cwd=exe.parent)
     if native.returncode not in (0, 3):
         raise ValueError(f"Native probe failed with exit code {native.returncode}")
-    stop = result["execution"] = json.loads(native.stdout)
+    report, _, pixels = native.stdout.partition(b"\n")
+    stop = result["execution"] = json.loads(report)
     # A stopped process can supply evidence for a later offline build. Never
     # compile inside a session or resume it with a modified dispatch table.
     if ipl3 and boot_evidence(stop, data, observed, application, len(image), cart):
@@ -426,14 +465,17 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False):
             staged.write_text(json.dumps(stop["fetch_page"]), encoding="ascii")
             staged.replace(evidence)
         result["new_mapping_for_next_preparation"] = True
+    if save_scan and not result.get("new_mapping_for_next_preparation"):
+        result["scanout"] = save_scanout(stop, pixels)
     return native.returncode, result
 
 
-def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False):
+def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False, steps=None, save_scan=False):
     if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
         raise ValueError("Use --passes 1..64 with run only")
     for count in range(1, passes + 1):
-        status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu)
+        status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
+                               steps=steps, save_scan=save_scan)
         if not result.get("new_mapping_for_next_preparation"):
             break
     if passes > 1:
@@ -449,10 +491,13 @@ def main():
     parser.add_argument("--pif", type=Path, help="use the verified IPL2 IMEM handoff from a local PIF dump")
     parser.add_argument("--passes", type=int, default=1, help="limit offline attempts after new evidence (1..64)")
     parser.add_argument("--original-gpu", action="store_true", help="enable verified paraLLEl-RDP on Windows x64")
+    parser.add_argument("--steps", type=int, help="IPL3 instruction limit, 1 to 800000000 (default 80000000)")
+    parser.add_argument("--save-scan", action="store_true", help="save the last verified VI scan under .local/aot")
     args = parser.parse_args()
     try:
         status, result = run_passes(
-            args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes, original_gpu=args.original_gpu)
+            args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes, original_gpu=args.original_gpu,
+            steps=args.steps, save_scan=args.save_scan)
         print(json.dumps(result, sort_keys=True))
         return status
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

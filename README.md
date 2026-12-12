@@ -96,6 +96,8 @@ Windows x64 currently requires the locked `glslc` from Vulkan SDK 1.4.363.0 and 
 .\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path\to\pif.bin" --original-gpu --passes 48
 ```
 
+Use `--steps` with `run --ipl3` to set a diagnostic limit of 1 to 800,000,000 instructions. The default is 80,000,000. Add `--save-scan` with `--original-gpu` to verify the last VI readback and save its unscaled RGB pixels as a private PNG under `.local/aot/`. A scanout can be blank. Reaching the instruction limit still exits 3.
+
 ## Contributing and license
 
 See [contributing](CONTRIBUTING.md), [security](SECURITY.md), [BSD-3-Clause](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Never submit proprietary game data, firmware, keys, saves or translated commercial code. Nintendo 64 is a trademark of Nintendo. This independent project has no Nintendo affiliation or endorsement.
