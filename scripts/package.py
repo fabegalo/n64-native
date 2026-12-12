@@ -103,7 +103,9 @@ def libraries(path, platform):
     elif platform.startswith("linux-"):
         lines = subprocess.check_output(["readelf", "-d", path], env=dict(os.environ, LC_ALL="C")).decode()
         libs = re.findall(r"NEEDED.*?\[(.*?)\]", lines)
-        valid = all(re.fullmatch(r"lib(std\+\+|gcc_s|m|c|pthread|atomic)\.so\.[0-9]+", x) for x in libs)
+        loader = "ld-linux-aarch64.so.1" if platform == "linux-arm64" else "ld-linux-x86-64.so.2"
+        valid = all(x == loader or re.fullmatch(r"lib(stdc\+\+|gcc_s|m|c|pthread|atomic)\.so\.[0-9]+", x)
+                    for x in libs)
     else:
         lines = subprocess.check_output(["otool", "-L", path]).decode()
         libs = [line.split()[0] for line in lines.splitlines()[1:]]

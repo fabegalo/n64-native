@@ -4,10 +4,11 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from package import (LEGAL, PLATFORMS, REPOSITORY, ROOT, archive_name, check_machine, digest,
-                     executable, validate_lock, verify, write_archive)
+                     executable, libraries, validate_lock, verify, write_archive)
 from release import authorize, check_assets, notes, precedence
 
 
@@ -35,6 +36,20 @@ class Distribution(unittest.TestCase):
 
     def test_lock(self):
         validate_lock()
+
+    @patch("package.subprocess.check_output")
+    def test_linux_system_libraries(self, readelf):
+        common = ["libstdc++.so.6", "libgcc_s.so.1", "libc.so.6"]
+        for target, loader in (("linux-x64", "ld-linux-x86-64.so.2"), ("linux-arm64", "ld-linux-aarch64.so.1")):
+            for names in (common, common + [loader]):
+                readelf.return_value = "".join(f"(NEEDED) Shared library: [{n}]\n" for n in names).encode()
+                self.assertEqual(libraries("n64-native", target), sorted(names))
+            other = "linux-arm64" if target == "linux-x64" else "linux-x64"
+            with self.assertRaises(ValueError):
+                libraries("n64-native", other)
+            readelf.return_value += b"(NEEDED) Shared library: [libunexpected.so.1]\n"
+            with self.assertRaises(ValueError):
+                libraries("n64-native", target)
 
     def test_machines(self):
         for actual in PLATFORMS:
