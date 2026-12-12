@@ -14,6 +14,7 @@ from homebrew.bands import TEXT, image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import aot
+import emit
 
 CAPTURE = "--save-frame" in sys.argv
 GPU = "--original-gpu" in sys.argv
@@ -54,10 +55,21 @@ class Native(unittest.TestCase):
         receipt = json.loads((folder/"receipt.json").read_bytes())
         obj = aot.CACHE/"units/native"/receipt["objects"][0]["key"]/("unit.obj" if aot.WIN else "unit.o")
         before = list((aot.CACHE/"units/native").iterdir())
+        # Rebuild the object using cached generated C and its declarations.
+        # Keeping only funcs_0.c used to fail here with a missing funcs.h.
+        self.assertEqual(obj.parent.parent.resolve(), (aot.CACHE/"units/native").resolve())
+        obj.unlink()
+        (obj.parent/"receipt.json").unlink()
+        obj.parent.rmdir()
         rom = bytearray(self.rom.read_bytes())
         rom[32] ^= 1
         self.rom.write_bytes(rom)
-        code, again = aot.probe("run", self.rom)
+        original_run = subprocess.run
+        def without_generator(cmd, *args, **kwargs):
+            self.assertNotEqual(Path(cmd[0]), Path(emit.GENERATOR))
+            return original_run(cmd, *args, **kwargs)
+        with patch.object(subprocess, "run", without_generator):
+            code, again = aot.probe("run", self.rom)
         self.assertEqual(code, 0, again)
         self.assertEqual(again["execution"], first["execution"])
         self.assertEqual(list((aot.CACHE/"units/native").iterdir()), before)
@@ -361,6 +373,26 @@ class Native(unittest.TestCase):
         code = program(0)
         code[0] = 0x3c080000
         self.execute("unsupported single underflow", *code)
+
+    @unittest.skipUnless(GPU and (aot.ROOT/".local/aot/sdl/session.json").is_file(),
+                         "requires the locked SDL session and --original-gpu")
+    def test_sdl_keeps_completed_sram_when_preparation_is_needed(self):
+        words = [0x3c08a460, 0x24090400, 0xad090000, 0x3c090800, 0xad090004,
+                 0x24090007, 0xad090008, 0x8d0a0010, 0x314a0001, 0x1540fffd, 0,
+                 0x3c088000, 0x8d190448, 0x0320f809, 0, 13, 0x2402002a, 13, 0x80000440]
+        self.boot_image(struct.pack(">19I", *words))
+        sha = hashlib.sha256(self.rom.read_bytes()).hexdigest()
+        target = self.rom.parent/"isolated"
+        with patch.object(aot.sram, "BOARDS", {sha}), patch.object(aot.sram, "SAVES", target), \
+                patch.dict(os.environ, {"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}):
+            for expected in ("unprepared RSP code", "unprepared physical code"):
+                _, prepared = aot.probe("run", self.rom, ipl3=True, original_gpu=True)
+                self.assertEqual(prepared["execution"]["reason"], expected)
+            code, stopped = aot.probe("run", self.rom, ipl3=True, original_gpu=True, play=True)
+            self.assertEqual(code, 3, stopped)
+            self.assertTrue(stopped["new_mapping_for_next_preparation"])
+            self.assertEqual(stopped["execution"]["sram_writes"], 1)
+            self.assertEqual((target/(sha+".sra")).read_bytes(), struct.pack(">2I", *words[:2])+bytes(32760))
 
     def test_rate_arithmetic(self):
         # Divide 7.0 by 2.0, compare against 7.0, then read an unsigned quotient.

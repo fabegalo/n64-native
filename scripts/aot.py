@@ -120,8 +120,12 @@ def native_unit(compiler, spec, unit, includes, defines, timeout):
     sources = [sha(unit)]
     for name in re.findall(r'^#include "([^"]+\.c)"', unit.read_text(), re.M):
         sources.append(sha(unit.parent/name))
+        sources.append(sha((unit.parent/name).parent/"funcs.h"))
     inputs = dict(sources=sources, defines=defines,
                   **{k: spec.get(k) for k in ("compiler", "host", "flags", "tool", "code", "original_gpu")})
+    # Python orchestration and the executable entry do not affect a CPU unit.
+    # Its own sources and every local ABI header remain part of the identity.
+    inputs["code"] = {k: v for k, v in inputs["code"].items() if k.endswith((".h", ".hpp", ".inl"))}
     key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     folder = CACHE/"units/native"/key
     obj = folder/("unit.obj" if WIN else "unit.o")
@@ -629,8 +633,9 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         result["new_mapping_for_next_preparation"] = True
     if save_scan and not result.get("new_mapping_for_next_preparation"):
         result["scanout"] = save_scanout(stop, pixels)
-    # Speculative preparation passes must not modify the user's save.
-    if media and stop["sram_writes"] and not result.get("new_mapping_for_next_preparation"):
+    # Diagnostic discovery passes leave personal saves alone. Interactive
+    # sessions preserve completed guest writes even at an unsupported boundary.
+    if media and stop["sram_writes"] and (play or not result.get("new_mapping_for_next_preparation")):
         sram.save(save, original, updated)
     return native.returncode, result
 

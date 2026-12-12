@@ -69,13 +69,16 @@ def merge_blocks(boot, application):
 
 def generated_code(work, files, image, hooks, cache):
     generated = work / "generated/funcs_0.c"
-    key = hashlib.sha256((sha(GENERATOR) + json.dumps(files, sort_keys=True)).encode() + image).hexdigest()
+    key = hashlib.sha256(("headers-v1:" + sha(GENERATOR) + json.dumps(files, sort_keys=True)).encode() + image).hexdigest()
     saved = cache / "generated" / key if cache else None
     if saved and saved.exists():
-        if saved.is_symlink() or (saved/"code.c").is_symlink() or sha(saved/"code.c") != (saved/"sha256").read_text():
+        hashes = json.loads((saved/"hashes.json").read_bytes())
+        if (saved.is_symlink() or set(hashes) != {"code.c", "funcs.h"} or
+                any((saved/name).is_symlink() or sha(saved/name) != digest for name, digest in hashes.items())):
             raise ValueError("Damaged generated code cache")
         generated.parent.mkdir(exist_ok=True)
         shutil.copyfile(saved/"code.c", generated)
+        shutil.copyfile(saved/"funcs.h", generated.parent/"funcs.h")
     else:
         subprocess.run([GENERATOR, "recomp.toml"], cwd=work, stdout=subprocess.DEVNULL, check=True, timeout=120)
     if generated.read_bytes().count(b"MACHINE.enter(") != hooks or (work/"generated/funcs_1.c").exists():
@@ -86,7 +89,9 @@ def generated_code(work, files, image, hooks, cache):
             stage = Path(temp)/"output"
             stage.mkdir()
             shutil.copyfile(generated, stage/"code.c")
-            (stage/"sha256").write_text(sha(generated), encoding="ascii")
+            shutil.copyfile(generated.parent/"funcs.h", stage/"funcs.h")
+            (stage/"hashes.json").write_text(json.dumps({name: sha(stage/name) for name in ("code.c", "funcs.h")}),
+                                            encoding="ascii")
             stage.rename(saved)
 
 
