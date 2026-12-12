@@ -8,7 +8,7 @@
 
 </div>
 
-> **Experimental.** A ferramenta atual identifica e cataloga imagens de cartuchos. Ainda não prepara código nativo de jogos, inicializa cartuchos ou permite jogar. Não há release pública.
+> **Experimental.** A CLI identifica e cataloga cartuchos. Uma ferramenta de desenvolvimento compila e executa trechos do VR4300, inclusive o começo do IPL3. O boot completo e a jogabilidade ainda não foram demonstrados. Não há release pública.
 
 ## O que é o n64-native?
 
@@ -18,7 +18,7 @@ O objetivo é oferecer um único processo de recompilação antecipada (AOT) par
 
 | Alvo | Evidência |
 |---|---|
-| Windows x64 | Plataforma de referência. CLI em Release, testes automatizados e instalação limpa do pacote com imagens sintéticas. |
+| Windows x64 | CLI em Release, testes de instalação limpa e diagnósticos AOT sem interface gráfica. |
 | Windows ARM64, Linux x64/ARM64, macOS Intel/Apple Silicon | Alvos nativos do CI. Consulte a [execução da revisão desejada](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) para saber quais builds e testes passaram. |
 | Steam Deck | Alvo Linux x64. Nenhuma sessão verificada no aparelho. |
 
@@ -62,11 +62,22 @@ n64-native list .local/catalog
 
 ### Compatibilidade e limites
 
-O inspetor reconhece as assinaturas padrão Z64, V64 e N64 independentemente da extensão. Aceita arquivos comuns de 64 bytes a 256 MiB, em palavras completas de quatro bytes. Esse limite de inspeção permite cabeçalhos sintéticos. Ele não comprova que o cartucho inicializa. Caracteres fora do ASCII exibível viram `?`. Códigos de país desconhecidos mantêm o valor numérico. Arquivos compactados, verificação de CRC, identificação do CIC, detecção de save, mapas de código e descoberta automática de dependências ficam para etapas futuras.
+O inspetor reconhece as assinaturas padrão Z64, V64 e N64 independentemente da extensão. Aceita arquivos comuns de 64 bytes a 256 MiB, em palavras completas de quatro bytes. Esse limite de inspeção permite cabeçalhos sintéticos. Ele não comprova que o cartucho inicializa. Caracteres fora do ASCII exibível viram `?`. Códigos de país desconhecidos mantêm o valor numérico. Arquivos compactados, verificação de CRC, identificação do CIC, detecção de save, mapas completos de código e descoberta automática de dependências ficam para etapas futuras.
 
-## Como funciona e próximos passos
+## Como testar a recompilação offline no Windows x64
 
-A CLI e a biblioteca de conteúdo cobrem as duas primeiras das [sete fronteiras compartilhadas](docs/architecture.md). Após validação do mantenedor, o próximo passo proposto é usar um homebrew pequeno com ROM, ELF e símbolos correspondentes para testar recompilação offline. Depois vêm as validações de CPU, boot, renderização, áudio, controles e persistência. Os caminhos gráficos Original e Native devem compartilhar memória, temporização e armazenamento. A etapa com vários jogos originais virá depois, com evidências por revisão e testes de regressão genéricos.
+Após a compilação em Release, execute os comandos na raiz do projeto. O primeiro baixa e verifica as fontes nas revisões fixadas e compila o N64Recomp localmente. O segundo executa o homebrew original e confere cada byte do framebuffer.
+
+```powershell
+.\scripts\devshell.cmd python scripts/bootstrap_aot.py
+.\scripts\devshell.cmd python tests/native_aot.py
+python scripts/aot.py analyze game.z64
+.\scripts\devshell.cmd python scripts/aot.py prepare game.z64
+.\scripts\devshell.cmd python scripts/aot.py run game.z64
+.\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3
+```
+
+Por padrão, o [diagnóstico](docs/architecture.md#preparation-experiment-and-failure-conditions) pressupõe a carga inicial na entrada do cabeçalho. Com `--ipl3`, a execução começa após uma inicialização parcial do PIF a frio. O código de saída 3 indica o limite encontrado. Um breakpoint retorna 0 e exige conferir o resultado separadamente. Se aparecer `new_mapping_for_next_preparation`, a próxima execução pode preparar a página observada antes de recomeçar. Mantenha os arquivos de compilação e cache em `.local/aot/` privados. Execute apenas entradas confiáveis.
 
 ## Contribuição e licença
 

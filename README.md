@@ -8,7 +8,7 @@
 
 </div>
 
-> **Experimental.** The current tool identifies and catalogs cartridge images. It cannot prepare native game code, boot a cartridge or play a game. There is no public release.
+> **Experimental.** The CLI identifies and catalogs cartridges. A separate development tool compiles and runs limited VR4300 code, including the start of IPL3. Full boot and gameplay remain unverified. There is no public release.
 
 ## What is n64-native?
 
@@ -18,7 +18,7 @@ The goal is a shared ahead-of-time (AOT) pipeline for user-supplied software. An
 
 | Target | Evidence |
 |---|---|
-| Windows x64 | Reference host. Release CLI, automated tests and clean archive installation with synthetic images. |
+| Windows x64 | Release CLI, clean installation tests and headless AOT diagnostics. |
 | Windows ARM64, Linux x64/ARM64, macOS Intel/Apple Silicon | Native CI targets. Check the [exact run](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) for build and test results. |
 | Steam Deck | Linux x64 target. No device session verified. |
 
@@ -62,11 +62,22 @@ n64-native list .local/catalog
 
 ### Compatibility and limits
 
-The inspector recognizes standard Z64, V64 and N64 signatures regardless of extension. It accepts regular files from 64 bytes through 256 MiB in complete four-byte words. This inspection limit allows synthetic headers. It does not establish a valid boot image. Non-ASCII display bytes become `?`. Unknown country codes retain their numeric value. Archives, CRC verification, CIC identification, save detection, code maps and automatic dependency discovery are outside this milestone.
+The inspector recognizes standard Z64, V64 and N64 signatures regardless of extension. It accepts regular files from 64 bytes through 256 MiB in complete four-byte words. This inspection limit allows synthetic headers. It does not establish a valid boot image. Non-ASCII display bytes become `?`. Unknown country codes retain their numeric value. Archives, CRC verification, CIC identification, save detection, complete code maps and automatic dependency discovery remain open.
 
-## How it works and what comes next
+## Try the offline compiler on Windows x64
 
-The CLI and content library are the first two of [seven shared boundaries](docs/architecture.md). Pending maintainer approval, the next step is a deliberately small homebrew with matching ROM, ELF and symbols to test offline recompilation. Then validate CPU state, boot, rendering, audio, input and persistence progressively. Original and enhanced graphics must share the same memory, timing and storage. Multiple original titles come later, with revision-specific evidence and generic regressions.
+After the Release build, run these from the checkout. The first command downloads and verifies pinned sources and builds N64Recomp locally. The second runs the original homebrew and checks every framebuffer byte.
+
+```powershell
+.\scripts\devshell.cmd python scripts/bootstrap_aot.py
+.\scripts\devshell.cmd python tests/native_aot.py
+python scripts/aot.py analyze game.z64
+.\scripts\devshell.cmd python scripts/aot.py prepare game.z64
+.\scripts\devshell.cmd python scripts/aot.py run game.z64
+.\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3
+```
+
+The default [diagnostic](docs/architecture.md#preparation-experiment-and-failure-conditions) assumes the initial load at the header entry. `--ipl3` starts from a partial cold PIF handoff instead. Exit 3 identifies an execution boundary. A breakpoint exits 0 and requires an independent check of the result. If `new_mapping_for_next_preparation` appears, the next run can prepare the observed page before starting again. Keep the trusted local build and cache under `.local/aot/` private. Only run trusted inputs.
 
 ## Contributing and license
 
