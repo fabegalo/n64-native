@@ -195,19 +195,27 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                     elif dest:
                         parts.append(f"ctx->r{dest} = gpr(int32_t({value}));")
                 continue
-            if ins.op == 17 and ins.rs in (16, 20):
+            if ins.op == 17 and ins.rs in (16, 17) and ins.fn in (5, 6, 7):
                 parts.append(enter(ins.pc) + " MACHINE.check_fp();")
-                values = [f"MACHINE.get_fp<32>({r}, ctx->f{r}, ctx->f{r & ~1})" for r in (ins.rd, ins.rt)]
+                width = 32 if ins.rs == 16 else 64
+                fd = ins.word >> 6 & 31
+                value = f"MACHINE.get_fp<{width}>({ins.rd}, ctx->f{ins.rd}, ctx->f{ins.rd & ~1})"
+                if ins.fn != 6:
+                    value = f"MACHINE.change_sign<{width}, {int(ins.fn == 7)}>({value})"
+                parts.append(f"MACHINE.set_fp<{width}>({fd}, ctx->f{fd}, ctx->f{fd & ~1}, {value});")
+                continue
+            if ins.op == 17 and ins.rs in (16, 17, 20):
+                parts.append(enter(ins.pc) + " MACHINE.check_fp();")
+                width = 64 if ins.rs == 17 else 32
+                values = [f"MACHINE.get_fp<{width}>({r}, ctx->f{r}, ctx->f{r & ~1})" for r in (ins.rd, ins.rt)]
                 fd = ins.word >> 6 & 31
                 if ins.fn in (0x32, 0x3c, 0x3e):
-                    parts.append(f"MACHINE.compare_single<{ins.fn}>({values[0]}, {values[1]});")
-                elif ins.fn == 33:
-                    parts.append(f"MACHINE.set_fp<64>({fd}, ctx->f{fd}, ctx->f{fd & ~1}, "
-                                 f"std::bit_cast<uint64_t>(double(MACHINE.finite_single({values[0]}))));")
+                    parts.append(f"MACHINE.compare_fp<{ins.fn}, {ins.rs}>({values[0]}, {values[1]});")
                 else:
-                    arg = ", " + values[1] if ins.fn in (0, 1, 2, 3) else ""
-                    parts.append(f"MACHINE.set_fp<32>({fd}, ctx->f{fd}, ctx->f{fd & ~1}, "
-                                 f"MACHINE.single<{ins.fn}>({values[0]}{arg}));")
+                    arg = ", " + values[1] if ins.fn <= 3 else ""
+                    out = 64 if ins.fn == 33 or (width == 64 and ins.fn <= 4) else 32
+                    parts.append(f"MACHINE.set_fp<{out}>({fd}, ctx->f{fd}, ctx->f{fd & ~1}, "
+                                 f"MACHINE.calculate_fp<{ins.fn}, {ins.rs}>({values[0]}{arg}));")
                 continue
             if ins.op == 17:
                 parts.append(enter(ins.pc, reads, dest) + " MACHINE.check_fp();")

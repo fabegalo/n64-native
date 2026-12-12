@@ -4,6 +4,7 @@
 #include "sha256.hpp"
 #include "rdram.hpp"
 #include "rsp.hpp"
+#include "si.hpp"
 
 #include <algorithm>
 #include <array>
@@ -51,7 +52,8 @@ struct Machine : recomp_context {
         std::array<uint32_t, 8> timing{};
     } pi;
     std::array<uint32_t, 3> ai{};
-    uint32_t mi_mask = 0, si_status = 0;
+    uint32_t mi_mask = 0;
+    Serial si;
     bool dp_interrupt = false, ai_interrupt = false, pif_terminated = false;
     uint32_t pif_gprs = 0;
     bool pending_pif = false, store_pif = false;
@@ -132,7 +134,7 @@ struct Machine : recomp_context {
     void step_rsp();
 
     uint32_t interrupts() const {
-        return (sp.interrupt ? 1u : 0u) | (si_status & 0x1000 ? 2u : 0u)
+        return (sp.interrupt ? 1u : 0u) | (si.interrupt ? 2u : 0u)
              | (ai_interrupt ? 4u : 0u) | (vi_interrupt ? 8u : 0u)
              | (pi.interrupt ? 16u : 0u) | (dp_interrupt ? 32u : 0u);
     }
@@ -346,6 +348,7 @@ struct Machine : recomp_context {
         if (retired == (boot ? boot_steps : max_steps))
             halt("instruction limit");
         if (pi.remaining && !--pi.remaining) complete_pi();
+        if (si.remaining && !--si.remaining) complete_si();
         if (vi[6]) vi_tick();
         if (count_write && compare && retired != count_epoch &&
             !(retired - count_epoch & 1) && *count_write + (retired-count_epoch)/2 == *compare)
@@ -535,13 +538,29 @@ struct Machine : recomp_context {
         return std::bit_cast<float>(bits);
     }
 
-    template<unsigned op> void compare_single(uint32_t a, uint32_t b) {
-        const auto x = finite_single(a), y = finite_single(b);
+    template<unsigned format> double operand(uint64_t bits) const {
+        if constexpr (format == 20) return int32_t(bits);
+        if constexpr (format == 16) return finite_single(uint32_t(bits));
+        const auto magnitude = bits & 0x7fffffffffffffffull;
+        if (!fcsr || (magnitude && (magnitude < (1ull << 52) || magnitude >= (0x7ffull << 52))))
+            halt("unmodeled double operand");
+        return std::bit_cast<double>(bits);
+    }
+
+    template<unsigned width, bool negate> uint64_t change_sign(uint64_t bits) {
+        constexpr uint64_t sign = 1ull << (width - 1);
+        operand<width == 32 ? 16 : 17>(bits);
+        *fcsr &= ~0x3f000u;
+        return negate ? bits ^ sign : bits & ~sign;
+    }
+
+    template<unsigned op, unsigned format> void compare_fp(uint64_t a, uint64_t b) {
+        const auto x = operand<format>(a), y = operand<format>(b);
         const bool result = op == 0x32 ? x == y : op == 0x3c ? x < y : x <= y;
         *fcsr = (*fcsr & ~0x83f000u) | (uint32_t(result) << 23);
     }
 
-    template<unsigned op> uint32_t single(uint32_t a, uint32_t b = 0) {
+    template<unsigned op, unsigned format> uint64_t calculate_fp(uint64_t a, uint64_t b = 0) {
         if (!fcsr) halt("unknown FPU control");
         const unsigned mode = *fcsr & 3;
         *fcsr &= ~0x3f000u;
@@ -549,28 +568,41 @@ struct Machine : recomp_context {
             if (*fcsr & 0x80) halt("enabled inexact exception");
             *fcsr |= 0x1004;
         };
+        const double x = operand<format>(a);
         if constexpr (op == 36 || op == 13) {
-            const double x = finite_single(a);
             if (op == 36 && mode != 1) halt("unsupported word rounding mode", mode);
             const auto value = std::trunc(x);
             if (value < INT32_MIN || value > INT32_MAX) halt("floating conversion out of range");
             if (value != x) inexact();
             return uint32_t(int32_t(value));
         }
-        if (mode != 0) halt("unsupported single rounding mode", mode);
-        double value;
-        if constexpr (op == 32) value = int32_t(a);
-        else {
-            const double x = finite_single(a), y = finite_single(b);
-            if constexpr (op == 3) {
-                if (!y) halt("floating division by zero");
-                value = x / y;
-            } else if constexpr (op == 2) value = x * y;
-            else {
-                value = op == 0 ? x + y : x - y;
-                if (value - x != (op == 0 ? y : -y) || value - (op == 0 ? y : -y) != x)
-                    halt("unsupported floating exponent gap");
-            }
+        if constexpr (op == 33) return std::bit_cast<uint64_t>(x);
+        if (mode != 0) halt("unsupported floating rounding mode", mode);
+        const double y = operand<format>(b);
+        double value = x;
+        if constexpr (op == 4) {
+            if (x < 0) halt("negative square root");
+            value = std::sqrt(x);
+            if (std::fma(value, value, -x) != 0) inexact();
+        } else if constexpr (op == 3) {
+            if (!y) halt("floating division by zero");
+            value = x / y;
+            if (x && !value) halt("floating underflow");
+            if (std::fma(value, y, -x) != 0) inexact();
+        } else if constexpr (op == 2) {
+            value = x * y;
+            if (x && y && !value) halt("floating underflow");
+            if (std::fma(x, y, -value) != 0) inexact();
+        } else if constexpr (op == 0 || op == 1) {
+            const auto addend = op == 0 ? y : -y;
+            value = x + addend;
+            const double residual = std::abs(x) >= std::abs(y) ? (value-x)-addend : (value-addend)-x;
+            if (residual) inexact();
+        }
+        if constexpr (format == 17 && op <= 4) {
+            if (!std::isfinite(value) || (value && std::abs(value) < std::numeric_limits<double>::min()))
+                halt("double result out of range");
+            return std::bit_cast<uint64_t>(value);
         }
         if (std::abs(value) > std::numeric_limits<float>::max() ||
             (value && std::abs(value) < std::numeric_limits<float>::min()))
@@ -754,6 +786,41 @@ struct Machine : recomp_context {
         }
     }
 
+    void si_write(uint32_t pa, uint32_t value) {
+        if (pa == 0x04800018) {
+            si.interrupt = false;
+            return;
+        }
+        if (si.remaining) halt("SI busy during register write", pa);
+        if (pa == 0x04800000) {
+            si.dram = value & 0xfffff8;
+            return;
+        }
+        if (value != 0x1fc007c0) halt("unsupported SI PIF address", value);
+        if (si.dram > ram_size - si.pif.size()) halt("SI outside RDRAM", si.dram);
+        si.reading = pa == 0x04800004;
+        if (si.reading && !si.configured) halt("uninitialized PIF RAM", si.dram);
+        si.remaining = si.reading ? si.read_clocks : Serial::transfer_clocks;
+    }
+
+    void complete_si() {
+        if (si.reading) {
+            if (const auto* error = si.commands(true)) halt(error, si.dram);
+            for (unsigned i = 0; i < si.pif.size(); ++i) check_store(si.dram + i);
+            std::copy(si.pif.begin(), si.pif.end(), ram.begin() + si.dram);
+            for (unsigned i = 0; i < si.pif.size(); ++i) mark_byte(si.dram + i, present | written);
+        } else {
+            for (unsigned i = 0; i < si.pif.size(); ++i) require_byte(si.dram + i);
+            std::copy_n(ram.begin() + si.dram, si.pif.size(), si.pif.begin());
+            if (si.pif.back() != 1) halt("unsupported PIF control flags", si.pif.back());
+            if (const auto* error = si.commands(false)) halt(error, si.dram);
+            si.pif.back() = 0;
+            si.configured = true;
+        }
+        si.interrupt = true;
+        ++si.transfers;
+    }
+
     void begin_pi(uint32_t value) {
         const uint32_t n = (value & 0xffffff) + 1;
         const uint32_t offset = pi.bus - 0x10000000u;
@@ -849,7 +916,8 @@ struct Machine : recomp_context {
         if (width == 4 && pa >= 0x04600000 && pa <= 0x04600030) return pa;
         if (!store && width == 4 && pa >= 0x06000000 && pa < 0x08000000) return pa;
         if (!store && width == 4 && pa >= 0x10000000 && pa < 0x1fc00000) return pa;
-        if (width == 4 && pa == 0x04800018) return pa;
+        if (width == 4 && (pa == 0x04800018 || pa == 0x04800000 ||
+                           (store && (pa == 0x04800004 || pa == 0x04800010)))) return pa;
         if (width == 4 && pa == 0x1fc007fc) return pa;
         if (width == 4 && store && (pa == 0x0430000c || (pa >= 0x04500008 && pa <= 0x04500014))) return pa;
         if (width == 4 && pa >= 0x04700000 && pa <= 0x04700010) return pa;
@@ -897,7 +965,8 @@ struct Machine : recomp_context {
             return T(uint32_t(cartridge[i]) << 24 | uint32_t(cartridge[i+1]) << 16 |
                      uint32_t(cartridge[i+2]) << 8 | cartridge[i+3]);
         }
-        if (pa == 0x04800018) return T(si_status);
+        if (pa == 0x04800000) return T(si.dram);
+        if (pa == 0x04800018) return T(si.status());
         if (pa >= 0x04600000 && pa <= 0x04600030) return T(pi_read(pa));
         if (pa == 0x04080000) return T(sp.pc);
         if (pa >= 0x04040000 && pa <= 0x0404001c) return T(sp_read((pa - 0x04040000) / 4));
@@ -994,8 +1063,8 @@ struct Machine : recomp_context {
                 return;
             }
             if (!store_known) halt("unknown MMIO store", pa);
-            if (pa == 0x04800018) {
-                si_status &= ~0x1000u;
+            if (pa >= 0x04800000 && pa <= 0x04800018) {
+                si_write(pa, uint32_t(value));
                 return;
             }
             if (pa >= 0x04600000 && pa <= 0x04600030) {
@@ -1150,19 +1219,37 @@ struct Machine : recomp_context {
         std::cout << ",\"pi_bytes\":" << pi.transferred;
         std::cout << ",\"pif_terminated\":" << (pif_terminated ? "true" : "false");
         if (app_started) std::cout << ",\"application_start\":" << app_started;
+        if (si.transfers) std::cout << ",\"si_dma\":" << si.transfers
+                                    << ",\"pad_identifications\":" << si.identities
+                                    << ",\"pad_polls\":" << si.polls;
         if (module_start) std::cout << ",\"module_execution\":" << module_start
                                     << ",\"modules_checked\":" << modules_checked;
-        if ((std::string_view(stop.reason) == "changed application code" ||
+        const bool indirect = std::string_view(stop.reason) == "unresolved native target";
+        const auto target = (indirect ? stop.detail : pc) - 0x80000000u;
+        if (((indirect && target >= app_entry - 0x80000000u + app_size) ||
+             std::string_view(stop.reason) == "changed application code" ||
              std::string_view(stop.reason) == "unprepared physical code") &&
-            pc - 0x80000000u <= ram_size - 64 && source_count) {
+            target <= ram_size - 64 && source_count) {
             Sha256 hash;
-            hash.update(std::span(ram).subspan(pc - 0x80000000u, 64));
+            hash.update(std::span(ram).subspan(target, 64));
             std::cout << ",\"code_sha256\":\"" << hash.finish() << "\",\"dma_sources\":[";
             for (unsigned i = 0; i < std::min<size_t>(source_count, dma_sources.size()); ++i) {
                 if (i) std::cout << ',';
                 std::cout << '[' << dma_sources[i].begin << ',' << dma_sources[i].end << ']';
             }
             std::cout << ']';
+            if (indirect) {
+                // Private, bounded observation for recovering relocation fields.
+                // Never expose it in diagnostic JSON or install bytes into RAM.
+                auto begin = target, end = target;
+                while (begin && target - begin < 4096 && (flags[begin-1] & present)) --begin;
+                while (end < ram_size && end - target < 4096 && (flags[end] & present)) ++end;
+                std::cout << ",\"observed_start\":" << 0x80000000u + begin << ",\"observed_text\":\"";
+                constexpr char digits[] = "0123456789abcdef";
+                for (auto i = begin; i < end; ++i)
+                    std::cout << digits[ram[i] >> 4] << digits[ram[i] & 15];
+                std::cout << '"';
+            }
         }
         if (returns || interrupts_taken || fp_faults)
             std::cout << ",\"eret\":" << returns << ",\"interrupts\":" << interrupts_taken

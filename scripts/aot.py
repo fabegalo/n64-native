@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import platform
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ import zlib
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
-from mips import DMEM_SIZE, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, WINDOW, discover, mapped_window, summary, vector_stubs
+from mips import DMEM_SIZE, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, discover, mapped_window, summary, vector_stubs
 
 WIN = sys.platform == "win32"
 RELEASE = ROOT / ".local/build/release"
@@ -86,7 +87,7 @@ def inputs(meta):
     compiler = Path(compiler).resolve()
     files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "src/runtime/probe.cpp",
              "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/rdram.hpp",
-             "src/runtime/rsp.hpp", "src/content/sha256.hpp")
+             "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/content/sha256.hpp")
     tools = [compiler]
     if WIN:
         tools.extend(compiler.parent / p for p in ("c1xx.dll", "c2.dll", "link.exe"))
@@ -173,15 +174,58 @@ def decode_yaz0(cart, offset):
     return output
 
 
+def overlay_text(image, live=None, fields=()):
+    """Only accept the guest loader's changes to declared MIPS text operands."""
+    trailer = int.from_bytes(image[-4:], "big")
+    if not 24 <= trailer <= len(image) or trailer % 4:
+        raise ValueError("Invalid relocation footer")
+    pos = len(image) - trailer
+    text, data, rodata, _, count = struct.unpack_from(">5I", image, pos)
+    if not text or text % 4 or text + data + rodata != pos or 24 + count*4 > trailer:
+        raise ValueError("Invalid overlay sections")
+    code = bytearray(image[:text])
+    if live is not None and len(live) < text:
+        raise ValueError("Incomplete overlay observation")
+    changed = []
+    masks = {4: 0x03ffffff, 5: 0xffff, 6: 0xffff}
+    values = dict(fields)
+    seen = set()
+    for index in range(count):
+        reloc, = struct.unpack_from(">I", image, pos+20+index*4)
+        if reloc >> 30 != 1:
+            continue
+        kind, offset = (reloc >> 24) & 63, reloc & 0xffffff
+        if kind not in masks or offset % 4 or offset >= text or offset in seen:
+            raise ValueError("Unsupported overlay relocation")
+        seen.add(offset)
+        mask = masks[kind]
+        original, = struct.unpack_from(">I", code, offset)
+        if live is not None:
+            value = struct.unpack_from(">I", live, offset)[0] & mask
+        else:
+            value = values.get(offset, original & mask)
+        if type(value) is not int or value & ~mask:
+            raise ValueError("Invalid relocation bits")
+        if value != original & mask:
+            changed.append([offset, value])
+            struct.pack_into(">I", code, offset, (original & ~mask) | value)
+    if (live is not None and code != live[:text]) or (live is None and changed != fields):
+        raise ValueError("Unexplained overlay modification")
+    return code, changed
+
+
 def module_image(entry, cart, modules):
     image = bytearray(cart[:WINDOW])
     ranges = []
     if len(modules) > 8:
         raise ValueError("Too many observed modules")
-    for start, offset, digest in modules:
+    for start, offset, digest, *relocations in modules:
         if type(start) is not int or start & 3 or start < entry or (ranges and start < entry + len(image)):
             raise ValueError("Invalid module mapping")
         decoded = decode_yaz0(cart, offset)
+        if relocations:
+            fields, = relocations
+            decoded, _ = overlay_text(decoded, fields=fields)
         if start + len(decoded) > 0x80000000 + RAM_SIZE or hashlib.sha256(decoded).hexdigest() != digest:
             raise ValueError("Invalid module identity")
         if start > entry + len(image):
@@ -194,6 +238,8 @@ def module_image(entry, cart, modules):
 
 
 def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
+    live = bytes.fromhex(stop.pop("observed_text", ""))
+    begin = stop.pop("observed_start", 0)
     words = stop.pop("task_words", [])
     if words:
         task = [stop["task_base"], words]
@@ -204,7 +250,8 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
         return True
     if "code_sha256" in stop and len(observed.get("modules", [])) < 8:
         entry = int.from_bytes(data[8:12], "big")
-        pc = int(stop["pc"], 16)
+        indirect = stop["reason"] == "unresolved native target"
+        pc = int(stop["detail"] if indirect else stop["pc"], 16)
         candidates = []
         offsets = set()
         for start, end in stop["dma_sources"]:
@@ -226,10 +273,24 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
                 if not entry <= pc-i <= 0x80000000 + RAM_SIZE - len(image):
                     continue
                 if hashlib.sha256(view[i:i+64]).hexdigest() == stop["code_sha256"]:
-                    candidates.append([pc-i, offset, hashlib.sha256(image).hexdigest()])
+                    code, extra = image, []
+                    if indirect:
+                        if pc-i < begin:
+                            continue
+                        try:
+                            code, changes = overlay_text(image, live[pc-i-begin:])
+                        except ValueError:
+                            continue
+                        extra.append(changes)
+                    candidates.append([pc-i, offset, hashlib.sha256(code).hexdigest(), *extra])
                     if len(candidates) > 1:
                         return False
         if candidates and candidates[0] not in observed.get("modules", []):
+            if indirect:
+                roots = observed.setdefault("roots", [])
+                if pc in roots or len(roots) >= ROOT_LIMIT:
+                    return False
+                roots.append(pc)
             observed.setdefault("modules", []).append(candidates[0])
             observed["modules"].sort()
             return True
@@ -237,7 +298,7 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
         pc = int(stop["detail"], 16)
         entry = int.from_bytes(data[8:12], "big")
         roots = observed.setdefault("roots", [])
-        if entry <= pc < entry + window and not pc & 3 and pc not in roots and len(roots) < 32:
+        if entry <= pc < entry + window and not pc & 3 and pc not in roots and len(roots) < ROOT_LIMIT:
             roots.append(pc)
             return True
     words = stop.pop("observed_imem", [])
@@ -350,8 +411,8 @@ def probe(action, path, *, ipl3=False, pif=None):
 
 
 def run_passes(action, path, *, ipl3=False, pif=None, passes=1):
-    if not 1 <= passes <= 32 or (passes != 1 and action != "run"):
-        raise ValueError("Use --passes 1..32 with run only")
+    if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
+        raise ValueError("Use --passes 1..64 with run only")
     for count in range(1, passes + 1):
         status, result = probe(action, path, ipl3=ipl3, pif=pif)
         if not result.get("new_mapping_for_next_preparation"):
@@ -367,7 +428,7 @@ def main():
     parser.add_argument("rom", type=Path)
     parser.add_argument("--ipl3", action="store_true", help="start with the original IPL3 in SP DMEM")
     parser.add_argument("--pif", type=Path, help="use the verified IPL2 IMEM handoff from a local PIF dump")
-    parser.add_argument("--passes", type=int, default=1, help="limit offline restarts after new evidence (1..32)")
+    parser.add_argument("--passes", type=int, default=1, help="limit offline attempts after new evidence (1..64)")
     args = parser.parse_args()
     try:
         status, result = run_passes(

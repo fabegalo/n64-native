@@ -9,7 +9,7 @@
 
 </div>
 
-> **Experimental.** The CLI identifies and catalogs cartridges. A separate development tool compiles and runs limited VR4300 code, including the start of IPL3. Full boot and gameplay remain unverified. There is no public release.
+> **Experimental.** The CLI identifies and catalogs cartridges. A separate headless tool runs a subset of VR4300 and RSP code, including cartridge boot and early game tasks. Gameplay remains unverified. There is no public release.
 
 ## What is n64-native?
 
@@ -76,9 +76,12 @@ python scripts/aot.py analyze game.z64
 .\scripts\devshell.cmd python scripts/aot.py prepare game.z64
 .\scripts\devshell.cmd python scripts/aot.py run game.z64
 .\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3
+.\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path\to\pif.bin" --passes 48
 ```
 
-The default [diagnostic](docs/architecture.md#preparation-experiment-and-failure-conditions) assumes the initial load at the header entry. `--ipl3` starts from a partial cold PIF handoff instead. Exit 3 identifies an execution boundary. A breakpoint exits 0 and requires an independent check of the result. If `new_mapping_for_next_preparation` appears, the next run can prepare the observed page before starting again. Keep the trusted local build and cache under `.local/aot/` private. Only run trusted inputs.
+The default [diagnostic](docs/architecture.md#preparation-experiment-and-failure-conditions) assumes the initial load at the header entry. `--ipl3` starts the original boot code after a partial cold PIF handoff. An optional `--pif` supplies the IMEM bytes from your verified 1,984-byte NTSC or MPAL dump. Only NTSC has been exercised with a cartridge. The diagnostic runs without a display.
+
+Exit 3 identifies an execution boundary. A breakpoint exits 0 and requires an independent check of the result. When `new_mapping_for_next_preparation` appears, a later run can compile the observed code and restart from the beginning. `--passes` limits automatic attempts to 1–64, default 1. A cold run may take several minutes. Use trusted inputs and keep `.local/aot/` private. The cache contains native translations and observed microcode.
 
 ## Contributing and license
 

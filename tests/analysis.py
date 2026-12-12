@@ -86,11 +86,24 @@ class Discovery(unittest.TestCase):
         for table in ({1: 0}, {4096: 0}, {0: -1}, {0: 1 << 32}):
             with self.assertRaises(ValueError):
                 rsp.generate_rsp(table)
+        for task in ([0, []], [1, [0]], [4092, [0, 0]], [0, [-1]]):
+            with self.assertRaises(ValueError):
+                rsp.generate_rsp({}, [task])
         obs = {}
         stop = dict(detail="0x0", reason="unprepared RSP code")
         self.assertTrue(aot.boot_evidence(dict(stop, observed_imem=[13]), b"", obs))
         with self.assertRaisesRegex(ValueError, "Conflicting"):
             aot.boot_evidence(dict(stop, observed_imem=[0]), b"", obs)
+        task = dict(stop, reason="unprepared RSP task", task_base=0, task_words=[1, 13])
+        self.assertTrue(aot.boot_evidence(task.copy(), b"", obs))
+        self.assertFalse(aot.boot_evidence(task.copy(), b"", obs))
+        self.assertEqual(obs["rsp"], {"0": 13})
+        self.assertEqual(obs["tasks"], [[0, [1, 13]]])
+
+    def test_pass_bounds(self):
+        for action, count in (("run", 0), ("run", 65), ("prepare", 2), ("analyze", 3)):
+            with self.assertRaisesRegex(ValueError, "passes"):
+                aot.run_passes(action, None, passes=count)
 
     def test_overlapping_predecessor_and_delay(self):
         # One path lands on the instruction executed in another jump's slot.
@@ -125,6 +138,31 @@ class Discovery(unittest.TestCase):
             aot.module_image(ENTRY, cart.replace(b"abcd", b"abce"), observation["modules"])
         stop["dma_sources"][0][1] += len(compressed)
         self.assertFalse(aot.boot_evidence(stop, header, {}, None, len(cart), cart + compressed))
+
+    def test_indirect_overlay_uses_target_and_declared_fixups(self):
+        base = ENTRY + 32
+        text = bytes(64) + struct.pack(">4I", 0x3c088080, 0x25080100, 0x0c200000, 0)
+        live = bytes(64) + struct.pack(">4I", 0x3c08803b, 0x25084500, 0x0c0ed100, 0)
+        footer = struct.pack(">9I", len(text), 0, 0, 0, 3, 0x45000040, 0x46000044, 0x44000048, 36)
+        original = text + footer
+        compressed = b"Yaz0" + struct.pack(">I8x", len(original)) + b"".join(
+            b"\xff" + original[i:i+8] for i in range(0, len(original), 8))
+        header = struct.pack(">8xI", ENTRY)
+        stop = dict(reason="unresolved native target", pc=hex(ENTRY), detail=hex(base),
+                    dma_sources=[[0, len(compressed)]], observed_start=base,
+                    observed_text=live.hex(), code_sha256=hashlib.sha256(live[:64]).hexdigest())
+        evidence = {}
+        self.assertTrue(aot.boot_evidence(stop, header, evidence, True, len(compressed), compressed))
+        self.assertNotIn("observed_text", stop)
+        self.assertEqual(evidence["roots"], [base])
+        loaded, ranges = aot.module_image(ENTRY, compressed, evidence["modules"])
+        self.assertEqual(loaded[32:], live)
+        self.assertEqual(ranges[0][:2], [base, 80])
+        for offset in (0, 64, 68, 72):
+            altered = bytearray(live)
+            altered[offset] ^= 0x80
+            with self.assertRaisesRegex(ValueError, "Unexplained"):
+                aot.overlay_text(original, altered)
 
 
 if __name__ == "__main__":

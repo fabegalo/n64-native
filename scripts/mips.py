@@ -4,7 +4,8 @@ from dataclasses import dataclass
 import re
 import struct
 
-WORD_LIMIT = 16384
+WORD_LIMIT = 32768
+ROOT_LIMIT = 48
 WINDOW = 1024 * 1024
 RAM_SIZE = 4 * 1024 * 1024
 IPL3_ENTRY = 0xa4000040
@@ -60,10 +61,14 @@ class Insn:
                 return (), self.rt
             if self.rs == 4 or (self.rs == 6 and self.rd == 31):
                 return (self.rt,), 0
-        if self.op == 17 and self.rs == 16 and (self.word & 0x7ff) in (0x32, 0x3c, 0x3e):
+        if self.op == 17 and self.rs in (16, 17) and (self.word & 0x7ff) in (0x32, 0x3c, 0x3e):
             return (), 0
-        if self.op == 17 and ((self.rs == 16 and self.fn in (0, 1, 2, 3)) or
-                              (self.rt == 0 and (self.rs, self.fn) in ((20, 32), (16, 36), (16, 13), (16, 33)))):
+        if self.op == 17 and self.rs in (16, 17) and self.rt == 0 and self.fn in (5, 6, 7):
+            return (), 0
+        if self.op == 17 and self.rs in (16, 17) and (self.fn <= 3 or
+                (self.rt == 0 and self.fn in (4, 13, 36, 33 if self.rs == 16 else 32))):
+            return (), 0
+        if self.op == 17 and self.rs == 20 and self.rt == 0 and self.fn in (32, 33):
             return (), 0
         if self.op == 0:
             if self.fn in (0x10, 0x12) and not (self.rs or self.rt or self.word & 0x7c0):
@@ -184,7 +189,8 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=()):
         raise ValueError("Unsupported entry mapping for the diagnostic KSEG0 handoff")
     elif not data or len(data) % 4 or (len(data) > WINDOW and not modules) or entry + len(data) > 0x80000000 + RAM_SIZE:
         raise ValueError("Invalid initial cartridge load extent")
-    if (len(roots) > 32 or any(type(pc) is not int or pc & 3 or
+    # Allow the observed execution targets plus eight proven vector shapes.
+    if (len(roots) > ROOT_LIMIT + 8 or any(type(pc) is not int or pc & 3 or
                                not entry <= pc < entry + len(data) for pc in roots)):
         raise ValueError("Invalid observed application targets")
     pending = deque([entry, *roots])

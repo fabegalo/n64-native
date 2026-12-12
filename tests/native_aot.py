@@ -234,6 +234,45 @@ class Native(unittest.TestCase):
         self.assertEqual(masked["execution"]["v0"], 0x1804)
         self.execute("unsupported FPU exception cause", 0x24081080, 0x44c8f800, 13)
 
+    def test_controller_dma(self):
+        # Write and read a PIF packet, polling SI busy and acknowledging both
+        # interrupts. Keep the command buffer away from the translated code.
+        setup = [0x3c08a480, 0x24090500, 0x3c0a1fc0, 0x354a07c0, 0x3c0b8000, 0x3c0ca430]
+        def transfer(reg):
+            return [0xad090000, 0xad0a0000 | reg, 0x8d0d0018, 0x31ad0001, 0x15a0fffd, 0,
+                    0x8d8d0008, 0x31ad0002, 0x15a00002, 0, 13, 0xad000018]
+        words = setup + transfer(16) + transfer(4) + [0x8d620504, 0x9163050a, 13]
+        def check(packet, control=1):
+            data = struct.pack(f">{len(words)}I", *words).ljust(256, bytes(1))
+            self.rom.write_bytes(image(data + packet.ljust(63, bytes(1)) + bytes([control])))
+            return aot.probe("run", self.rom)
+        status, run = check(bytes.fromhex("ff010300000000ff") * 4 + bytes([254]))
+        state = run["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["si_dma"], state["pad_identifications"]), (2, 1))
+        self.assertEqual((state["v0"], state["v1"]), (0x050002ff, 0x83))
+        status, run = check(bytes.fromhex("ff010401fffffffffe"))
+        self.assertEqual(status, 0)
+        self.assertEqual((run["execution"]["v0"], run["execution"]["pad_polls"]), (0, 1))
+        status, run = check(bytes.fromhex("ff010301000000fe"))
+        self.assertEqual((status, run["execution"]["reason"]), (3, "invalid controller response extent"))
+        status, run = check(bytes([254]), control=2)
+        self.assertEqual((status, run["execution"]["reason"]), (3, "unsupported PIF control flags"))
+
+    def test_floating_move_in_likely_slot(self):
+        state = self.execute("breakpoint", 0x44c0f800, 0x3c083f80, 0x44880000, 0x46000032,
+                             0x45030001, 0x46000086, 0x46001107, 0x44022000,
+                             0x46002185, 0x44033000, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (0xffffffffbf800000, 0x3f800000))
+
+    def test_mixed_precision_and_square_root(self):
+        state = self.execute("breakpoint", 0x44c0f800, 0x3c084110, 0x44880000,
+                             0x46000084, 0x46001121, 0x460001a1, 0x46243203,
+                             0x462042a0, 0x44025000, 0x46244202, 0x4620428d,
+                             0x44035000, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"], state["fcsr"]), (0x40400000, 9, 0))
+        self.execute("negative square root", 0x44c0f800, 0x3c08bf80, 0x44880000, 0x46000084, 13)
+
     def test_speculative_code_and_unknown_data(self):
         # The target has been prepared but not executed. Modifying even a
         # single non-leading byte must invalidate the entire instruction.

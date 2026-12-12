@@ -9,7 +9,7 @@
 
 </div>
 
-> **Experimental.** A CLI identifica e cataloga cartuchos. Uma ferramenta de desenvolvimento compila e executa trechos do VR4300, inclusive o começo do IPL3. O boot completo e a jogabilidade ainda não foram demonstrados. Não há release pública.
+> **Experimental.** A CLI identifica e cataloga cartuchos. Uma ferramenta de diagnóstico sem janela de vídeo executa trechos de código do VR4300 e do RSP, inclusive a inicialização do cartucho e as primeiras tarefas do jogo. A jogabilidade ainda não foi demonstrada. Não há release pública.
 
 ## O que é o n64-native?
 
@@ -76,9 +76,12 @@ python scripts/aot.py analyze game.z64
 .\scripts\devshell.cmd python scripts/aot.py prepare game.z64
 .\scripts\devshell.cmd python scripts/aot.py run game.z64
 .\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3
+.\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "caminho\para\pif.bin" --passes 48
 ```
 
-Por padrão, o [diagnóstico](docs/architecture.md#preparation-experiment-and-failure-conditions) pressupõe a carga inicial na entrada do cabeçalho. Com `--ipl3`, a execução começa após uma inicialização parcial do PIF a frio. O código de saída 3 indica o limite encontrado. Um breakpoint retorna 0 e exige conferir o resultado separadamente. Se aparecer `new_mapping_for_next_preparation`, a próxima execução pode preparar a página observada antes de recomeçar. Mantenha os arquivos de compilação e cache em `.local/aot/` privados. Execute apenas entradas confiáveis.
+Por padrão, o [diagnóstico](docs/architecture.md#preparation-experiment-and-failure-conditions) pressupõe a carga inicial na entrada do cabeçalho. Com `--ipl3`, o código original de inicialização é executado após uma entrega parcial do PIF a frio. A opção `--pif` fornece os bytes da IMEM a partir de uma imagem NTSC ou MPAL de 1.984 bytes com hash verificado. Apenas a NTSC foi testada com um cartucho. O diagnóstico roda sem janela de vídeo.
+
+O código de saída 3 indica o limite encontrado. Um breakpoint retorna 0 e exige conferir o resultado separadamente. Se aparecer `new_mapping_for_next_preparation`, a próxima execução pode compilar o código observado e recomeçar do início. `--passes` limita as tentativas automáticas a 1–64, com padrão 1. A primeira execução pode levar vários minutos. Use entradas confiáveis e mantenha `.local/aot/` privada. O cache contém traduções nativas e microcódigo observado.
 
 ## Contribuição e licença
 
