@@ -1,8 +1,12 @@
 """Offline lowering of discovered blocks into N64Recomp spans and native transfers."""
 import hashlib
+import json
+import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 
-from bootstrap_aot import GENERATOR
+from bootstrap_aot import GENERATOR, sha
 from mips import HEADER_SIZE, IPL3_ENTRY, WINDOW, signed
 from rsp import generate_rsp
 
@@ -63,8 +67,31 @@ def merge_blocks(boot, application):
     return result
 
 
+def generated_code(work, files, image, hooks, cache):
+    generated = work / "generated/funcs_0.c"
+    key = hashlib.sha256((sha(GENERATOR) + json.dumps(files, sort_keys=True)).encode() + image).hexdigest()
+    saved = cache / "generated" / key if cache else None
+    if saved and saved.exists():
+        if saved.is_symlink() or (saved/"code.c").is_symlink() or sha(saved/"code.c") != (saved/"sha256").read_text():
+            raise ValueError("Damaged generated code cache")
+        generated.parent.mkdir(exist_ok=True)
+        shutil.copyfile(saved/"code.c", generated)
+    else:
+        subprocess.run([GENERATOR, "recomp.toml"], cwd=work, stdout=subprocess.DEVNULL, check=True, timeout=120)
+    if generated.read_bytes().count(b"MACHINE.enter(") != hooks or (work/"generated/funcs_1.c").exists():
+        raise ValueError("Incomplete N64Recomp output")
+    if saved and not saved.exists():
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=saved.parent) as temp:
+            stage = Path(temp)/"output"
+            stage.mkdir()
+            shutil.copyfile(generated, stage/"code.c")
+            (stage/"sha256").write_text(sha(generated), encoding="ascii")
+            stage.rename(saved)
+
+
 def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,
-             application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag=""):
+             application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag="", cache=None):
     skip = HEADER_SIZE if entry == IPL3_ENTRY else 0
     funcs, hooks, cases, protection = [[], [], []], [], [], []
     app = None
@@ -324,11 +351,9 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                             '[patches]\nhook=[\n' + ",\n".join(hooks) + "\n]\n"}
     for name, text in files.items():
         (work / name).write_text(text, encoding="ascii")
-    (work / "image.bin").write_bytes(data + image if app else data)
-    subprocess.run([GENERATOR, "recomp.toml"], cwd=work, stdout=subprocess.DEVNULL, check=True, timeout=60)
-    generated = work / "generated/funcs_0.c"
-    if generated.read_bytes().count(b"MACHINE.enter(") != len(hooks) or (work / "generated/funcs_1.c").exists():
-        raise ValueError("Incomplete N64Recomp output")
+    payload_image = data + image if app else data
+    (work / "image.bin").write_bytes(payload_image)
+    generated_code(work, files, payload_image, len(hooks), cache)
     payload = data + imem
     resume = ['default: {']
     if ranges:
@@ -342,26 +367,37 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     resume.append('state.halt("unresolved native target", next); }')
     if tag:
         return [f'#include "{tag}/generated/funcs_0.c"', *cases,
-                f'static uint32_t {tag}dispatch(n64::Machine& state, uint32_t next) {{',
+                f'uint32_t {tag}dispatch(n64::Machine& state, uint32_t next) {{',
                 'for (;;) { switch (next) {', *dispatch, *resume, '} return next; } }']
 
-    translated, select = [], []
+    core = work/"cpu.cpp"
+    core.write_text("\n".join(['#include "machine.hpp"', '#include "generated/funcs_0.c"', *cases,
+                    'uint32_t cpu_dispatch(n64::Machine& state, uint32_t next) {',
+                    'for (;;) { switch (next) {', *dispatch, *resume, '} return next; } }']), encoding="ascii")
+    units = [core]
+    declarations = ['uint32_t cpu_dispatch(n64::Machine&, uint32_t);']
+    select = []
     if variants:
         select.append('switch (state.select_variant(next)) {')
         for i, (base, text, digest, graph) in enumerate(variants, 1):
-            name = f"overlay_{i}_"
+            name = f"overlay_{base:08x}_{digest}_"
             folder = work / name
             folder.mkdir()
-            translated.extend(generate(folder, base, text, graph, tag=name))
+            translated = generate(folder, base, text, graph, tag=name, cache=cache)
+            unit = work/(name+".cpp")
+            unit.write_text("\n".join(['#include "machine.hpp"', *translated]), encoding="ascii")
+            units.append(unit)
+            declarations.append(f'uint32_t {name}dispatch(n64::Machine&, uint32_t);')
             protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
             select.append(f'case {i}: next = {name}dispatch(state, next); continue;')
         select.append('}')
-    program = ['#include "generated/funcs_0.c"', *generate_rsp(rsp_words or {}, tasks), *cases, *translated,
+    program = [*declarations, *generate_rsp(rsp_words or {}, tasks),
                'static void execute(n64::Machine& state) {',
                f'state.load(0x{entry:08x}u, {len(payload)}, {len(cart)}, "{hashlib.sha256(payload+cart).hexdigest()}");',
                *([f"state.r22 = {boot_flag}; state.known |= 1u << 22;"] if boot_flag is not None else []),
                *protection, f'uint32_t next = 0x{entry:08x}u;',
-               'for (;;) { try {', *select, 'switch (next) {', *dispatch,
-               *resume, '} } catch (n64::ExceptionVector) {',
+               'for (;;) { try {', *select, 'next = cpu_dispatch(state, next);',
+               '} catch (n64::ExceptionVector) {',
                'next = state.select_vector({' + ','.join(f'{pc}u' for pc in vectors) + '});', '} } }']
     (work / "program.inc").write_text("\n".join(program), encoding="ascii")
+    return units

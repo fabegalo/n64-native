@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import platform
+import re
 import shutil
 import struct
 import subprocess
@@ -115,6 +116,35 @@ def cache_path(spec):
     return CACHE / hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
+def native_unit(compiler, spec, unit, includes, defines, timeout):
+    sources = [sha(unit)]
+    for name in re.findall(r'^#include "([^"]+\.c)"', unit.read_text(), re.M):
+        sources.append(sha(unit.parent/name))
+    inputs = dict(sources=sources, defines=defines,
+                  **{k: spec.get(k) for k in ("compiler", "host", "flags", "tool", "code", "original_gpu")})
+    key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    folder = CACHE/"units/native"/key
+    obj = folder/("unit.obj" if WIN else "unit.o")
+    if folder.exists():
+        if folder.is_symlink() or obj.is_symlink() or json.loads((folder/"receipt.json").read_bytes()) != dict(
+                inputs=inputs, sha256=sha(obj)):
+            raise ValueError("Damaged native unit cache")
+        return obj
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
+        stage = Path(temp)/"output"
+        stage.mkdir()
+        result_obj = stage/obj.name
+        cmd = [compiler, *FLAGS, *includes, *defines, "-c" if not WIN else "/c", unit]
+        cmd += [f"/Fo{result_obj}"] if WIN else ["-o", result_obj]
+        result = subprocess.run(cmd, cwd=unit.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        if result.returncode:
+            raise ValueError("Native unit compilation failed\n"+result.stdout[:3000].decode(errors="replace"))
+        (stage/"receipt.json").write_text(json.dumps(dict(inputs=inputs, sha256=sha(result_obj)), sort_keys=True))
+        stage.rename(folder)
+    return obj
+
+
 def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants=()):
     output = cache_path(spec)
     path = output / BINARY
@@ -127,15 +157,19 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
         work = Path(temp)
-        generate(work, entry, data, blocks, mapping, imem,
+        units = generate(work, entry, data, blocks, mapping, imem,
                  {int(k): v for k, v in spec.get("rsp", {}).items()}, cart, spec.get("boot_flag"), application,
-                 spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []), variants)
+                 spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []), variants,
+                 cache=CACHE/"units")
         stage = work / "output"
         stage.mkdir()
         exe = stage / BINARY
         includes = [("/I" if WIN else "-I") + str(folder)
-                    for folder in (work, SOURCE / "include", ROOT / "src/content")]
-        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", CONTENT]
+                    for folder in (work, SOURCE / "include", ROOT / "src/content", ROOT/"src/runtime")]
+        defines = ["/DN64_ORIGINAL_GPU"] if "original_gpu" in spec else []
+        timeout = 600 if spec.get("module_words") else 300 if spec.get("extra_words", 0) >= 24576 else 180
+        objects = [native_unit(compiler, spec, unit, includes, defines, timeout) for unit in units]
+        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", *objects, CONTENT]
         if "sram_size" in spec:
             cmd.append(("/D" if WIN else "-D") + f"N64_SRAM_SIZE={spec['sram_size']}")
         if "original_gpu" in spec:
@@ -145,11 +179,11 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
             cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
-        timeout = 600 if spec.get("module_words") else 300 if spec.get("extra_words", 0) >= 24576 else 180
         result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
             raise ValueError("Host compilation failed\n" + result.stdout[:3000].decode(errors="replace"))
-        receipt = dict(inputs=spec, sha256=sha(exe), analysis=summary(blocks))
+        receipt = dict(inputs=spec, sha256=sha(exe), analysis=summary(blocks),
+                       objects=[dict(key=obj.parent.name, sha256=sha(obj)) for obj in objects])
         (stage / "receipt.json").write_text(json.dumps(receipt, sort_keys=True, indent=2), encoding="utf-8")
         stage.rename(output)
     return path, False
@@ -235,7 +269,7 @@ def overlay_text(image, live=None, fields=()):
 def module_image(entry, cart, modules):
     image = bytearray(cart[:WINDOW])
     ranges = []
-    if len(modules) > 8:
+    if len(modules) > 64:
         raise ValueError("Too many observed modules")
     for start, offset, digest, *relocations in modules:
         if type(start) is not int or start & 3 or start < entry or (ranges and start < entry + len(image)):
@@ -258,7 +292,7 @@ def module_image(entry, cart, modules):
 def variant_images(entry, cart, records, roots):
     if len(roots) > ROOT_LIMIT:
         raise ValueError("Too many observed application targets")
-    if len(records) > 8:
+    if len(records) > 64:
         raise ValueError("Too many observed modules")
     image, modules = module_image(entry, cart, [m for m in records if len(m) != 4])
     variants = []
@@ -274,7 +308,7 @@ def variant_images(entry, cart, records, roots):
         targets = [pc for pc in roots if base <= pc < base + len(text)]
         if not targets:
             raise ValueError("Missing observed overlay entry")
-        graph = discover(base, text, roots=targets, include_entry=False,
+        graph = discover(base, text,
                          overlay_targets=text_entries(base, text),
                          extra_words=min(EXTRA_LIMIT, max(0, len(text)//4 - WORD_LIMIT)))
         external.update(pc for pc in graph if entry <= pc < entry+len(image))
@@ -344,7 +378,7 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
             return False
         tasks.append(task)
         return True
-    if "code_sha256" in stop and len(observed.get("modules", [])) < 8:
+    if "code_sha256" in stop and len(observed.get("modules", [])) < 64:
         entry = int.from_bytes(data[8:12], "big")
         indirect = stop["reason"] == "unresolved native target"
         pc = int(stop["detail"] if indirect else stop["pc"], 16)
@@ -523,8 +557,11 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             if modules:
                 complete, words = resident_entries(app, image, modules)
                 spec["module_words"] = words
-                spec["extra_words"] = max(spec["extra_words"], max(0, words-WORD_LIMIT))
-                linked = sorted(set(linked + complete))
+                spec["extra_words"] = max(0, words-WORD_LIMIT)
+                # Complete backing already covers every resident entry. A
+                # newly observed callback must not reshape unchanged units.
+                roots = []
+                linked = sorted(set(complete))
             application = discover(app, image, roots=roots + spec["vectors"], modules=modules,
                                    extra_words=spec["extra_words"], overlay_targets=linked)
             spec["application"] = summary(application)

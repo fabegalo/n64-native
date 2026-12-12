@@ -48,6 +48,35 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 0 if reason == "breakpoint" else 3)
         return result
 
+    def test_native_unit_cache_integrity(self):
+        first = self.execute("breakpoint", 0x2402002a, 13)
+        folder = aot.CACHE/first["preparation"]
+        receipt = json.loads((folder/"receipt.json").read_bytes())
+        obj = aot.CACHE/"units/native"/receipt["objects"][0]["key"]/("unit.obj" if aot.WIN else "unit.o")
+        before = list((aot.CACHE/"units/native").iterdir())
+        rom = bytearray(self.rom.read_bytes())
+        rom[32] ^= 1
+        self.rom.write_bytes(rom)
+        code, again = aot.probe("run", self.rom)
+        self.assertEqual(code, 0, again)
+        self.assertEqual(again["execution"], first["execution"])
+        self.assertEqual(list((aot.CACHE/"units/native").iterdir()), before)
+        self.assertNotEqual(again["preparation"], first["preparation"])
+        generated, = (aot.CACHE/"units/generated").glob("*/code.c")
+        original = generated.read_bytes()
+        generated.write_bytes(original + b"damaged")
+        rom[33] ^= 1
+        self.rom.write_bytes(rom)
+        with self.assertRaisesRegex(ValueError, "Damaged generated code"):
+            aot.probe("run", self.rom)
+        generated.write_bytes(original)
+        with obj.open("ab") as stream:
+            stream.write(b"damaged")
+        rom[34] ^= 1
+        self.rom.write_bytes(rom)
+        with self.assertRaisesRegex(ValueError, "Damaged native unit"):
+            aot.probe("run", self.rom)
+
     def test_homebrew(self):
         rom = image()
         self.rom.write_bytes(rom)
