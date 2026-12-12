@@ -355,6 +355,27 @@ class Native(unittest.TestCase):
         self.assertNotEqual(played["preparation"], baseline["preparation"])
         self.assertEqual(played["execution"]["v0"], 42)
 
+    def test_masked_float_overflow_and_infinity(self):
+        def program(sign=0, enables=0x800):
+            return [0x3c080100, 0x35080000 | enables, 0x44c8f800,
+                    0x3c097f7f | (sign << 15), 0x3529ffff, 0x3c0a40a0,
+                    0x44890000, 0x448a1000, 0x46020102]
+        for sign in (0, 1):
+            state = self.execute("breakpoint", *program(sign), 0x44022000, 0x4443f800, 13)["execution"]
+            self.assertEqual(state["v0"], 0xffffffffff800000 if sign else 0x7f800000)
+            self.assertEqual(state["v1"], 0x01005814)
+        for exponent, result, control in ((0x7280, 0x7f7fffff, 0x01001804),
+                                          (0x7300, 0x7f800000, 0x01005814)):
+            words = program()
+            words[5], words[8] = 0x3c0a0000 | exponent, 0x46020100
+            state = self.execute("breakpoint", *words, 0x44022000, 0x4443f800, 13)["execution"]
+            self.assertEqual((state["v0"], state["v1"]), (result, control))
+        state = self.execute("breakpoint", *program(), 0x46022200, 0x46081283, 0x46004304,
+                             0x4608103c, 0x44025000, 0x4443f800, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (0, 0x01800814))
+        for enable in (0x80, 0x200):
+            self.execute("enabled overflow or inexact exception", *program(enables=0x800 | enable), 13)
+
     def test_single_underflow_flush(self):
         def program(sign, control=0x0800, factor=0x3f000000):
             return [0x3c080100, 0x35080000 | control, 0x44c8f800,

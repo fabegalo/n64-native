@@ -761,7 +761,7 @@ struct Machine : recomp_context, Memory {
 
     float finite_single(uint32_t bits) const {
         const auto magnitude = bits & 0x7fffffffu;
-        if (!fcsr || (magnitude && (magnitude < 0x00800000 || magnitude >= 0x7f800000)))
+        if (!fcsr || (magnitude && (magnitude < 0x00800000 || magnitude > 0x7f800000)))
             halt("unmodeled floating operand", bits);
         return std::bit_cast<float>(bits);
     }
@@ -770,7 +770,7 @@ struct Machine : recomp_context, Memory {
         if constexpr (format == 20) return int32_t(bits);
         if constexpr (format == 16) return finite_single(uint32_t(bits));
         const auto magnitude = bits & 0x7fffffffffffffffull;
-        if (!fcsr || (magnitude && (magnitude < (1ull << 52) || magnitude >= (0x7ffull << 52))))
+        if (!fcsr || (magnitude && (magnitude < (1ull << 52) || magnitude > (0x7ffull << 52))))
             halt("unmodeled double operand");
         return std::bit_cast<double>(bits);
     }
@@ -808,32 +808,53 @@ struct Machine : recomp_context, Memory {
         if (mode != 0) halt("unsupported floating rounding mode", mode);
         const double y = operand<format>(b);
         double value = x;
+        bool rounded = false;
+        const bool finite_inputs = std::isfinite(x) && std::isfinite(y);
         if constexpr (op == 4) {
             if (x < 0) halt("negative square root");
             value = std::sqrt(x);
-            if (std::fma(value, value, -x) != 0) inexact();
+            if (std::isfinite(x)) rounded = std::fma(value, value, -x) != 0;
         } else if constexpr (op == 3) {
             if (!y) halt("floating division by zero");
             value = x / y;
-            if (x && !value) halt("floating underflow");
-            if (std::fma(value, y, -x) != 0) inexact();
+            if (finite_inputs && x && !value) halt("floating underflow");
+            if (finite_inputs && std::isfinite(value)) rounded = std::fma(value, y, -x) != 0;
         } else if constexpr (op == 2) {
             value = x * y;
-            if (x && y && !value) halt("floating underflow");
-            if (std::fma(x, y, -value) != 0) inexact();
+            if (finite_inputs && x && y && !value) halt("floating underflow");
+            if (finite_inputs && std::isfinite(value)) rounded = std::fma(x, y, -value) != 0;
         } else if constexpr (op == 0 || op == 1) {
             const auto addend = op == 0 ? y : -y;
             value = x + addend;
             const double residual = std::abs(x) >= std::abs(y) ? (value-x)-addend : (value-addend)-x;
-            if (residual) inexact();
+            if (finite_inputs && std::isfinite(value)) rounded = residual != 0;
         }
+        if (std::isnan(value)) halt("invalid floating arithmetic");
+        constexpr bool wide = format == 17 && op <= 4;
+        const auto infinity = [&]() -> uint64_t {
+            if constexpr (wide) return 0x7ff0000000000000ull | (uint64_t(std::signbit(value)) << 63);
+            else return 0x7f800000u | (uint32_t(std::signbit(value)) << 31);
+        };
+        const auto overflow = [&]() {
+            *fcsr |= 0x5000;
+            if (*fcsr & 0x280) halt("enabled overflow or inexact exception");
+            *fcsr |= 0x14;
+            return infinity();
+        };
+        if (std::isinf(value)) return finite_inputs ? overflow() : infinity();
         if constexpr (format == 17 && op <= 4) {
-            if (!std::isfinite(value) || (value && std::abs(value) < std::numeric_limits<double>::min()))
+            if (value && std::abs(value) < std::numeric_limits<double>::min())
                 halt("double result out of range");
+            if (rounded) inexact();
             return std::bit_cast<uint64_t>(value);
         }
-        if (std::abs(value) > std::numeric_limits<float>::max())
-            halt("single result out of range");
+        const double largest = std::numeric_limits<float>::max();
+        if (std::abs(value) > largest) {
+            // Round-to-nearest overflows at the midpoint above FLT_MAX.
+            if (std::abs(value) >= largest + std::ldexp(1.0, 103)) return overflow();
+            inexact();
+            return 0x7f7fffffu | (uint32_t(std::signbit(value)) << 31);
+        }
         const float result = float(value);
         // VR4300 detects tininess after rounding. FS with masked U/I
         // flushes to signed zero in round-to-nearest and records both causes.
@@ -843,7 +864,7 @@ struct Machine : recomp_context, Memory {
             *fcsr |= 0x300c;
             return std::signbit(value) ? 0x80000000u : 0u;
         }
-        if (double(result) != value) inexact();
+        if (rounded || double(result) != value) inexact();
         return std::bit_cast<uint32_t>(result);
     }
 

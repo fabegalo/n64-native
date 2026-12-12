@@ -54,6 +54,17 @@ int main(int argc, char** argv) {
             execute(state);
             throw std::runtime_error("missing native exit");
         } catch (const n64::Halt& halt) {
+            if (std::string_view(halt.reason).find("result out of range") != std::string_view::npos) {
+                const std::array<fpr*, 32> regs{&state.f0, &state.f1, &state.f2, &state.f3, &state.f4, &state.f5, &state.f6, &state.f7, &state.f8, &state.f9, &state.f10, &state.f11, &state.f12, &state.f13, &state.f14, &state.f15, &state.f16, &state.f17, &state.f18, &state.f19, &state.f20, &state.f21, &state.f22, &state.f23, &state.f24, &state.f25, &state.f26, &state.f27, &state.f28, &state.f29, &state.f30, &state.f31};
+                std::cerr << "Floating operands";
+                for (unsigned reg = 0; reg < regs.size(); ++reg) {
+                    const auto slot = state.fp_slot<32>(reg);
+                    if (state.fp_known & (1ull << slot))
+                        std::cerr << " f" << std::dec << reg << "=0x" << std::hex
+                                  << uint32_t(state.get_fp<32>(reg, *regs[reg], *regs[reg & ~1u]));
+                }
+                std::cerr << std::dec << '\n';
+            }
             if (capture) {
                 const auto data = state.vi_bytes();
                 if (std::string_view(halt.reason) != "breakpoint" || data.empty()) return 3;
