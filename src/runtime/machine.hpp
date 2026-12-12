@@ -1029,7 +1029,10 @@ struct Machine : recomp_context, Memory {
         const uint32_t n = (value & 0xffffff) + 1;
         const bool media = pi.bus >= 0x08000000u && pi.bus < 0x10000000u;
         const uint32_t offset = pi.bus - (media ? 0x08000000u : 0x10000000u);
-        if ((pi.dram | offset | n) & 7) halt("unaligned PI transfer", pi.dram);
+        // Cartridge reads use halfwords. RDRAM starts on a doubleword
+        // boundary, and its address register advances past the last beat.
+        if ((pi.dram & 7) || ((offset | n) & (to_cart ? 7u : 1u)))
+            halt("unaligned PI transfer", pi.dram);
         if (pi.dram >= ram_size || n > ram_size - pi.dram) halt("PI outside RDRAM", pi.dram);
         if (media && sram.empty()) halt("unknown cartridge storage", pi.bus);
         if (!media && to_cart) halt("PI write outside SRAM", pi.bus);
@@ -1068,7 +1071,7 @@ struct Machine : recomp_context, Memory {
             for (uint32_t i = 0; i < pi.length; ++i) mark_byte(pi.dram + i, present | written);
             if (pi.media) ++pi.sram_reads;
         }
-        pi.dram += pi.length;
+        pi.dram += (pi.length + 7) & ~7u;
         pi.bus += pi.length;
         pi.transferred += pi.length;
         pi.interrupt = true;

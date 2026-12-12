@@ -322,6 +322,21 @@ class Native(unittest.TestCase):
         self.assertEqual((state["v0"], state["v1"]), (1, 0x3c08a404))
         self.assertEqual(state["sp_dma"], 2)
 
+    def test_pi_halfword_read(self):
+        # Read six bytes from cartridge offset 0x105a. The destination
+        # register advances by eight, but the final two bytes stay intact.
+        words = [0x3c08a460, 0x3c0d8000, 0x24091234, 0xada90604,
+                 0x24090600, 0xad090000, 0x3c091000, 0x3529105a, 0xad090004,
+                 0x24090005, 0xad09000c, 0x8d0a0010, 0x314a0001, 0x1540fffd, 0,
+                 0xdda20600, 0x8d030000, 13, 0, 0, 0, 0, 0xaabb1122, 0x33445566]
+        self.boot_image(struct.pack(">24I", *words))
+        status, run = aot.run_passes("run", self.rom, ipl3=True, passes=3)
+        state = run["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["v0"], state["v1"], state["pi_bytes"]), (0x1122334455661234, 0x608, 102))
+        self.execute("unaligned PI transfer", *words[:9], 0x24090004, 0xad09000c, 13)
+        self.execute("unaligned PI transfer", *words[:4], 0x24090602, *words[5:11], 13)
+
     def test_sram_dma_and_restart(self):
         # The first read goes to scratch RDRAM. Write the first eight
         # program bytes back to the same SRAM offset and boot again.
