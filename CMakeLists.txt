@@ -35,4 +35,5 @@ add_test(NAME content.cli COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}
   "$<TARGET_FILE:n64-native>" "${N64_VERSION}")
 add_test(NAME version.rules COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/version.py")
 add_test(NAME distribution.gates COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/distribution.py")
-set_tests_properties(content.cli version.rules distribution.gates PROPERTIES TIMEOUT 60)
+add_test(NAME aot.discovery COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/analysis.py")
+set_tests_properties(content.cli version.rules distribution.gates aot.discovery PROPERTIES TIMEOUT 60)

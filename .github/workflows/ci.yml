@@ -67,6 +67,12 @@ jobs:
           call scripts\devshell.cmd cmake --build --preset release || exit /b 1
           ctest --preset release || exit /b 1
           call scripts\devshell.cmd python scripts\package.py %PLATFORM% || exit /b 1
+      - name: Verify offline AOT with the original homebrew
+        if: matrix.platform == 'windows-x64'
+        shell: cmd
+        run: |
+          call scripts\devshell.cmd python scripts\bootstrap_aot.py || exit /b 1
+          call scripts\devshell.cmd python tests\native_aot.py || exit /b 1
       - name: Build and test with the native compiler, then verify the clean installation
         if: runner.os != 'Windows'
         shell: bash
