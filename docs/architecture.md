@@ -4,13 +4,15 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 ## Scope and ownership
 
-Only inspection and catalog management exist. The following execution contracts are targets. Backend, execution model, firmware, HLE and process choices are **pending maintainer validation**.
+**Approved by the maintainer on 2026-12-12.** Use N64Recomp for offline AOT, an independently written BSD-3-Clause runtime and selective HLE. N64ModernRuntime is a behavioral reference only. No GPL code enters the BSD implementation. Evaluate RT64 for Native and paraLLEl-RDP for Original subject to technical and license checks. CPU, RSP, RDP, memory, audio, input and storage share one console state. Derive code maps from each ROM. Symbols and ELF are validation aids only.
+
+These are target contracts. Detailed firmware handoff, individual HLE contracts, graphics integration and production process model still require evidence and validation.
 
 | Boundary | Present scope and proposed contract |
 |---|---|
 | 1. Management launcher | The CLI inspects, imports and lists. Future library UI would use the same functions, expose graphics, audio and controls, show real progress and errors, request preparation and launch sessions. |
 | 2. Content/catalog | Read-only originals, source and canonical SHA-256, byte order and header metadata. Later bind evidence for dependencies, code maps, microcodes and saves to the exact revision. Recheck source bytes before preparing. |
-| 3. Preparation and native execution | Proposed offline analysis of VR4300 MIPS III and separately identified RSP programs, then native compilation. Own verified code ranges, relocations, dispatch tables, compiler inputs and receipts. An unresolved transfer stops with a location and reason. |
+| 3. Preparation and native execution | Offline analysis of VR4300 MIPS III and separately identified RSP programs, then native compilation. Own verified code ranges, relocations, dispatch tables, compiler inputs and receipts. An unresolved transfer stops with a location and reason. |
 | 4. Compatibility runtime + HLE | One logical machine owns registers, CP0, TLB, exceptions, caches, RDRAM, MMIO, event timing, DMA, interrupts, tasks, storage, input and audio. Original code and any approved HLE must observe the same state. |
 | 5. Original GPU / Native GPU | Share RSP tasks, RDP command effects, memory, VI and synchronization. Original targets fidelity. Native may enhance resolution, aspect ratio and presentation where verified. Neither may skip effects, alter simulation speed or fork saves. |
 | 6. Original system and games | Power on, initialize hardware, boot the user cartridge, run, reset or power off. No synthetic console UI. Leave 64DD for a later extension. |
@@ -22,10 +24,10 @@ Only inspection and catalog management exist. The following execution contracts 
 
 Each `<canonical SHA-256>/<record SHA-256>.json` holds the source identity and an absolute local path. The record hash covers the exact JSON bytes including the final LF. A staged rename publishes complete records. Reimporting identical metadata reuses the record. A changed file can leave a historical record at the same path. Listing checks record hashes and their parent identity without opening recorded paths. No game database, accessory inference or freshness guarantee is implied. A content hash alone cannot establish a safe or bootable image.
 
-## Decisions for the maintainer
+## Integration decisions and tradeoffs
 
-1. **Offline compiler.** Try the MIT N64Recomp offline target against one original permissively licensed homebrew with matching ELF, linker map and ROM. Retain the ROM as the authority and compare the ELF load ranges to its bytes. Treat symbols as analysis evidence. Exclude live compilation from the proposed trial. An independent translator offers tighter control of CP0, TLB and fault behavior at substantially higher implementation cost. A revision-specific port is useful as a comparison only.
-2. **Runtime and boot.** Evaluate a small independently written BSD runtime against observed register, memory and event traces. Compare original boot and library execution with selective HLE of identified services, or a mix with verified handoff state. Executing more original code increases the required CPU and firmware coverage. HLE reduces that cost but assumes specific ABI and observable side effects. Direct reuse of GPL code needs a separate licensing and architecture decision. The first CPU fixture should report its precise start point. Starting at a test entry would not demonstrate console boot.
+1. **Offline compiler.** Validate the MIT N64Recomp offline target against one original permissively licensed homebrew with matching ELF, linker map and ROM. Retain the ROM as the authority and compare the ELF load ranges to its bytes. Treat symbols as analysis evidence. Exclude live compilation from the proposed trial. An independent translator offers tighter control of CP0, TLB and fault behavior at substantially higher implementation cost. A revision-specific port is useful as a comparison only.
+2. **Runtime and boot.** Validate the independent BSD runtime against observed register, memory and event traces. Compare original boot and library execution with selective HLE of identified services, or a mix with verified handoff state. Executing more original code increases the required CPU and firmware coverage. HLE reduces that cost but assumes specific ABI and observable side effects. Direct reuse of GPL code needs a separate licensing and architecture decision. The first CPU fixture should report its precise start point. Starting at a test entry would not demonstrate console boot.
 3. **RSP and RDP.** Compare RT64 as a Native candidate with a fidelity path based on original RSP task behavior and a candidate RDP implementation such as paraLLEl-RDP. A shared low-level renderer could reduce divergence at the cost of enhancement flexibility. Independently implementing both processors offers control over timing at higher cost. Check the actual tracked dependencies and host backends before selecting either. No renderer, task interception, interpreter, JIT, hybrid execution or process model has been chosen.
 
 ### Preparation experiment and failure conditions
