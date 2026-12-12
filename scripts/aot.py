@@ -277,7 +277,34 @@ def variant_images(entry, cart, records, roots):
     return image, modules, variants, core + sorted(external.difference(core))
 
 
-def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
+def overlay_offsets(image, live, target):
+    """Filter possible bases using opcode bits that no accepted fixup changes."""
+    trailer = int.from_bytes(image[-4:], "big")
+    if not 24 <= trailer <= len(image) or trailer % 4:
+        return []
+    text, = struct.unpack_from(">I", image, len(image)-trailer)
+    if not text or text % 4 or text > min(len(live), len(image)-trailer):
+        return []
+    # The first present byte of the observation need not be word aligned.
+    alignment = target % 4
+    mask = bytes(i & 0xfc for i in range(256))
+    prefix = image[:min(text, 256):4].translate(mask)
+    opcodes = live[alignment::4].translate(mask)
+    offsets = []
+    match = opcodes.find(prefix)
+    while match >= 0:
+        start = alignment + 4*match
+        if start > target or start + text > len(live):
+            break
+        if target < start + text:
+            offsets.append(target - start)
+            if len(offsets) > 64:
+                return None
+        match = opcodes.find(prefix, match+1)
+    return offsets
+
+
+def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", variants=()):
     if stop["reason"] == "static discovery limit" and application and stop.get("application_start"):
         pc = int(stop["pc"], 16)
         extra = observed.get("extra_words", 0)
@@ -321,8 +348,10 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
             view = memoryview(image)
             # Even the first 64 bytes at an indirect target can contain
             # relocated operands. Compare the whole bounded observation.
-            extent = min(len(image), pc-begin+1) if indirect else len(image)-63
-            for i in range(0, extent, 4):
+            positions = overlay_offsets(image, live, pc-begin) if indirect else range(0, len(image)-63, 4)
+            if positions is None:
+                return False
+            for i in positions:
                 if not entry <= pc-i <= 0x80000000 + RAM_SIZE - len(image):
                     continue
                 code, extra = image, []
@@ -353,7 +382,10 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
         pc = int(stop["detail"], 16)
         entry = int.from_bytes(data[8:12], "big")
         roots = observed.setdefault("roots", [])
-        if entry <= pc < entry + window and not pc & 3 and pc not in roots and len(roots) < ROOT_LIMIT:
+        mapped = entry <= pc < entry + window or any(
+            base <= pc < base + len(text) and base >= begin and
+            live[base-begin:base-begin+len(text)] == text for base, text, _, _ in variants)
+        if mapped and not pc & 3 and pc not in roots and len(roots) < ROOT_LIMIT:
             roots.append(pc)
             return True
     words = stop.pop("observed_imem", [])
@@ -507,8 +539,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         raise ValueError("Unexpected native output")
     # A stopped process can supply evidence for a later offline build. Never
     # compile inside a session or resume it with a modified dispatch table.
-    window = max([len(image)] + [a + len(t) - app for a, t, _, _ in variants])
-    if ipl3 and boot_evidence(stop, data, observed, application, window, cart):
+    if ipl3 and boot_evidence(stop, data, observed, application, len(image), cart, variants):
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             staged = Path(tmp) / "boot.json"
             staged.write_text(json.dumps(observed), encoding="ascii")

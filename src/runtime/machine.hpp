@@ -1488,8 +1488,9 @@ struct Machine : recomp_context, Memory {
                 // Private, bounded observation for recovering relocation fields.
                 // Never expose it in diagnostic JSON or install bytes into RAM.
                 auto begin = target, end = target;
-                while (begin && target - begin < 4096 && (flags[begin-1] & present)) --begin;
-                while (end < ram_size && end - target < 4096 && (flags[end] & present)) ++end;
+                constexpr unsigned radius = 160 * 1024;
+                while (begin && target - begin < radius && (flags[begin-1] & present)) --begin;
+                while (end < ram_size && end - target < radius && (flags[end] & present)) ++end;
                 std::cout << ",\"observed_start\":" << 0x80000000u + begin << ",\"observed_text\":\"";
                 constexpr char digits[] = "0123456789abcdef";
                 for (auto i = begin; i < end; ++i)

@@ -257,6 +257,33 @@ class Discovery(unittest.TestCase):
         stop["dma_sources"][0][1] += len(compressed)
         self.assertFalse(aot.boot_evidence(stop, header, {}, None, len(cart), cart + compressed))
 
+    def test_large_overlay_and_unmapped_gap(self):
+        # The call is far from either end of the text. The leading JAL is
+        # relocated, and the observation starts on an unaligned byte.
+        base = ENTRY + 0x20000
+        original = struct.pack(">I", 0x0c200000) + bytes(88972)
+        text = struct.pack(">I", 0x0c080100) + original[4:]
+        image = original + struct.pack(">7I", len(text), 0, 0, 0, 1, 0x44000000, 28)
+        cart = b"Yaz0" + struct.pack(">I8x", len(image)) + b"".join(
+            b"\xff" + image[i:i+8] for i in range(0, len(image), 8))
+        header = struct.pack(">8xI", ENTRY)
+        stop = dict(reason="unresolved native target", pc=hex(ENTRY), detail=hex(base+8192), application_start=1,
+                    dma_sources=[[0, len(cart)]], observed_start=base-3,
+                    observed_text=(b"xyz"+text).hex(), code_sha256=hashlib.sha256(bytes(64)).hexdigest())
+        evidence = {}
+        self.assertTrue(aot.boot_evidence(stop.copy(), header, evidence, True, 64, cart))
+        self.assertEqual(evidence["modules"][0][:3], [base, 0, hashlib.sha256(text).hexdigest()])
+        variants = [(base, text, evidence["modules"][0][2], {})]
+        for altered in (text[:-4], text[:-1]+b"!", b"!" + text[1:]):
+            bad = dict(stop, observed_text=(b"xyz"+altered).hex())
+            self.assertFalse(aot.boot_evidence(bad, header, {}, True, 64, cart, variants))
+        gap = dict(stop, detail=hex(base-32), observed_start=base-64, observed_text=bytes(128).hex())
+        self.assertFalse(aot.boot_evidence(gap, header, {}, True, 64, cart, variants))
+        known = dict(stop, dma_sources=[])
+        self.assertTrue(aot.boot_evidence(known, header, {}, True, 64, cart, variants))
+        self.assertIsNone(aot.overlay_offsets(bytes(len(text))+image[len(text):],
+                                              bytes(2*len(text)), len(text)))
+
     def test_indirect_overlay_uses_target_and_declared_fixups(self):
         base = ENTRY + 32
         text = bytes(64) + struct.pack(">4I", 0x3c088080, 0x25080100, 0x0c200000, 0)
