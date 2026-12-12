@@ -263,6 +263,16 @@ def call_targets(jump, read):
     return table_targets(read, table, bound.imm, sentinel.imm)
 
 
+def text_entries(base, text):
+    """Enumerate run starts in an explicitly declared executable section."""
+    starts = [base]
+    for offset in range(0, len(text)-4, 4):
+        ins = Insn(base+offset, struct.unpack_from(">I", text, offset)[0])
+        if ins.operands() is None:
+            starts.append(base+offset+4)
+    return starts
+
+
 def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0,
              include_entry=True, overlay_targets=()):
     if type(extra_words) is not int or not 0 <= extra_words <= EXTRA_LIMIT:

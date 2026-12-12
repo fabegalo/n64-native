@@ -1,5 +1,8 @@
 #include "machine.hpp"
 #include <charconv>
+#ifdef N64_SDL
+#include "sdl_session.hpp"
+#endif
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -24,13 +27,24 @@ int main(int argc, char** argv) {
 #else
     const bool scan = false;
 #endif
-    if (!capture && !scan && argc != 1) return 2;
+    const bool play = argc == 2 && std::string_view(argv[1]) == "--play";
+#if !defined(N64_SDL) || !defined(N64_ORIGINAL_GPU)
+    if (play) return 2;
+#endif
+    if (!capture && !scan && !play && argc != 1) return 2;
 #ifdef _WIN32
     if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
         return 1;
 #endif
     try {
         n64::Machine state;
+#ifdef N64_SDL
+        std::unique_ptr<n64::SdlSession> session;
+        if (play) {
+            session = std::make_unique<n64::SdlSession>();
+            state.host = session.get();
+        }
+#endif
 #ifdef N64_SRAM_SIZE
         state.sram.resize(N64_SRAM_SIZE);
         if (!std::cin.read(reinterpret_cast<char*>(state.sram.data()), state.sram.size())) return 1;
@@ -54,7 +68,8 @@ int main(int argc, char** argv) {
                 std::cout.write(reinterpret_cast<const char*>(state.scan.data()), state.scan.size());
 #endif
             if (!std::cout) return 1;
-            return std::string_view(halt.reason) == "breakpoint" ? 0 : 3;
+            return std::string_view(halt.reason) == "breakpoint" ||
+                   std::string_view(halt.reason) == "session closed" ? 0 : 3;
         }
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

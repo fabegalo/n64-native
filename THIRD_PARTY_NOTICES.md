@@ -67,3 +67,25 @@ The [lock](deps.lock.json) pins the archives and exact license texts for ELFIO (
 ## Optional Original GPU
 
 The local diagnostic links [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) (© 2020 Themaister), [Granite](https://github.com/Themaister/Granite) (© 2017–2023 Hans-Kristian Arntzen) and [volk](https://github.com/zeux/volk) (© 2018–2023 Arseny Kapoulkine) under MIT. It uses [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) and [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) from Khronos and contributors under Apache-2.0 with individual file notices. The [bootstrap](scripts/bootstrap_gpu.py) preserves upstream notices and license files in each local source directory. The Vulkan SDK supplies the build-time shader compiler. The catalog package includes none of the renderer, compiled shaders or diagnostic binaries.
+
+## Optional interactive session
+
+The SDL adapter links [SDL 3.4.22](https://github.com/libsdl-org/SDL/tree/4efb4a0d95e8187a77f2574d197e6843e483c5bf) under the Zlib license. The source archive, revision and license hashes are fixed in the dependency lock. The local bootstrap preserves its upstream notices.
+
+Copyright (C) 1997-2026 Sam Lantinga <slouken@libsdl.org>
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.

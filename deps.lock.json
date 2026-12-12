@@ -116,5 +116,13 @@
   ],
   "original_gpu_glslc": {
     "windows-x64": "644fe20877b3f54bc8ec7b421632db56f04555f3251bd053919d87e157ad856f"
+  },
+  "session_source": {
+    "project": "libsdl-org/SDL",
+    "commit": "4efb4a0d95e8187a77f2574d197e6843e483c5bf",
+    "sha256": "f2a77fefcf8e9ffb5a10f4de885774ece8818895a17112e85c6367fb104aad41",
+    "license": "Zlib",
+    "license_file": "LICENSE.txt",
+    "license_sha256": "1c040b8271b37e5076359f8fd54240e371114112924d2df81ef87c7d6a1dfdfd"
   }
 }

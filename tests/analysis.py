@@ -115,6 +115,21 @@ class Discovery(unittest.TestCase):
             self.assertEqual(blocks[ENTRY].stop, "static discovery limit")
             self.assertEqual(mips.summary(blocks)["mapped_words"], 1)
 
+    def test_declared_text_includes_unreached_callbacks(self):
+        for kwargs in ({}, {"original_gpu": True}, {"ipl3": True}, {"original_gpu": True, "ipl3": True,
+                         "steps": 10}):
+            with self.assertRaisesRegex(ValueError, "--play requires"):
+                aot.probe("run", None, play=True, **kwargs)
+        words = [0x03e00008, 0, 0x24020007, 0x24420001, 0x03e00008, 0, 0x48000000]
+        text = struct.pack(">7I", *words)
+        self.assertNotIn(ENTRY+8, mips.discover(ENTRY, text))
+        graph = mips.discover(ENTRY, text, overlay_targets=mips.text_entries(ENTRY, text))
+        addresses = {i.pc for b in graph.values() for i in b.body}
+        self.assertIn(ENTRY+8, addresses)
+        self.assertIn(ENTRY+12, addresses)
+        self.assertTrue(any(b.stop for b in graph.values() if b.end == ENTRY+24))
+        self.assertTrue(all(ENTRY <= pc <= ENTRY+len(text) for pc in graph))
+
     def test_overlay_edges_do_not_consume_observation_slots(self):
         data = struct.pack(">I", 13) * 256
         targets = list(range(ENTRY+4, ENTRY+len(data), 4))

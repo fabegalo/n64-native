@@ -16,6 +16,8 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **Original GPU decision approved on 2026-12-12.** Integrate [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp/tree/1cecd042b2619bc505c12bfdc713808386f2b54d) with its pinned [Granite](https://github.com/Themaister/Granite/tree/cf71dee71fb00110749a9a3fcbd87b0297e49b6a) dependency subject to source, license and technical verification. Check RDRAM alignment and byte order, command range ownership, CPU and GPU synchronization, interrupt delivery and VI scanout before claiming output. RT64 remains a candidate for Native.
 
+**Interactive session approved on 2026-12-12.** Use SDL for the cross-platform host adapter. Keep the translated CPU, RSP, RDP, memory and devices in one process and one machine state. Present verified VI output, submit original AI stereo samples and sample keyboard and gamepad input into the existing SI ports. Closing the window ends the session. SDL owns host devices and supplies no guest hardware implementation.
+
 | Boundary | Present scope and proposed contract |
 |---|---|
 | 1. Management launcher | The CLI inspects, imports and lists. Future library UI would use the same functions, expose graphics, audio and controls, show real progress and errors, request preparation and launch sessions. |
@@ -40,7 +42,7 @@ Each `<canonical SHA-256>/<record SHA-256>.json` holds the source identity and a
 
 The diagnostic uses the [SP DMA registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp) and [AI FIFO behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp) as behavioral references. It counts stereo pairs and hashes guest PCM before any host processing. The NTSC clocks currently advance with retired CPU instructions. Cycle accuracy and audio playback remain unverified.
 
-**CPU overlay decision approved on 2026-12-12.** Compile overlapping CPU text variants offline with their original guest addresses. Select a single translation by full text identity in shared RDRAM after the guest loader has relocated it. Reject ambiguous matches and changes during execution. Never restore an earlier module's memory from its translation.
+**CPU overlay decision approved on 2026-12-12.** Compile overlapping CPU text variants offline with their original guest addresses. Select a single translation by full text identity in shared RDRAM after the guest loader has relocated it. Reject ambiguous matches and changes during execution. Never restore an earlier module's memory from its translation. Enumerate scalar runs throughout declared text sections to prepare callbacks before their first call. Full identity checks remain valid until a CPU, DMA or GPU write invalidates the section. Every executed word is still checked.
 
 ### Preparation experiment and failure conditions
 

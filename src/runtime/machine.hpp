@@ -9,6 +9,7 @@
 #endif
 #include "rsp.hpp"
 #include "si.hpp"
+#include "host.hpp"
 
 #include <algorithm>
 #include <array>
@@ -67,10 +68,12 @@ struct Machine : recomp_context, Memory {
     } ai;
     uint32_t mi_mask = 0;
     Serial si;
+    Host* host = nullptr;
     bool dp_interrupt = false, ai_interrupt = false, pif_terminated = false;
     uint32_t pif_gprs = 0;
     bool pending_pif = false, store_pif = false;
-    uint32_t dp_clock_start = 0, dp_tmem_busy = 0;
+    uint64_t dp_clock_start = 0;
+    uint32_t dp_tmem_busy = 0;
     uint32_t dp_start = 0, dp_end = 0, dp_current = 0;
     bool dp_start_valid = false, dp_xbus = false;
 #ifdef N64_ORIGINAL_GPU
@@ -80,25 +83,30 @@ struct Machine : recomp_context, Memory {
     unsigned scans = 0, scan_width = 0, scan_height = 0;
     std::vector<uint8_t> scan;
 #endif
-    uint32_t app_entry = 0, app_size = 0, app_started = 0;
+    uint32_t app_entry = 0, app_size = 0;
+    uint64_t app_started = 0;
     struct Module {
         uint32_t base, size;
         std::string_view hash;
         std::vector<uint8_t> code;
+        bool identity_valid = false;
     };
     std::vector<Module> modules;
     std::vector<Module> variants;
     Module* running_variant = nullptr;
-    uint32_t module_start = 0, modules_checked = 0;
+    uint64_t module_start = 0;
+    uint32_t modules_checked = 0;
     struct Source { uint32_t begin, end; };
     std::array<Source, 16> dma_sources{};
     uint32_t source_count = 0;
     std::array<uint32_t, 14> vi{};
-    uint32_t vi_fields = 0, count_epoch = 0;
+    uint32_t vi_fields = 0;
+    uint64_t count_epoch = 0;
     uint64_t vi_phase = 0;
     bool vi_interrupt = false;
     unsigned vi_mask = 0;
-    uint32_t pc = 0, retired = 0, known = 1, pending = 0;
+    uint32_t pc = 0, known = 1, pending = 0;
+    uint64_t retired = 0;
     uint32_t resume_pc = 0;
     uint32_t stores = 0, zero_words = 0, first_zero = 0, zero_end = 0;
     bool started = false, store_known = true;
@@ -139,6 +147,9 @@ struct Machine : recomp_context, Memory {
     void check_store(uint32_t offset) {
         if (running_variant && 0x80000000u + offset - running_variant->base < running_variant->size)
             halt("write to executing overlay", offset);
+        for (auto& variant : variants)
+            if (0x80000000u + offset - variant.base < variant.size)
+                variant.identity_valid = false;
         if (!(flags[offset] & code)) return;
         const uint32_t word = offset & ~3u;
         const bool completed_ipl = app_started && word + 0x80000000u - relocated_base < relocated.size();
@@ -194,6 +205,7 @@ struct Machine : recomp_context, Memory {
             for (unsigned i = 0; i < 4; ++i) require_byte(address+i);
             const auto pair = ram.subspan(address, 4);
             ai.pcm.update(pair);
+            if (host) host->audio(pair, 48'681'818 / (ai.rate+1));
             if (pair[0] | pair[1] | pair[2] | pair[3]) ++ai.nonzero;
             ++ai.samples;
             ai.carry = (address & 8191) == 8188;
@@ -278,7 +290,11 @@ struct Machine : recomp_context, Memory {
 #ifdef N64_ORIGINAL_GPU
             if (gpu && (vi_mask & 0x36c7) == 0x36c7) {
                 scan = gpu->scanout(vi, scan_width, scan_height);
-                if (!scan.empty()) ++scans;
+                if (!scan.empty()) {
+                    ++scans;
+                    if (host) host->frame(scan, scan_width, scan_height,
+                        (uint64_t(vi[7] & 4095)+1)*vi[6]*1'000'000'000ull/(2*48'681'818));
+                }
             }
 #endif
         }
@@ -496,6 +512,12 @@ struct Machine : recomp_context, Memory {
             auto& m = variants[i];
             if (address - m.base >= m.size) continue;
             covered = true;
+            if (m.identity_valid) {
+                if (selected) halt("ambiguous overlay identity", address);
+                running_variant = &m;
+                selected = i+1;
+                continue;
+            }
             const auto start = m.base - 0x80000000u;
             if (start >= ram_size || m.size > ram_size-start) halt("invalid overlay extent", m.base);
             auto bytes = ram.subspan(start, m.size);
@@ -513,6 +535,7 @@ struct Machine : recomp_context, Memory {
                 ++modules_checked;
             }
             running_variant = &m;
+            m.identity_valid = true;
             selected = i+1;
         }
         if (covered && !selected) halt("unresolved native target", address);
@@ -539,14 +562,15 @@ struct Machine : recomp_context, Memory {
         started = true;
         if (address - vector_source >= 16) vector_source = 0;
         pc = vector_source ? 0x80000180 + (address - vector_source) : address;
-        if (retired == (boot ? boot_steps : max_steps))
+        if (!host && retired == (boot ? boot_steps : max_steps))
             halt("instruction limit");
+        if (host && !(retired & 4095) && !host->poll(si)) halt("session closed");
         if (pi.remaining && !--pi.remaining) complete_pi();
         if (si.remaining && !--si.remaining) complete_si();
         if (ai.rate || ai.count) ai_tick();
         if (vi[6]) vi_tick();
         if (count_write && compare && retired != count_epoch &&
-            !(retired - count_epoch & 1) && *count_write + (retired-count_epoch)/2 == *compare)
+            !(retired - count_epoch & 1) && uint32_t(*count_write + (retired-count_epoch)/2) == *compare)
             timer_pending = true;
         if (!sp.halted || sp.dma.remaining) {
             sp.phase += 2;

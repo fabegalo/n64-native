@@ -15,7 +15,7 @@ import sram
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
 from mips import DMEM_SIZE, EXTRA_LIMIT, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, WORD_LIMIT
-from mips import discover, mapped_window, summary, vector_stubs
+from mips import discover, mapped_window, summary, text_entries, vector_stubs
 
 WIN = sys.platform == "win32"
 RELEASE = ROOT / ".local/build/release"
@@ -88,7 +88,7 @@ def inputs(meta, original_gpu=False):
         raise ValueError("No native compiler in PATH. Use scripts/devshell.cmd on Windows")
     compiler = Path(compiler).resolve()
     files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "scripts/sram.py", "src/runtime/probe.cpp",
-             "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/rdram.hpp",
+             "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/host.hpp", "src/runtime/rdram.hpp",
              "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/runtime/memory.hpp", "src/content/sha256.hpp")
     tools = [compiler]
     if WIN:
@@ -141,6 +141,9 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         if "original_gpu" in spec:
             from bootstrap_gpu import LIB
             cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
+        if "session" in spec:
+            from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
+            cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
         timeout = 300 if spec.get("extra_words", 0) >= 24576 else 180
         result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
@@ -271,7 +274,9 @@ def variant_images(entry, cart, records, roots):
         targets = [pc for pc in roots if base <= pc < base + len(text)]
         if not targets:
             raise ValueError("Missing observed overlay entry")
-        graph = discover(base, text, roots=targets, include_entry=False)
+        graph = discover(base, text, roots=targets, include_entry=False,
+                         overlay_targets=text_entries(base, text),
+                         extra_words=min(EXTRA_LIMIT, max(0, len(text)//4 - WORD_LIMIT)))
         external.update(pc for pc in graph if entry <= pc < entry+len(image))
         local = {pc: b for pc, b in graph.items() if base <= pc < base+len(text)}
         variants.append((base, text, digest, local))
@@ -445,7 +450,9 @@ def save_scanout(state, rgba):
     return str(path)
 
 
-def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False):
+def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False):
+    if play and (not original_gpu or not ipl3 or steps is not None or save_scan or action == "analyze"):
+        raise ValueError("--play requires --original-gpu --ipl3 and no diagnostic capture or step limit")
     if pif and not ipl3:
         raise ValueError("--pif requires --ipl3")
     if steps is not None and (action != "run" or not ipl3 or type(steps) is not int or not 1 <= steps <= 800_000_000):
@@ -508,6 +515,11 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     if action == "analyze":
         result["analysis"] = info
         return 0, result
+    if play:
+        from bootstrap_session import RECEIPT as session_receipt, identity as session_identity
+        if not session_receipt.is_file() or json.loads(session_receipt.read_bytes()) != session_identity():
+            raise ValueError("Build the locked SDL adapter with scripts/bootstrap_session.py")
+        spec["session"] = session_identity()
     exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants)
     if mapping and not ipl3:
         result["fetch_page"] = spec["fetch_page"]
@@ -518,6 +530,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     if action == "prepare":
         return 0, result
     args = [exe]
+    if play:
+        args.append("--play")
     if steps is not None:
         args.extend(["--steps", str(steps)])
     if save_scan:
@@ -529,7 +543,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         original = sram.read(save)
         media = original if original is not None else bytes(sram.SIZE)
     native = subprocess.run(args, input=media + data + imem + cart, stdout=subprocess.PIPE,
-                            timeout=timeout, cwd=exe.parent)
+                            timeout=None if play else timeout, cwd=exe.parent)
     if native.returncode not in (0, 3):
         raise ValueError(f"Native probe failed with exit code {native.returncode}")
     report, _, pixels = native.stdout.partition(b"\n")
@@ -566,12 +580,13 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     return native.returncode, result
 
 
-def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False, steps=None, save_scan=False):
+def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False, steps=None, save_scan=False,
+               play=False):
     if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
         raise ValueError("Use --passes 1..64 with run only")
     for count in range(1, passes + 1):
         status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
-                               steps=steps, save_scan=save_scan)
+                               steps=steps, save_scan=save_scan, play=play)
         if not result.get("new_mapping_for_next_preparation"):
             break
     if passes > 1:
@@ -589,11 +604,12 @@ def main():
     parser.add_argument("--original-gpu", action="store_true", help="enable verified paraLLEl-RDP on Windows x64")
     parser.add_argument("--steps", type=int, help="IPL3 instruction limit, 1 to 800000000 (default 80000000)")
     parser.add_argument("--save-scan", action="store_true", help="save the last verified VI scan under .local/aot")
+    parser.add_argument("--play", action="store_true", help="open the approved SDL session until window close")
     args = parser.parse_args()
     try:
         status, result = run_passes(
             args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes, original_gpu=args.original_gpu,
-            steps=args.steps, save_scan=args.save_scan)
+            steps=args.steps, save_scan=args.save_scan, play=args.play)
         print(json.dumps(result, sort_keys=True))
         return status
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

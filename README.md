@@ -100,6 +100,12 @@ Use `--steps` with `run --ipl3` to set a diagnostic limit of 1 to 800,000,000 in
 
 Verified 32 KiB SRAM boards use raw files under `.local/saves/<normalized-sha256>.sra`. A new board starts zeroed. The diagnostic publishes completed guest writes atomically after a terminal run. Offline discovery retries leave the file untouched. Unknown boards stop explicitly.
 
+### Interactive session
+
+After both offline compiler and Original GPU setup, build the pinned SDL adapter with `scripts/devshell.cmd python scripts/bootstrap_session.py`. Then use `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path/to/pif.bin" --original-gpu --play`. The current Original GPU integration supports Windows x64. A session stops explicitly on unprepared code or unsupported hardware.
+
+The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM writes.
+
 ## Contributing and license
 
 See [contributing](CONTRIBUTING.md), [security](SECURITY.md), [BSD-3-Clause](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Never submit proprietary game data, firmware, keys, saves or translated commercial code. Nintendo 64 is a trademark of Nintendo. This independent project has no Nintendo affiliation or endorsement.

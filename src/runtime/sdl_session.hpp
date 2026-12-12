@@ -1,0 +1,162 @@
+#pragma once
+#include "host.hpp"
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <array>
+#include <stdexcept>
+#include <string>
+
+namespace n64 {
+class SdlSession final : public Host {
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    SDL_Texture* texture = nullptr;
+    SDL_AudioStream* stream = nullptr;
+    SDL_Gamepad* pad = nullptr;
+    unsigned width = 0, height = 0, frequency = 0;
+    std::array<uint8_t, 4096> pcm{};
+    unsigned used = 0;
+    bool closed = false;
+    uint64_t next_frame = 0;
+
+    static void check(bool ok) {
+        if (!ok) throw std::runtime_error(std::string("SDL: ") + SDL_GetError());
+    }
+    void release() {
+        if (pad) SDL_CloseGamepad(pad);
+        if (stream) SDL_DestroyAudioStream(stream);
+        if (texture) SDL_DestroyTexture(texture);
+        if (renderer) SDL_DestroyRenderer(renderer);
+        if (window) SDL_DestroyWindow(window);
+        SDL_Quit();
+    }
+    void flush() {
+        if (used) {
+            check(SDL_PutAudioStreamData(stream, pcm.data(), int(used)));
+            used = 0;
+        }
+    }
+public:
+    explicit SdlSession(bool hidden = false) {
+        try {
+            check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD));
+            window = SDL_CreateWindow("n64-native | Z A | X B | Space Z | Enter Start | arrows stick",
+                                      960, 720, SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : 0));
+            check(window != nullptr);
+            renderer = SDL_CreateRenderer(window, nullptr);
+            check(renderer != nullptr);
+            check(SDL_SetRenderLogicalPresentation(renderer, 4, 3, SDL_LOGICAL_PRESENTATION_LETTERBOX));
+        } catch (...) { release(); throw; }
+    }
+    ~SdlSession() override { release(); }
+    SdlSession(const SdlSession&) = delete;
+    SdlSession& operator=(const SdlSession&) = delete;
+
+    bool poll(Serial& serial) override {
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+                closed = true;
+        if (pad && !SDL_GamepadConnected(pad)) {
+            SDL_CloseGamepad(pad);
+            pad = nullptr;
+        }
+        if (!pad) {
+            int count = 0;
+            auto* ids = SDL_GetGamepads(&count);
+            if (ids && count) pad = SDL_OpenGamepad(ids[0]);
+            SDL_free(ids);
+        }
+        auto& port = serial.ports[0];
+        port = {true};
+        if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) return !closed;
+        const bool* keys = SDL_GetKeyboardState(nullptr);
+        const auto press = [&](bool held, uint16_t bit) { if (held) port.buttons |= bit; };
+        press(keys[SDL_SCANCODE_Z], 0x8000);
+        press(keys[SDL_SCANCODE_X], 0x4000);
+        press(keys[SDL_SCANCODE_SPACE], 0x2000);
+        press(keys[SDL_SCANCODE_RETURN], 0x1000);
+        press(keys[SDL_SCANCODE_W], 0x0800);
+        press(keys[SDL_SCANCODE_S], 0x0400);
+        press(keys[SDL_SCANCODE_A], 0x0200);
+        press(keys[SDL_SCANCODE_D], 0x0100);
+        press(keys[SDL_SCANCODE_Q], 0x0020);
+        press(keys[SDL_SCANCODE_E], 0x0010);
+        press(keys[SDL_SCANCODE_I], 0x0008);
+        press(keys[SDL_SCANCODE_K], 0x0004);
+        press(keys[SDL_SCANCODE_J], 0x0002);
+        press(keys[SDL_SCANCODE_L], 0x0001);
+        port.x = int8_t(80 * (int(keys[SDL_SCANCODE_RIGHT]) - int(keys[SDL_SCANCODE_LEFT])));
+        port.y = int8_t(80 * (int(keys[SDL_SCANCODE_UP]) - int(keys[SDL_SCANCODE_DOWN])));
+        if (pad) {
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH), 0x8000);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST), 0x4000);
+            press(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000, 0x2000);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_START), 0x1000);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP), 0x0800);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN), 0x0400);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT), 0x0200);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT), 0x0100);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), 0x0020);
+            press(SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), 0x0010);
+            const int cx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX);
+            const int cy = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY);
+            press(cy < -16000, 8); press(cy > 16000, 4);
+            press(cx < -16000, 2); press(cx > 16000, 1);
+            const auto stick = [](int value) {
+                return std::abs(value) < 8000 ? 0 : std::clamp(value * 80 / 32767, -80, 80);
+            };
+            if (!port.x) port.x = int8_t(stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX)));
+            if (!port.y) port.y = int8_t(-stick(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY)));
+        }
+        return !closed;
+    }
+
+    void frame(std::span<const uint8_t> rgba, unsigned w, unsigned h, uint64_t period) override {
+        if (!w || !h || w > 4096 || h > 4096 || rgba.size() != size_t(w)*h*4)
+            throw std::runtime_error("Invalid host frame");
+        if (w != width || h != height) {
+            if (texture) SDL_DestroyTexture(texture);
+            texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING,
+                                         int(w), int(h));
+            check(texture != nullptr);
+            width = w; height = h;
+        }
+        check(SDL_UpdateTexture(texture, nullptr, rgba.data(), int(w*4)));
+        check(SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255));
+        check(SDL_RenderClear(renderer));
+        check(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
+        check(SDL_RenderPresent(renderer));
+        // Cap presentation without changing the order or count of guest events.
+        const auto now = SDL_GetTicksNS();
+        if (next_frame > now) SDL_DelayPrecise(next_frame-now);
+        next_frame = std::max(next_frame, now) + period;
+    }
+
+    void audio(std::span<const uint8_t> pair, unsigned hz) override {
+        if (pair.size() != 4 || !hz) throw std::runtime_error("Invalid host audio");
+        if (!stream || frequency != hz) {
+            flush();
+            const SDL_AudioSpec spec{SDL_AUDIO_S16BE, 2, int(hz)};
+            if (!stream) {
+                stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
+                check(stream != nullptr);
+                check(SDL_ResumeAudioStreamDevice(stream));
+            } else check(SDL_SetAudioStreamFormat(stream, &spec, nullptr));
+            frequency = hz;
+        }
+        std::copy(pair.begin(), pair.end(), pcm.begin()+used);
+        used += 4;
+        if (used == pcm.size()) {
+            flush();
+            // Backpressure bounds host memory and preserves every queued sample.
+            while (SDL_GetAudioStreamQueued(stream) > int(frequency*4/4)) {
+                SDL_Event e;
+                while (SDL_PollEvent(&e))
+                    if (e.type == SDL_EVENT_QUIT) { closed = true; return; }
+                SDL_Delay(1);
+            }
+        }
+    }
+};
+}

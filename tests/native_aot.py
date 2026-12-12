@@ -1,6 +1,7 @@
 """Windows x64 integration. Requires the Release CLI and the locked offline generator."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -299,6 +300,19 @@ class Native(unittest.TestCase):
         status, result = self.run_task(task, original_gpu=True)
         self.assertEqual(status, 3)
         self.assertEqual(result["execution"]["reason"], "unsupported RDP command")
+
+    @unittest.skipUnless(GPU and (aot.ROOT / ".local/aot/sdl/session.json").is_file(),
+                         "requires the locked SDL session and --original-gpu")
+    def test_sdl_session_preserves_guest_result(self):
+        self.boot_image(struct.pack(">2I", 0x2402002a, 13))
+        status, baseline = aot.run_passes("run", self.rom, ipl3=True, passes=4, original_gpu=True)
+        self.assertEqual(status, 0, baseline)
+        with patch.dict(os.environ, {"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}):
+            code, played = aot.probe("run", self.rom, ipl3=True, original_gpu=True, play=True)
+        self.assertEqual(code, 0, played)
+        self.assertEqual(played["execution"], baseline["execution"])
+        self.assertNotEqual(played["preparation"], baseline["preparation"])
+        self.assertEqual(played["execution"]["v0"], 42)
 
     def test_rate_arithmetic(self):
         # Divide 7.0 by 2.0, compare against 7.0, then read an unsigned quotient.

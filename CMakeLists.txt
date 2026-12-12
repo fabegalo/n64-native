@@ -38,6 +38,19 @@ add_test(NAME distribution.gates COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOUR
 add_test(NAME aot.discovery COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/analysis.py")
 set_tests_properties(content.cli version.rules distribution.gates aot.discovery PROPERTIES TIMEOUT 60)
 
+set(aot "${PROJECT_SOURCE_DIR}/.local/aot")
+if(EXISTS "${aot}/src/include/recomp.h")
+  add_executable(n64-variant-test EXCLUDE_FROM_ALL tests/runtime_variants.cpp)
+  target_include_directories(n64-variant-test PRIVATE src/runtime src/content "${aot}/src/include")
+  target_link_libraries(n64-variant-test PRIVATE content)
+endif()
+find_package(SDL3 3.4.22 CONFIG QUIET PATHS "${aot}/build/sdl" NO_DEFAULT_PATH)
+if(SDL3_FOUND)
+  add_executable(n64-session-test EXCLUDE_FROM_ALL tests/sdl_session.cpp)
+  target_include_directories(n64-session-test PRIVATE src/runtime)
+  target_link_libraries(n64-session-test PRIVATE SDL3::SDL3-static)
+endif()
+
 # Opt-in driver check. Building the catalog CLI never requires a Vulkan SDK.
 find_package(Vulkan QUIET)
 if(Vulkan_FOUND)
