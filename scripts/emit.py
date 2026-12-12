@@ -104,15 +104,29 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 guard = enter(ins.pc, (), ins.rd) + f" MACHINE.or_sources({ins.rs}, {ins.rt});"
             if ins.op == 0 and ins.fn == 0x25 and not (ins.rs and ins.rt):
                 guard = enter(ins.pc, (), ins.rd) + f" MACHINE.move_source({ins.rs or ins.rt});"
+            # ERET may return to any instruction in a compiled scalar span.
+            # Emit only static entries, preserving the guard at every label.
+            if len(instructions) > 1:
+                if ins.pc == start:
+                    jumps = " ".join(f"case {i.pc}u: goto resume_{i.pc:x};" for i in instructions[1:])
+                    guard = f"if (MACHINE.resume_pc) switch (MACHINE.resume_pc) {{ {jumps} }} " + guard
+                else:
+                    guard = f"resume_{ins.pc:x}: " + guard
             hooks.append(f'{{func="{name}",before_vram={ins.pc},text="{guard}"}}')
         return f"{name}(state.ram.data(), ctx);"
 
     def span(instructions):
         if len(instructions) > 1 and instructions[0].pc in shared:
-            return span(instructions[:1]) + " " + span(instructions[1:])
+            return (f"if (MACHINE.resume_pc <= {instructions[0].pc}u) {{ " + span(instructions[:1]) +
+                    " } " + span(instructions[1:]))
         # The pinned generator emits "0 = expr" for writes to $zero. Discard the
         # result while retaining the bus read or possible arithmetic exception.
         parts, run = [], []
+        def group(last):
+            if len(instructions) > 1:
+                if parts:
+                    parts.append("}")
+                parts.append(f"if (MACHINE.resume_pc <= {last}u) {{")
         for ins in instructions:
             reads, dest = ins.operands()
             add = ins.op == 0 and ins.fn == 0x20
@@ -124,8 +138,10 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 run.append(ins)
                 continue
             if run:
+                group(run[-1].pc)
                 parts.append(scalar_span(run))
                 run = []
+            group(ins.pc)
             if hilo:
                 parts.append(enter(ins.pc, reads, dest))
                 if ins.fn in (0x10, 0x12):
@@ -237,17 +253,24 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             if ins.op in loads:
                 parts.append(f"MACHINE.read<{loads[ins.op]}>(ctx->r{ins.rs} + gpr({signed(ins.imm)}));")
         if run:
+            group(run[-1].pc)
             parts.append(scalar_span(run))
+        if len(instructions) > 1:
+            parts.append("}")
         return " ".join(parts)
 
     dispatch = []
+    ranges = []
     for block in blocks.values():
         name = f"block_{block.start:08x}"
         dispatch.append(f"case 0x{block.start:08x}u: next = {name}(state); break;")
         cases.append(f"static N64_NOINLINE uint32_t {name}(n64::Machine& state) {{")
         cases.append("recomp_context* ctx = &state; uint32_t next;")
         if block.body:
+            ranges.append((block.start, block.end))
+            cases.append(f"if (MACHINE.resume_pc < {block.end}u) {{")
             cases.append(span(block.body))
+            cases.append("}")
         extent = len(block.body) * 4
         if block.control and block.control.control() == "eret":
             extent += 4
@@ -295,12 +318,22 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     if generated.read_bytes().count(b"MACHINE.enter(") != len(hooks) or (work / "generated/funcs_1.c").exists():
         raise ValueError("Incomplete N64Recomp output")
     payload = data + imem
+    resume = ['default: {']
+    if ranges:
+        resume.extend(['static constexpr struct Range { uint32_t start, end; } ranges[] = {',
+                       *(f"{{{first}u, {last}u}}," for first, last in sorted(ranges)), '};',
+                       'auto it = std::upper_bound(std::begin(ranges), std::end(ranges), next,',
+                       '    [](uint32_t pc, Range b) { return pc < b.start; });',
+                       'if (!(next & 3) && it != std::begin(ranges) && next <= (--it)->end) {',
+                       '    state.resume_pc = next; next = it->start; continue;',
+                       '}'])
+    resume.append('state.halt("unresolved native target", next); }')
     program = ['#include "generated/funcs_0.c"', *generate_rsp(rsp_words or {}, tasks), *cases,
                'static void execute(n64::Machine& state) {',
                f'state.load(0x{entry:08x}u, {len(payload)}, {len(cart)}, "{hashlib.sha256(payload+cart).hexdigest()}");',
                *([f"state.r22 = {boot_flag}; state.known |= 1u << 22;"] if boot_flag is not None else []),
                *protection, f'uint32_t next = 0x{entry:08x}u;',
                'for (;;) { try { switch (next) {', *dispatch,
-               'default: state.halt("unresolved native target", next);', '} } catch (n64::ExceptionVector) {',
+               *resume, '} } catch (n64::ExceptionVector) {',
                'next = state.select_vector({' + ','.join(f'{pc}u' for pc in vectors) + '});', '} } }']
     (work / "program.inc").write_text("\n".join(program), encoding="ascii")

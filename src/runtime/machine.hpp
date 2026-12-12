@@ -92,6 +92,7 @@ struct Machine : recomp_context, Memory {
     bool vi_interrupt = false;
     unsigned vi_mask = 0;
     uint32_t pc = 0, retired = 0, known = 1, pending = 0;
+    uint32_t resume_pc = 0;
     uint32_t stores = 0, zero_words = 0, first_zero = 0, zero_end = 0;
     bool started = false, store_known = true;
     std::array<uint8_t, 32> partial{};
@@ -473,6 +474,8 @@ struct Machine : recomp_context, Memory {
     }
 
     N64_NOINLINE void enter(uint32_t address, uint32_t reads, uint32_t writes) {
+        if (resume_pc && address != resume_pc) halt("invalid block resume", address);
+        resume_pc = 0;
         if (started) {
             ++retired;
             pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;

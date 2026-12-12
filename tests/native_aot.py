@@ -85,6 +85,17 @@ class Native(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Damaged preparation"):
             aot.probe("run", self.rom)
 
+    def test_resume_inside_compiled_block(self):
+        # After the first iteration JR enters the middle of the same
+        # translated block. Replaying the prefix would reset the loop.
+        for offset in (0x414, 0x418, 0x41c):
+            state = self.execute("breakpoint", 0x3c088000, 0x35080000 | offset,
+                                 0x24020000, 0x24030000, 0x24420001, 0x24040007,
+                                 0x00000019, 0x24630001, 0x34090002, 0x10690003,
+                                 0, 0x01000008, 0, 13)["execution"]
+            self.assertEqual((state["v0"], state["v1"]), (1, 2))
+        self.execute("unresolved native target", 0x3c088000, 0x35080401, 0x10000001, 0, 0x01000008, 0)
+
     def test_direct_entry_into_delay_slot(self):
         state = self.execute("breakpoint", 0x24020000, 0x10000000, 0x24420001, 13)["execution"]
         self.assertEqual(state["v0"], 2)
@@ -185,14 +196,16 @@ class Native(unittest.TestCase):
                       0x3c1a8000, 0x275a0450, 0x03400008, 0,
                       0x40026800, 0x40037000, 0x3c092000, 0x35290002, 0x40896000, 0x42000018))
         self.boot_image(struct.pack(">26I", *words))
-        # RSP, relocated stub, then ERET into the middle of a block each
-        # need an offline observation before the fourth pass can finish.
+        # Only the RSP and relocated stub require offline observations.
+        # ERET can now resume at the original branch within a compiled block.
         status, result = aot.run_passes("run", self.rom, ipl3=True, passes=3)
         self.assertEqual(result["passes"], 3)
-        self.assertEqual(status, 3)
-        self.assertEqual(result["execution"]["reason"], "unresolved native target")
-        self.assertEqual(result["execution"]["detail"], "0x8000042c")
-        status, result = aot.probe("run", self.rom, ipl3=True)
+        self.assertNotIn("new_mapping_for_next_preparation", result)
+        self.assertEqual(result["execution"]["reason"], "breakpoint")
+        replay_status, replay = aot.probe("run", self.rom, ipl3=True)
+        self.assertEqual(replay_status, status)
+        self.assertTrue(replay["reused"])
+        self.assertEqual(replay["execution"], result["execution"])
         state = result["execution"]
         self.assertEqual(status, 0, state)
         self.assertEqual((state["fp_faults"], state["eret"]), (1, 1))
