@@ -8,6 +8,8 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **Boot decision approved on 2026-12-12.** Use selective PIF HLE for the IPL1/IPL2 handoff, then execute the unmodified cartridge IPL3 by AOT on the same machine. Validate each handoff effect independently. Individual HLE contracts, graphics integration and the production process model still require evidence and validation.
 
+**RSP decision approved on 2026-12-12.** Translate the original boot microcode offline from observed instruction memory. Verify the bytes at execution and share SP memory, DMA and events with the CPU. Other microcodes and renderer integrations still need validation.
+
 | Boundary | Present scope and proposed contract |
 |---|---|
 | 1. Management launcher | The CLI inspects, imports and lists. Future library UI would use the same functions, expose graphics, audio and controls, show real progress and errors, request preparation and launch sessions. |
