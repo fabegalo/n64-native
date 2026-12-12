@@ -188,11 +188,11 @@ def switch_targets(jump, read):
             high.op != 15 or high.rs or add.word != (base << 21 | index << 16 | base << 11 | 0x21) or
             load.op != 35 or load.rs != base or load.rt != jump.rs):
         return ()
-    # SLL may occupy the BEQ delay slot. Allow only intervening stores
-    # that leave both the checked index and the SLTIU result unchanged.
+    # SLL may occupy the BEQ delay slot. A separate scalar slot must
+    # preserve the checked index. The branch has already read the predicate.
     pc = shift.pc - 4
     branch = read(pc)
-    if branch and branch.op == 43:
+    if branch and branch.operands() is not None and branch.operands()[1] != shift.rt:
         pc -= 4
         branch = read(pc)
     if (not branch or branch.op != 4 or not branch.rs or branch.rt or

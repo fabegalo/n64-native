@@ -62,6 +62,13 @@ class Discovery(unittest.TestCase):
         backward = code.copy()
         backward[1] = 0x1020fffe
         self.assertIn(ENTRY+36, analyze(*backward))
+        separate = code[:2] + [0x00a01025] + code[2:]
+        separate[1] = 0x10200007
+        separate[6] = 0x8c2f0430
+        separate[-2:] = [ENTRY+40, ENTRY+44]
+        self.assertIn(ENTRY+40, analyze(*separate))
+        separate[2] = 0x00402825  # overwrite the checked index
+        self.assertNotIn(ENTRY+40, analyze(*separate))
         for index, bad in ((0, 0x2ca10101), (2, 0x00057840), (4, 0x002e0821), (12, ENTRY+41)):
             broken = code.copy()
             broken[index] = bad
