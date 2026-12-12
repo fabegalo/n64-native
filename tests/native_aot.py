@@ -251,6 +251,15 @@ class Native(unittest.TestCase):
         self.assertEqual((state["sp_dma"], state["rsp_retired"]), (1, 11))
         self.assertEqual(state["v1"], 2**64-1)
 
+    def test_rsp_load_right(self):
+        # Fill v1 with FF. LRV at 0x56 - 16 with element 4 takes just
+        # two bytes from 0x40. Aligned and empty loads preserve the result.
+        status, result = self.run_task([0x4a01086d, 0x3c021122, 0x34423344, 0xac020040,
+                                        0x24010056, 0xc8212a7f, 0xc8012804, 0xc8212b80,
+                                        0xe8011608, 13])
+        self.assertEqual(status, 0, result["execution"])
+        self.assertEqual(result["execution"]["v1"] & 0xffffffff, 0xffff1122)
+
     def test_rsp_display_list_boundary(self):
         status, result = self.run_task([0x34010800, 0x40814000, 0x40814800,
                                         0x24210008, 0x40814800, 13])

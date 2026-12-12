@@ -339,6 +339,13 @@ struct Machine : recomp_context, Memory {
         }
     }
 
+    void sp_load_right(unsigned reg, unsigned address, unsigned element) {
+        const unsigned end = address & 15;
+        if (end <= element) return;
+        const unsigned count = end - element;
+        sp_transfer<false>(reg, address - end, 16 - count, count);
+    }
+
     template<bool store> void sp_packed(unsigned reg, unsigned address, unsigned shift) {
         for (unsigned i = 0; i < 8; ++i) {
             if constexpr (store) sp_store(address+i, sp.v[reg][i] >> shift, 1);

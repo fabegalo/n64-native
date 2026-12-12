@@ -57,6 +57,9 @@ def instruction(i):
         size = 1 << i.rd
         return (f"sp_transfer<{int(i.op == 58)}>({i.rt}, {rs} + uint32_t({offset*size}), "
                 f"{i.word >> 7 & 15}, {size});")
+    if i.op == 50 and i.rd == 5:
+        offset = ((i.word & 127) ^ 64) - 64
+        return f"sp_load_right({i.rt}, {rs} + uint32_t({offset*16}), {i.word >> 7 & 15});"
     if i.op in (50, 58) and i.rd in (6, 7) and not (i.word & 0x780):
         offset = ((i.word & 127) ^ 64) - 64
         return f"sp_packed<{int(i.op == 58)}>({i.rt}, {rs} + uint32_t({offset*8}), {14-i.rd});"
