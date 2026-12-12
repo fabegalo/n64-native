@@ -22,6 +22,12 @@ class SdlSession final : public Host {
     static void check(bool ok) {
         if (!ok) throw std::runtime_error(std::string("SDL: ") + SDL_GetError());
     }
+    void events() {
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
+                closed = true;
+    }
     void release() {
         if (pad) SDL_CloseGamepad(pad);
         if (stream) SDL_DestroyAudioStream(stream);
@@ -53,10 +59,7 @@ public:
     SdlSession& operator=(const SdlSession&) = delete;
 
     bool poll(Serial& serial) override {
-        SDL_Event event;
-        while (SDL_PollEvent(&event))
-            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-                closed = true;
+        events();
         if (pad && !SDL_GamepadConnected(pad)) {
             SDL_CloseGamepad(pad);
             pad = nullptr;
@@ -150,10 +153,11 @@ public:
         if (used == pcm.size()) {
             flush();
             // Backpressure bounds host memory and preserves every queued sample.
-            while (SDL_GetAudioStreamQueued(stream) > int(frequency*4/4)) {
-                SDL_Event e;
-                while (SDL_PollEvent(&e))
-                    if (e.type == SDL_EVENT_QUIT) { closed = true; return; }
+            for (;;) {
+                const auto queued = SDL_GetAudioStreamQueued(stream);
+                check(queued >= 0);
+                if (queued <= int(frequency) || closed) break;
+                events();
                 SDL_Delay(1);
             }
         }
