@@ -5,6 +5,7 @@ import re
 import struct
 
 WORD_LIMIT = 32768
+EXTRA_LIMIT = 49152
 ROOT_LIMIT = 128
 WINDOW = 1024 * 1024
 RAM_SIZE = 4 * 1024 * 1024
@@ -198,24 +199,72 @@ def switch_targets(jump, read):
     if (not branch or branch.op != 4 or not branch.rs or branch.rt or
             0 <= signed(branch.imm) <= (jump.pc - pc) // 4):
         return ()
-    bound = read(pc - 4)
-    if bound and bound.op == 43:
-        bound = read(pc - 8)
-    if (not bound or bound.op != 11 or bound.rt != branch.rs or bound.rs != shift.rt or
-            bound.rs == bound.rt or not 1 <= bound.imm <= 256):
+    # The scheduler may move independent scalar instructions between the
+    # comparison and branch. Neither live register may change in that gap.
+    for distance in (4, 8, 12):
+        bound = read(pc - distance)
+        if not bound:
+            return ()
+        if bound.op == 11 and bound.rt == branch.rs:
+            break
+        effect = bound.operands()
+        if effect is None or effect[1] in (branch.rs, shift.rt):
+            return ()
+    else:
+        return ()
+    if bound.rs != shift.rt or bound.rs == bound.rt or not 1 <= bound.imm <= 256:
         return ()
     table = (high.imm << 16) + signed(load.imm)
+    return table_targets(read, table, bound.imm)
+
+
+def table_targets(read, table, count, sentinel=None):
     targets = []
-    for i in range(bound.imm):
+    for i in range(count):
         item = read(table + 4*i)
-        if not item or not read(item.word):
+        if not item:
+            return ()
+        if i == sentinel:
+            if item.word:
+                return ()
+            continue
+        if not read(item.word):
             return ()
         targets.append(item.word)
     return targets
 
 
+def call_targets(jump, read):
+    """Recover a bounded array of callbacks with a skipped sentinel index."""
+    seq = [read(jump.pc - n * 4) for n in range(12, 0, -1)]
+    if not all(seq):
+        return ()
+    high, low, sentinel, byte, skip, bound, guard, shift, add, load, arg1, arg2 = seq
+    base, index, stop = high.rt, byte.rt, sentinel.rt
+    if (len({0, base, index, stop}) != 4 or high.op != 15 or high.rs or
+            low.op != 9 or low.rs != base or low.rt != base or
+            sentinel.op != 9 or sentinel.rs or byte.op != 36 or
+            skip.op != 4 or skip.rs != index or skip.rt != stop or
+            bound.op != 11 or bound.rs != index or bound.rt in (0, index, base, stop) or
+            not sentinel.imm < bound.imm <= 256 or guard.op != 4 or guard.rs != bound.rt or guard.rt):
+        return ()
+    if any(branch.pc + 4 + 4*signed(branch.imm) <= jump.pc + 4 for branch in (skip, guard)):
+        return ()
+    if (shift.op or shift.rs or shift.rt != index or shift.rd in (0, base, stop) or
+            shift.word & 0x7ff != 2 << 6 or add.op or add.word & 0x7ff != 0x21 or
+            add.rs != base or add.rt != shift.rd or add.rd in (0, base, stop) or
+            load.op != 35 or load.rs != add.rd or load.rt != jump.rs or jump.rs in (0, base, stop)):
+        return ()
+    for ins in (arg1, arg2):
+        effect = ins.operands()
+        if effect is None or effect[1] in (jump.rs, base, stop):
+            return ()
+    table = (high.imm << 16) + signed(low.imm) + signed(load.imm)
+    return table_targets(read, table, bound.imm, sentinel.imm)
+
+
 def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0, include_entry=True):
-    if type(extra_words) is not int or not 0 <= extra_words <= WORD_LIMIT:
+    if type(extra_words) is not int or not 0 <= extra_words <= EXTRA_LIMIT:
         raise ValueError("Invalid extended analysis budget")
     limit = WORD_LIMIT + extra_words
     if ipl3:
@@ -316,8 +365,9 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
                 block.target = ((pc + 4) & 0xf0000000) | (ins.word & 0x3ffffff) << 2
             else:
                 block.target = known.get(ins.rs)
-                if kind == "jr" and block.target is None:
-                    for target in switch_targets(ins, read):
+                if kind in ("jr", "jalr") and block.target is None:
+                    candidates = switch_targets(ins, read) if kind == "jr" else call_targets(ins, read)
+                    for target in candidates:
                         follow(target)
             equal = ins.rs == ins.rt and ins.op in (4, 5, 20, 21)
             if not equal or ins.op in (4, 20):

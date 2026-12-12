@@ -14,7 +14,7 @@ import sram
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
-from mips import DMEM_SIZE, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, WORD_LIMIT
+from mips import DMEM_SIZE, EXTRA_LIMIT, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW
 from mips import discover, mapped_window, summary, vector_stubs
 
 WIN = sys.platform == "win32"
@@ -142,7 +142,8 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             from bootstrap_gpu import LIB
             cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
-        result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        timeout = 300 if spec.get("extra_words", 0) >= 24576 else 180
+        result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
             raise ValueError("Host compilation failed\n" + result.stdout[:3000].decode(errors="replace"))
         receipt = dict(inputs=spec, sha256=sha(exe), analysis=summary(blocks))
@@ -280,8 +281,8 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
     if stop["reason"] == "static discovery limit" and application and stop.get("application_start"):
         pc = int(stop["pc"], 16)
         extra = observed.get("extra_words", 0)
-        if extra < WORD_LIMIT and any(b.end == pc and b.stop == stop["reason"] for b in application.values()):
-            observed["extra_words"] = min(WORD_LIMIT, extra + 8192)
+        if extra < EXTRA_LIMIT and any(b.end == pc and b.stop == stop["reason"] for b in application.values()):
+            observed["extra_words"] = min(EXTRA_LIMIT, extra + 8192)
             return True
         return False
     live = bytes.fromhex(stop.pop("observed_text", ""))

@@ -76,6 +76,35 @@ class Discovery(unittest.TestCase):
             broken[index] = bad
             self.assertNotIn(ENTRY+36, analyze(*broken))
 
+    def test_scheduled_switch_guard(self):
+        # The comparison stays live through an unrelated move and spill.
+        code = [0x2ca10002, 0x00808025, 0xafbf001c, 0x10200007, 0x30e600ff,
+                0x00057880, 0x3c018000, 0x002f0821, 0x8c2f0438, 0x01e00008,
+                0, 13, 13, 13, ENTRY+48, ENTRY+52]
+        self.assertTrue({ENTRY+48, ENTRY+52}.issubset(analyze(*code)))
+        for word in (0x00802825, 0x00800825, 0x10000002):
+            # Changing the index, changing the predicate or crossing a branch
+            # invalidates the inference, even when the table looks plausible.
+            broken = code.copy()
+            broken[1] = word
+            self.assertNotIn(ENTRY+48, analyze(*broken))
+
+    def test_guarded_callback_table(self):
+        # Read a byte, exit for index 1, reject indices >= 3, then call
+        # via a table of absolute addresses. The middle entry is null.
+        code = [0x3c138000, 0x26730440, 0x24120001, 0x92020000,
+                0x1052000a, 0x2c410003, 0x10200008, 0x00027080,
+                0x026e7821, 0x8df90000, 0x02202025, 0x02002825,
+                0x0320f809, 0, 13, 13, ENTRY+76, 0, ENTRY+80, 13, 13]
+        found = analyze(*code)
+        self.assertTrue({ENTRY+76, ENTRY+80}.issubset(found))
+        self.assertIsNone(found[ENTRY+32].target)
+        for index, value in ((2, 0x24120000), (4, 0x10520002), (5, 0x2c410101),
+                             (10, 0x0220c825), (17, ENTRY+76), (18, ENTRY+81)):
+            broken = code.copy()
+            broken[index] = value
+            self.assertNotIn(ENTRY+76, analyze(*broken))
+
     def test_invalid_loads_and_limits(self):
         for entry, data in ((ENTRY, b""), (ENTRY, b"123"), (ENTRY+1, TEXT),
                             (0x803ffffc, TEXT), (0x400, TEXT)):
@@ -95,17 +124,21 @@ class Discovery(unittest.TestCase):
 
     def test_extend_only_an_executed_boundary(self):
         data = struct.pack(">4I", 0, 0x10000001, 0, 13)
-        with patch.object(mips, "WORD_LIMIT", 2), patch.object(aot, "WORD_LIMIT", 2):
+        with patch.object(mips, "WORD_LIMIT", 2):
             blocks = mips.discover(ENTRY, data)
             state = {}
             stop = dict(reason="static discovery limit", application_start=10, pc=hex(ENTRY))
             self.assertFalse(aot.boot_evidence(stop, b"", state, blocks))
             stop["pc"] = hex(ENTRY+4)
             self.assertTrue(aot.boot_evidence(stop, b"", state, blocks))
+            self.assertEqual(state["extra_words"], 8192)
+            state["extra_words"] = mips.EXTRA_LIMIT - 1
+            self.assertTrue(aot.boot_evidence(stop, b"", state, blocks))
+            self.assertEqual(state["extra_words"], mips.EXTRA_LIMIT)
             self.assertFalse(aot.boot_evidence(stop, b"", state, blocks))
             extended = mips.discover(ENTRY, data, extra_words=state["extra_words"])
             self.assertEqual(extended[ENTRY+12].stop, "breakpoint")
-            for invalid in (True, -1, 3):
+            for invalid in (True, -1, mips.EXTRA_LIMIT + 1):
                 with self.assertRaises(ValueError):
                     mips.discover(ENTRY, data, extra_words=invalid)
 
