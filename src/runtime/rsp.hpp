@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 
@@ -24,8 +26,11 @@ struct Rsp {
     uint32_t known = 1;
     using Vector = std::array<uint16_t, 8>;
     std::array<Vector, 32> v{};
-    Vector accumulator{};
+    std::array<int64_t, 8> accumulator{};
     uint16_t carry = 0;
+    uint16_t comparisons = 0, divisor_hi = 0, result_hi = 0;
+    uint8_t clip_equal = 0;
+    bool double_precision = false;
 
     uint32_t get(unsigned i) const {
         if (!(known & (1u << i))) throw std::runtime_error("unknown RSP register");
@@ -37,27 +42,163 @@ struct Rsp {
             known |= 1u << i;
         }
     }
+    static unsigned lane_index(unsigned i, unsigned e) {
+        return e >= 8 ? e & 7 : e >= 4 ? (i & 4) | (e & 3) : e >= 2 ? (i & 6) | (e & 1) : i;
+    }
+
+    uint32_t vector_word(unsigned reg, unsigned element) const {
+        const auto a = v[reg][element/2];
+        if (!(element & 1)) return uint32_t(int16_t(a));
+        const auto b = v[reg][(element/2+1) & 7];
+        return uint32_t(int16_t((a << 8) | (b >> 8)));
+    }
+
+    void vector_move(unsigned d, unsigned dest, unsigned t, unsigned e) {
+        for (unsigned i = 0; i < 8; ++i)
+            accumulator[i] = (accumulator[i] & ~0xffffll) | v[t][lane_index(i, e)];
+        v[d][dest] = uint16_t(accumulator[dest]);
+    }
+
+    void read_accumulator(unsigned d, unsigned shift) {
+        for (unsigned i = 0; i < 8; ++i) v[d][i] = uint16_t(accumulator[i] >> shift);
+    }
+
+    // Reconstruct the 17-bit hardware estimates from the normalized
+    // mantissa, including the alternating exponent of reciprocal square root.
+    static uint32_t estimate(int32_t input, bool root) {
+        if (!input) return 0x7fffffffu;
+        if (input == -32768) return 0xffff0000u;
+        const uint32_t magnitude = input >= 0 ? uint32_t(input) :
+                                   input < -32768 ? ~uint32_t(input) : uint32_t(-input);
+        const unsigned exponent = 31 - std::countl_zero(magnitude);
+        const auto mantissa = (magnitude << (31-exponent)) >> 22;
+        uint32_t fraction;
+        if (root) {
+            const auto divisor = (mantissa >> 1) << (exponent & 1);
+            fraction = uint32_t(std::sqrt(double(((1ull << 42) - 1) / divisor)));
+        } else {
+            fraction = std::min(131071u, uint32_t((((1ull << 34) / mantissa) + 1) >> 8));
+        }
+        const auto result = (fraction << 14) >> (root ? exponent/2 : exponent);
+        return input < 0 ? ~result : result;
+    }
+
+    template<unsigned op> void reciprocal(unsigned d, unsigned dest, unsigned t, unsigned e) {
+        const uint16_t source = v[t][e & 7];
+        for (unsigned i = 0; i < 8; ++i)
+            accumulator[i] = (accumulator[i] & ~0xffffll) | v[t][lane_index(i, e)];
+        if constexpr ((op & 3) == 2) {
+            v[d][dest] = result_hi;
+            divisor_hi = source;
+            double_precision = true;
+        } else {
+            const int32_t input = (op & 1) && double_precision ?
+                int32_t((uint32_t(divisor_hi) << 16) | source) : int16_t(source);
+            const auto result = estimate(input, op & 4);
+            double_precision = false;
+            result_hi = uint16_t(result >> 16);
+            v[d][dest] = uint16_t(result);
+        }
+    }
+
     template<unsigned op> void vector_op(unsigned d, unsigned s, unsigned t, unsigned e) {
         const auto source = v[t]; // Broadcast may reuse an overwritten lane.
         uint16_t flags = 0;
+        uint16_t tests = 0;
+        uint8_t equal = 0;
         for (unsigned i = 0; i < 8; ++i) {
-            const auto lane = e >= 8 ? e & 7 : e >= 4 ? (i & 4) | (e & 3) :
-                              e >= 2 ? (i & 6) | (e & 1) : i;
+            const auto lane = lane_index(i, e);
             const auto x = v[s][i], y = source[lane];
-            if constexpr (op == 0x11) {
-                const int difference = int16_t(x) - int16_t(y) - ((carry >> i) & 1);
-                accumulator[i] = uint16_t(difference);
-                v[d][i] = uint16_t(std::clamp(difference, -32768, 32767));
-            } else if constexpr (op == 0x14) {
-                const unsigned sum = x + y;
-                flags |= uint16_t((sum >> 16) << i);
-                v[d][i] = accumulator[i] = uint16_t(sum);
+            if constexpr (op < 0x10) {
+                // The four integer products occupy different slices of the
+                // signed 48-bit accumulator. Only VMAD* preserves its input.
+                constexpr auto kind = op & 3;
+                int64_t product;
+                if constexpr (!(op & 4))
+                    product = 2ll * int16_t(x) * int16_t(y) + (op & 8 ? 0 : 32768);
+                else if constexpr (kind == 0) product = (uint32_t(x) * y) >> 16;
+                else if constexpr (kind == 1) product = int64_t(int16_t(x)) * y;
+                else if constexpr (kind == 2) product = int64_t(x) * int16_t(y);
+                else product = int64_t(int16_t(x)) * int16_t(y) * 65536;
+                constexpr int64_t sign = 1ll << 47;
+                const auto sum = (op & 8 ? accumulator[i] : 0) + product;
+                const int64_t value = ((sum + sign) & (2*sign - 1)) - sign;
+                accumulator[i] = value;
+                if constexpr (!(op & 4) && (op & 1))
+                    v[d][i] = value < 0 ? 0 : value > INT32_MAX ? 65535 : uint16_t(value >> 16);
+                else if constexpr (!(op & 4) || kind == 1 || kind == 3)
+                    v[d][i] = uint16_t(std::clamp<int64_t>(value >> 16, -32768, 32767));
+                else
+                    v[d][i] = value < INT32_MIN ? 0 : value > INT32_MAX ? 65535 : uint16_t(value);
+                continue;
+            } else if constexpr (op == 0x10 || op == 0x11) {
+                const int addend = int16_t(y) + ((carry >> i) & 1);
+                const int result = int16_t(x) + (op == 0x10 ? addend : -addend);
+                accumulator[i] = (accumulator[i] & ~0xffffll) | uint16_t(result);
+                v[d][i] = uint16_t(std::clamp(result, -32768, 32767));
+            } else if constexpr (op == 0x13) {
+                const int value = !x ? 0 : int16_t(x) < 0 ? -int16_t(y) : int16_t(y);
+                accumulator[i] = (accumulator[i] & ~0xffffll) | uint16_t(value);
+                v[d][i] = uint16_t(std::min(value, 32767));
+            } else if constexpr (op == 0x14 || op == 0x15) {
+                if constexpr (op == 0x14) {
+                    flags |= uint16_t(((x + y) >> 16) << i);
+                    v[d][i] = uint16_t(x + y);
+                } else {
+                    flags |= uint16_t(((x < y) | ((x != y) << 8)) << i);
+                    v[d][i] = uint16_t(x - y);
+                }
+                accumulator[i] = (accumulator[i] & ~0xffffll) | v[d][i];
+            } else if constexpr (op >= 0x24 && op <= 0x26) {
+                const unsigned bit = 1u << i;
+                bool opposite, low, high;
+                if constexpr (op == 0x24) {
+                    opposite = carry & bit;
+                    low = comparisons & bit;
+                    high = comparisons & (bit << 8);
+                    if (!(carry & (bit << 8))) {
+                        if (opposite) low = (clip_equal & bit) ? x+y <= 65536 : x+y == 0;
+                        else high = x >= y;
+                    }
+                } else {
+                    const int a = int16_t(x), b = int16_t(y);
+                    opposite = (a < 0) != (b < 0);
+                    low = opposite ? a+b <= (op == 0x26 ? -1 : 0) : b < 0;
+                    high = opposite ? b < 0 : a >= b;
+                    if constexpr (op == 0x25) {
+                        if (opposite) flags |= uint16_t(bit);
+                        if (opposite && a+b == -1) equal |= uint8_t(bit);
+                        else if (opposite ? a+b != 0 : a != b) flags |= uint16_t(bit << 8);
+                    }
+                }
+                tests |= uint16_t(((high << 8) | low) << i);
+                const auto bound = opposite ? uint16_t(op == 0x26 ? ~y : -y) : y;
+                v[d][i] = (opposite ? low : high) ? bound : x;
+                accumulator[i] = (accumulator[i] & ~0xffffll) | v[d][i];
+            } else if constexpr (op >= 0x20 && op <= 0x27) {
+                const bool ne = (carry >> (8+i)) & 1;
+                const bool lt = int16_t(x) < int16_t(y) || (x == y && ne && ((carry >> i) & 1));
+                const bool take = op == 0x27 ? (comparisons >> i) & 1 : op == 0x20 ? lt :
+                                  op == 0x21 ? x == y && !ne : op == 0x22 ? x != y || ne : !lt;
+                flags |= uint16_t(take << i);
+                v[d][i] = take ? x : y;
+                accumulator[i] = (accumulator[i] & ~0xffffll) | v[d][i];
             } else {
-                static_assert(op == 0x2c || op == 0x2d);
-                v[d][i] = accumulator[i] = uint16_t(x ^ y ^ (op == 0x2d ? 0xffff : 0));
+                static_assert(op >= 0x28 && op <= 0x2d);
+                const auto result = op < 0x2a ? x & y : op < 0x2c ? x | y : x ^ y;
+                v[d][i] = uint16_t(result ^ (op & 1 ? 0xffff : 0));
+                accumulator[i] = (accumulator[i] & ~0xffffll) | v[d][i];
             }
         }
-        if constexpr (op == 0x11 || op == 0x14) carry = flags;
+        if constexpr (op == 0x10 || op == 0x11 || op == 0x14 || op == 0x15) carry = flags;
+        if constexpr (op >= 0x24 && op <= 0x26) {
+            carry = flags;
+            comparisons = tests;
+            clip_equal = equal;
+        } else if constexpr (op >= 0x20 && op <= 0x27) {
+            carry = 0;
+            if constexpr (op != 0x27) comparisons = flags;
+        }
     }
     void control(uint32_t value) {
         const auto pair = [value](bool& target, unsigned shift) {

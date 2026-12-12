@@ -71,5 +71,50 @@
       "license_file": "LICENSE",
       "license_sha256": "5f216505c0f6ea3273caec89e766eef93cdeb7bbb0c429f9360116d7c938feeb"
     }
-  ]
+  ],
+  "original_gpu_sources": [
+    {
+      "project": "Themaister/parallel-rdp",
+      "commit": "1cecd042b2619bc505c12bfdc713808386f2b54d",
+      "sha256": "cbb921d01edb49e495e6ce7792df016302189d2a50d2bf815534e9d0b3e8704c",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "29e3d9c8af52aa066b05be4ed348b2184052e99b793779c38baca2c6e00240c5"
+    },
+    {
+      "project": "Themaister/Granite",
+      "commit": "cf71dee71fb00110749a9a3fcbd87b0297e49b6a",
+      "sha256": "cc27adf3f4661d7f1958b003e9d1279e55ade0edf5734544d1d36c925023d681",
+      "license": "MIT",
+      "license_file": "LICENSE",
+      "license_sha256": "72f2476225c338233236ae320eb40a30f7f8158ee7673adff70f2db02e3b8209"
+    },
+    {
+      "project": "zeux/volk",
+      "commit": "41c8f70e805142d529653d8bc87a5b2f259c619d",
+      "sha256": "f933a71dca00beb1ca64395f997c0fede5be184db1418ceffec0dcdcae4a160f",
+      "license": "MIT",
+      "license_file": "LICENSE.md",
+      "license_sha256": "387ac41ce622a0e0b90e82b8438896f42cb3e9905864af13ec3f4281ea3235e1"
+    },
+    {
+      "project": "KhronosGroup/Vulkan-Headers",
+      "commit": "31aa7f634b052d87ede4664053e85f3f4d1d50d3",
+      "sha256": "0bf563d455338056b0cb173ca6a71f08d3e343829e2dbefcae3f065d0d452c77",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE.md",
+      "license_sha256": "ac24e5ea920e4318e4d02c4086ae51f53cfb03feed06c18df1019e7ada1ec7bc"
+    },
+    {
+      "project": "KhronosGroup/SPIRV-Cross",
+      "commit": "476f384eb7d9e48613c45179e502a15ab95b6b49",
+      "sha256": "276c875a8b346e20cf5e44bc574058d76d36d42f2c4feff20168666b64e99cb9",
+      "license": "Apache-2.0",
+      "license_file": "LICENSE",
+      "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    }
+  ],
+  "original_gpu_glslc": {
+    "windows-x64": "644fe20877b3f54bc8ec7b421632db56f04555f3251bd053919d87e157ad856f"
+  }
 }

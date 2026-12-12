@@ -63,3 +63,7 @@ THE SOFTWARE.
 ```
 
 The [lock](deps.lock.json) pins the archives and exact license texts for ELFIO (Serge Lamikhov-Center, MIT), Rabbitizer (Decompollaborate, MIT), toml++ (Mark Gillard, MIT), fmt (Victor Zverovich and contributors, MIT with optional exception) and SLJIT (Zoltan Herczeg, BSD-2-Clause). The last is required to configure upstream CMake. The offline target does not build or link LiveRecomp or SLJIT. Their original notices remain in the local source trees. No N64ModernRuntime code is included.
+
+## Optional Original GPU
+
+The local diagnostic links [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp) (© 2020 Themaister), [Granite](https://github.com/Themaister/Granite) (© 2017–2023 Hans-Kristian Arntzen) and [volk](https://github.com/zeux/volk) (© 2018–2023 Arseny Kapoulkine) under MIT. It uses [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) and [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross) from Khronos and contributors under Apache-2.0 with individual file notices. The [bootstrap](scripts/bootstrap_gpu.py) preserves upstream notices and license files in each local source directory. The Vulkan SDK supplies the build-time shader compiler. The catalog package includes none of the renderer, compiled shaders or diagnostic binaries.

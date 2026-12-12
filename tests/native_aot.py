@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import aot
 
 CAPTURE = "--save-frame" in sys.argv
+GPU = "--original-gpu" in sys.argv
 
 
 def save_frame(data):
@@ -206,22 +207,66 @@ class Native(unittest.TestCase):
         self.assertEqual(state["tlb_writes"], 33)
         self.assertEqual((state["v0"], state["v1"]), (7, 49))
 
-    def test_rsp_task_replaces_boot_imem(self):
-        # DMA a new task into the same IMEM address, execute a vector
-        # operation and observe the result in DMEM through the CPU bus.
+    def run_task(self, code, *, original_gpu=False):
+        # DMA a new task into the same IMEM address as the boot program.
         words = [0x3c08a404, 0x3c09a408, 0xad200000, 0x240a1000, 0xad0a0000,
-                 0x240a0460, 0xad0a0004, 0x240a0017, 0xad0a0008,
+                 0x240a0460, 0xad0a0004, 0x240a0000 + len(code)*4-1, 0xad0a0008,
                  0x8d0a0018, 0x1540fffe, 0, 0, 0x240a0005,
                  0xad0a0010, 0x8d020010, 0x30420001, 0x1040fffd, 0, 0x3c0ba400,
-                 0x8d630020, 13, 0, 0,
-                 0x4a01086d, 0x48020800, 0xac020020, 13, 0, 0]
-        self.boot_image(struct.pack(">30I", *words))
-        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=4)
+                 0x8d630020, 13, 0, 0] + code
+        self.boot_image(struct.pack(f">{len(words)}I", *words))
+        return aot.run_passes("run", self.rom, ipl3=True, passes=4, original_gpu=original_gpu)
+
+    def test_rsp_task_replaces_boot_imem(self):
+        # VNXOR, VOR and a vector store/load round trip, followed by a
+        # scalar halfword and word transfer through DMEM back to the CPU.
+        status, result = self.run_task([0x4a01086d, 0x4a0108aa, 0xe8022002, 0xc8032002,
+                                        0x48021800, 0xa4020032, 0x84040032, 0xac040020, 13, 0])
         state = result["execution"]
         self.assertEqual(status, 0, state)
-        self.assertEqual((state["task_loads"], state["task_instructions"]), (1, 4))
-        self.assertEqual((state["sp_dma"], state["rsp_retired"]), (1, 6))
+        self.assertEqual((state["task_loads"], state["task_instructions"]), (1, 9))
+        self.assertEqual((state["sp_dma"], state["rsp_retired"]), (1, 11))
         self.assertEqual(state["v1"], 2**64-1)
+
+    def test_rsp_display_list_boundary(self):
+        status, result = self.run_task([0x34010800, 0x40814000, 0x40814800,
+                                        0x24210008, 0x40814800, 13])
+        self.assertEqual(status, 3)
+        state = result["execution"]
+        self.assertEqual((state["reason"], state["detail"]), ("unsubmitted RDP commands", "0x800"))
+        self.assertFalse(state["rsp_break"])
+
+    def test_rsp_integer_accumulation(self):
+        # Each lane starts at -1. VMUDH and VMADH add two products of +1
+        # into the middle of the 48-bit accumulator before SQV.
+        status, result = self.run_task([0x4a01086d, 0x4a010887, 0x4a01088f, 0xe8022002, 13, 0])
+        self.assertEqual(status, 0, result["execution"])
+        self.assertEqual(result["execution"]["v1"], 0x00020002)
+
+    def test_rsp_reciprocal(self):
+        # Reciprocal of zero returns 0x7fffffff. Read the latched high
+        # half into lane 1, preserving the low result in lane 0.
+        status, result = self.run_task([0x4a01086c, 0x4a0100b0, 0x4a0108b2, 0xe8022002, 13, 0])
+        self.assertEqual(status, 0, result["execution"])
+        self.assertEqual(result["execution"]["v1"] & 0xffffffff, 0xffff7fff)
+
+    @unittest.skipUnless(GPU, "requires --original-gpu and a Vulkan device")
+    def test_rsp_original_gpu(self):
+        # The last 48 bytes of this task are an RDP fill and FullSync.
+        task = [0x34010478, 0x40814000, 0x24210030, 0x40814800, 13, 0,
+                0x3f10013f, 0x1000, 0x2d000000, (320 << 14) | (240 << 2),
+                0x2f300000, 0, 0x37000000, 0xf80107c1,
+                0x36000000 | (319 << 14) | (239 << 2), 0, 0x29000000, 0]
+        status, result = self.run_task(task, original_gpu=True)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["rdp_commands"], state["full_syncs"]), (6, 1))
+        self.assertEqual(state["rdp_changed_bytes"], 320 * 240 * 2)
+        self.assertEqual(state["dp_current"], state["dp_end"])
+        task[6] = 0x01000000  # internal renderer controls are never guest commands
+        status, result = self.run_task(task, original_gpu=True)
+        self.assertEqual(status, 3)
+        self.assertEqual(result["execution"]["reason"], "unsupported RDP command")
 
     def test_rate_arithmetic(self):
         # Divide 7.0 by 2.0, compare against 7.0, then read an unsigned quotient.
@@ -323,6 +368,8 @@ class Native(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if GPU:
+        sys.argv.remove("--original-gpu")
     if CAPTURE:
         sys.argv.remove("--save-frame")
     unittest.main()

@@ -12,6 +12,8 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **Controller decision approved on 2026-12-12.** Use selective PIF HLE for controller identification and polling. The [SI interface](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/si/io.cpp) transfers 64 bytes between shared RDRAM and PIF RAM. The diagnostic profile has an idle [standard controller](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/controller/gamepad/gamepad.cpp) without a Pak on port one and three empty ports. [Joybus](https://reverseengineering.wiki/index.php/Platform%3ANintendo_64) commands for accessories and cartridge storage remain outside this contract.
 
+**Original GPU decision approved on 2026-12-12.** Integrate [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp/tree/1cecd042b2619bc505c12bfdc713808386f2b54d) with its pinned [Granite](https://github.com/Themaister/Granite/tree/cf71dee71fb00110749a9a3fcbd87b0297e49b6a) dependency subject to source, license and technical verification. Check RDRAM alignment and byte order, command range ownership, CPU and GPU synchronization, interrupt delivery and VI scanout before claiming output. RT64 remains a candidate for Native.
+
 | Boundary | Present scope and proposed contract |
 |---|---|
 | 1. Management launcher | The CLI inspects, imports and lists. Future library UI would use the same functions, expose graphics, audio and controls, show real progress and errors, request preparation and launch sessions. |
@@ -32,7 +34,7 @@ Each `<canonical SHA-256>/<record SHA-256>.json` holds the source identity and a
 
 1. **Offline compiler.** The MIT N64Recomp offline target lowers verified scalar spans. Project code handles transfers, delay slots and guarded operations. The original BSD homebrew in `tests/homebrew/` uses its own assembled MIPS III code. Its optional ELF checks entry and text bytes. The tool derives its own symbols from the image without per-game configuration.
 2. **Runtime and boot.** The independent BSD runtime starts at a diagnostic application entry or the original IPL3. Selective HLE requires evidence for every observable effect. N64ModernRuntime provides behavioral comparisons for service contracts such as task submission and VI events. Its GPL implementation stays separate.
-3. **RSP and RDP.** Compare RT64 as a Native candidate with a fidelity path based on original RSP task behavior and a candidate RDP implementation such as paraLLEl-RDP. A shared low-level renderer could reduce divergence at the cost of enhancement flexibility. Independently implementing both processors offers control over timing at higher cost. Check the actual tracked dependencies and host backends before selecting either. No renderer, task interception, interpreter, JIT, hybrid execution or process model has been chosen.
+3. **RSP and RDP.** Original RSP task code produces the command stream. The Original renderer must observe the same memory and command order as a future Native path. Never acknowledge unconsumed work as completed. Task interception and the production process model remain open.
 
 ### Preparation experiment and failure conditions
 

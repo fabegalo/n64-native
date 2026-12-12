@@ -34,7 +34,7 @@ def validate_sources(sources):
             raise ValueError(f"Invalid source lock for {spec['project']}")
 
 
-def materialize(spec):
+def materialize(spec, destination=None, include=None):
     project, rev = spec["project"], spec["commit"]
     archive = TOOLS / "downloads" / (rev + ".zip")
     archive.parent.mkdir(parents=True, exist_ok=True)
@@ -52,13 +52,15 @@ def materialize(spec):
         raise ValueError(f"Damaged source archive {archive}")
 
     name = project.split("/")[1]
-    dest = SOURCE if name == "N64Recomp" else SOURCE / "lib" / name
+    dest = destination or (SOURCE if name == "N64Recomp" else SOURCE / "lib" / name)
     with zipfile.ZipFile(archive) as z:
         for item in z.infolist():
             parts = PurePosixPath(item.filename).parts
             if not parts or parts[0] != f"{name}-{rev}" or ".." in parts:
                 raise ValueError("Invalid upstream source path")
             if item.is_dir():
+                continue
+            if include and not include(PurePosixPath(*parts[1:])):
                 continue
             path = dest.joinpath(*parts[1:])
             if not path.resolve().is_relative_to(dest.resolve()):

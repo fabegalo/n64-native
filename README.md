@@ -83,6 +83,19 @@ The default [diagnostic](docs/architecture.md#preparation-experiment-and-failure
 
 Exit 3 identifies an execution boundary. A breakpoint exits 0 and requires an independent check of the result. When `new_mapping_for_next_preparation` appears, a later run can compile the observed code and restart from the beginning. `--passes` limits automatic attempts to 1–64, default 1. A cold run may take several minutes. Use trusted inputs and keep `.local/aot/` private. The cache contains native translations and observed microcode.
 
+### Optional Original GPU diagnostic
+
+Windows x64 currently requires the locked `glslc` from Vulkan SDK 1.4.363.0 and a Vulkan device with direct host memory import. After the offline compiler setup, build the local paraLLEl-RDP library and run the hardware checks. This path is headless. Graphics commands, completed full syncs and VI readbacks are reported separately.
+
+```powershell
+.\scripts\devshell.cmd python scripts/bootstrap_gpu.py
+.\scripts\devshell.cmd cmake --build --preset release --target n64-vulkan-memory n64-rdp-test
+.\.local\build\release\n64-vulkan-memory.exe
+.\.local\build\release\n64-rdp-test.exe
+.\scripts\devshell.cmd python tests/native_aot.py --original-gpu
+.\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path\to\pif.bin" --original-gpu --passes 48
+```
+
 ## Contributing and license
 
 See [contributing](CONTRIBUTING.md), [security](SECURITY.md), [BSD-3-Clause](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Never submit proprietary game data, firmware, keys, saves or translated commercial code. Nintendo 64 is a trademark of Nintendo. This independent project has no Nintendo affiliation or endorsement.

@@ -83,6 +83,19 @@ Por padrão, o [diagnóstico](docs/architecture.md#preparation-experiment-and-fa
 
 O código de saída 3 indica o limite encontrado. Um breakpoint retorna 0 e exige conferir o resultado separadamente. Se aparecer `new_mapping_for_next_preparation`, a próxima execução pode compilar o código observado e recomeçar do início. `--passes` limita as tentativas automáticas a 1–64, com padrão 1. A primeira execução pode levar vários minutos. Use entradas confiáveis e mantenha `.local/aot/` privada. O cache contém traduções nativas e microcódigo observado.
 
+### Diagnóstico opcional com Original GPU
+
+No Windows x64, este teste requer o `glslc` do Vulkan SDK 1.4.363.0 com o hash registrado e uma GPU Vulkan com importação direta da memória do computador. Após preparar o compilador AOT, compile a biblioteca local do paraLLEl-RDP e execute os testes de hardware. O diagnóstico roda sem janela e informa separadamente os comandos gráficos, as sincronizações completas e as leituras de vídeo da VI.
+
+```powershell
+.\scripts\devshell.cmd python scripts/bootstrap_gpu.py
+.\scripts\devshell.cmd cmake --build --preset release --target n64-vulkan-memory n64-rdp-test
+.\.local\build\release\n64-vulkan-memory.exe
+.\.local\build\release\n64-rdp-test.exe
+.\scripts\devshell.cmd python tests/native_aot.py --original-gpu
+.\scripts\devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "caminho\para\pif.bin" --original-gpu --passes 48
+```
+
 ## Contribuição e licença
 
 Consulte [como contribuir](CONTRIBUTING.md), [segurança](SECURITY.md), [BSD-3-Clause](LICENSE) e [avisos de terceiros](THIRD_PARTY_NOTICES.md). Nunca envie conteúdo proprietário de jogos, firmware, chaves, saves ou código recompilado de jogos comerciais. Nintendo 64 é marca da Nintendo. O projeto é independente e não tem vínculo ou endosso da Nintendo.

@@ -3,6 +3,10 @@
 #include "recomp.h"
 #include "sha256.hpp"
 #include "rdram.hpp"
+#include "memory.hpp"
+#ifdef N64_ORIGINAL_GPU
+#include "original_gpu.hpp"
+#endif
 #include "rsp.hpp"
 #include "si.hpp"
 
@@ -33,17 +37,14 @@ struct Halt {
     uint32_t detail;
 };
 
-struct Machine : recomp_context {
-    static constexpr uint32_t ram_size = 4 * 1024 * 1024;
+struct Machine : recomp_context, Memory {
     static constexpr uint32_t sp_base = 0x04000000;
-    static constexpr uint32_t dmem_size = 4096;
-    static constexpr uint32_t memory_size = ram_size + 2 * dmem_size;
     static constexpr uint32_t absent = 0x00800000;
     static constexpr uint32_t max_steps = 2'000'000;
     static constexpr uint32_t boot_steps = 80'000'000;
     enum : uint8_t { present = 1, code = 2, written = 4, invalidated = 8,
                      executed = 16, stale = 32, pif_token = 64 };
-    std::vector<uint8_t> ram, flags;
+    std::vector<uint8_t> flags;
     std::vector<uint8_t> cartridge;
     bool boot = false;
     struct {
@@ -58,6 +59,14 @@ struct Machine : recomp_context {
     uint32_t pif_gprs = 0;
     bool pending_pif = false, store_pif = false;
     uint32_t dp_clock_start = 0, dp_tmem_busy = 0;
+    uint32_t dp_start = 0, dp_end = 0, dp_current = 0;
+    bool dp_start_valid = false, dp_xbus = false;
+#ifdef N64_ORIGINAL_GPU
+    std::unique_ptr<OriginalGpu> gpu;
+    uint32_t dp_commands = 0, dp_syncs = 0, dp_changes = 0;
+    unsigned scans = 0, scan_width = 0, scan_height = 0;
+    std::vector<uint8_t> scan;
+#endif
     uint32_t app_entry = 0, app_size = 0, app_started = 0;
     struct Module {
         uint32_t base, size;
@@ -105,7 +114,7 @@ struct Machine : recomp_context {
     std::vector<uint8_t> relocated;
     uint32_t relocated_base = 0;
 
-    Machine() : recomp_context{}, ram(memory_size), flags(memory_size) {}
+    Machine() : recomp_context{}, flags(memory_size) {}
 
     [[noreturn]] void halt(const char* why, uint32_t detail = 0) const {
         throw Halt{why, detail};
@@ -133,6 +142,52 @@ struct Machine : recomp_context {
 
     void step_rsp();
 
+    void submit_dp() {
+#ifdef N64_ORIGINAL_GPU
+        if (dp_xbus || dp_end < dp_current || dp_end > ram_size)
+            halt("unsupported DP range", dp_current);
+        std::vector<uint32_t> words;
+        auto cursor = dp_current;
+        unsigned syncs = 0, commands = 0;
+        while (cursor != dp_end) {
+            require_byte(cursor);
+            const unsigned op = ram[cursor] & 63;
+            const auto size = command_words(op) * 4;
+            if (!size) halt("unsupported RDP command", op);
+            if (dp_end - cursor < size) break; // More data may arrive on the next END write.
+            const auto end = cursor + size;
+            while (cursor != end) {
+                uint32_t word = 0;
+                for (unsigned i = 0; i < 4; ++i) {
+                    require_byte(cursor);
+                    word = (word << 8) | ram[cursor++];
+                }
+                words.push_back(word);
+            }
+            ++commands;
+            if (op == 0x29) ++syncs;
+        }
+        if (words.empty()) return;
+        // This read-only comparison snapshot tracks changes to translated
+        // code and known bytes. Both processors use the same RAM allocation.
+        const std::vector<uint8_t> before(ram.begin(), ram.begin() + ram_size);
+        if (!gpu) gpu = std::make_unique<OriginalGpu>(*this);
+        gpu->submit(words);
+        for (unsigned i = 0; i < ram_size; ++i) {
+            if (ram[i] == before[i]) continue;
+            check_store(i);
+            mark_byte(i, present | written);
+            ++dp_changes;
+        }
+        dp_current = cursor;
+        dp_commands += commands;
+        dp_syncs += syncs;
+        if (syncs) dp_interrupt = true;
+#else
+        halt("unsubmitted RDP commands", dp_current);
+#endif
+    }
+
     uint32_t interrupts() const {
         return (sp.interrupt ? 1u : 0u) | (si.interrupt ? 2u : 0u)
              | (ai_interrupt ? 4u : 0u) | (vi_interrupt ? 8u : 0u)
@@ -151,6 +206,12 @@ struct Machine : recomp_context {
         if (vi[4] >= vi[6]) {
             ++vi_fields;
             vi[4] = vi[0] & 0x40 ? vi_fields & 1 : 0;
+#ifdef N64_ORIGINAL_GPU
+            if (gpu && (vi_mask & 0x36c7) == 0x36c7) {
+                scan = gpu->scanout(vi, scan_width, scan_height);
+                if (!scan.empty()) ++scans;
+            }
+#endif
         }
         if ((vi[4] >> 1) == (vi[3] >> 1)) vi_interrupt = true;
     }
@@ -178,9 +239,9 @@ struct Machine : recomp_context {
         return true;
     }
 
-    uint32_t sp_load(uint32_t address) const {
+    uint32_t sp_load(uint32_t address, unsigned size) const {
         uint32_t word = 0;
-        for (unsigned i = 0; i < 4; ++i) {
+        for (unsigned i = 0; i < size; ++i) {
             const auto index = ram_size + ((address + i) & 4095);
             require_byte(index);
             word = (word << 8) | ram[index];
@@ -188,28 +249,31 @@ struct Machine : recomp_context {
         return word;
     }
 
-    void sp_store(unsigned address, uint32_t value) {
-        for (unsigned i = 0; i < 4; ++i) {
+    void sp_store(unsigned address, uint32_t value, unsigned size) {
+        for (unsigned i = 0; i < size; ++i) {
             const auto index = ram_size + ((address+i) & 4095);
             check_store(index);
-            ram[index] = uint8_t(value >> (24-8*i));
+            ram[index] = uint8_t(value >> (8*(size-1-i)));
             mark_byte(index, present | written);
         }
     }
 
-    void sp_sqv(unsigned reg, unsigned address) {
-        if (address & 15) halt("unaligned RSP vector store", address);
-        for (unsigned i = 0; i < 8; i += 2)
-            sp_store(address+2*i, uint32_t(sp.v[reg][i]) << 16 | sp.v[reg][i+1]);
+    template<bool store> void sp_transfer(unsigned reg, unsigned address, unsigned element, unsigned size) {
+        if (size == 16) size -= address & 15;
+        if constexpr (!store) size = std::min(size, 16-element);
+        for (unsigned i = 0; i < size; ++i) {
+            const auto byte = (element+i) & 15;
+            auto& lane = sp.v[reg][byte/2];
+            const auto shift = byte & 1 ? 0 : 8;
+            if constexpr (store) sp_store(address+i, lane >> shift, 1);
+            else lane = uint16_t((lane & ~(255u << shift)) | (sp_load(address+i, 1) << shift));
+        }
     }
 
-    void sp_lqv(unsigned reg, unsigned address) {
-        if (address & 15) halt("unaligned RSP vector load", address);
+    template<bool store> void sp_packed(unsigned reg, unsigned address, unsigned shift) {
         for (unsigned i = 0; i < 8; ++i) {
-            const auto index = ram_size + (address & 4095) + 2*i;
-            require_byte(index);
-            require_byte(index + 1);
-            sp.v[reg][i] = uint16_t(ram[index] << 8 | ram[index + 1]);
+            if constexpr (store) sp_store(address+i, sp.v[reg][i] >> shift, 1);
+            else sp.v[reg][i] = uint16_t(sp_load(address+i, 1) << shift);
         }
     }
 
@@ -226,9 +290,10 @@ struct Machine : recomp_context {
             sp.semaphore = true;
             return previous;
         }
-        // No DP command submission is accepted by this probe. The command
-        // buffer remains ready, with no start/end pair or pending DMA.
-        case 11: return 1u << 7;
+        case 8: return dp_start;
+        case 9: return dp_end;
+        case 10: return dp_current;
+        case 11: return (1u << 7) | (dp_start_valid << 10) | dp_xbus;
         case 12: return uint32_t((uint64_t(retired - dp_clock_start) * 2 / 3) & 0xffffff);
         default: halt("unsupported RSP register read", reg);
         }
@@ -248,8 +313,20 @@ struct Machine : recomp_context {
             break;
         case 4: sp.control(value); break;
         case 7: sp.semaphore = false; break;
+        case 8:
+            if (!dp_start_valid) dp_start = value & 0xfffff8;
+            dp_start_valid = true;
+            break;
+        case 9:
+            dp_end = value & 0xfffff8;
+            if (dp_start_valid) dp_current = dp_start;
+            dp_start_valid = false;
+            if (dp_current != dp_end) submit_dp();
+            break;
         case 11:
-            if (value & ~0x240u) halt("unsupported DP control", value);
+            if (value & ~0x243u) halt("unsupported DP control", value);
+            if (value & 1) dp_xbus = false;
+            if (value & 2) dp_xbus = true;
             if (value & 0x40) dp_tmem_busy = 0;
             if (value & 0x200) dp_clock_start = retired;
             break;
@@ -1222,6 +1299,21 @@ struct Machine : recomp_context {
         if (si.transfers) std::cout << ",\"si_dma\":" << si.transfers
                                     << ",\"pad_identifications\":" << si.identities
                                     << ",\"pad_polls\":" << si.polls;
+        if (dp_end) std::cout << ",\"dp_current\":" << dp_current << ",\"dp_end\":" << dp_end
+                              << ",\"dp_xbus\":" << (dp_xbus ? "true" : "false");
+#ifdef N64_ORIGINAL_GPU
+        if (gpu) std::cout << ",\"rdp_commands\":" << dp_commands << ",\"full_syncs\":" << dp_syncs
+                           << ",\"rdp_changed_bytes\":" << dp_changes << ",\"vi_scans\":" << scans;
+        if (!scan.empty()) {
+            Sha256 hash;
+            hash.update(scan);
+            unsigned lit = 0;
+            for (size_t i = 0; i < scan.size(); i += 4)
+                if (scan[i] || scan[i+1] || scan[i+2]) ++lit;
+            std::cout << ",\"scan_width\":" << scan_width << ",\"scan_height\":" << scan_height
+                      << ",\"nonblack_pixels\":" << lit << ",\"scan_sha256\":\"" << hash.finish() << '"';
+        }
+#endif
         if (module_start) std::cout << ",\"module_execution\":" << module_start
                                     << ",\"modules_checked\":" << modules_checked;
         const bool indirect = std::string_view(stop.reason) == "unresolved native target";

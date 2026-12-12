@@ -75,7 +75,7 @@ def snapshot(path, ipl3=False):
     return meta, data
 
 
-def inputs(meta):
+def inputs(meta, original_gpu=False):
     if not RECEIPT.is_file():
         raise ValueError("Build the locked offline compiler with scripts/bootstrap_aot.py first")
     tool = compiler_identity()
@@ -87,7 +87,7 @@ def inputs(meta):
     compiler = Path(compiler).resolve()
     files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "src/runtime/probe.cpp",
              "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/rdram.hpp",
-             "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/content/sha256.hpp")
+             "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/runtime/memory.hpp", "src/content/sha256.hpp")
     tools = [compiler]
     if WIN:
         tools.extend(compiler.parent / p for p in ("c1xx.dll", "c2.dll", "link.exe"))
@@ -99,6 +99,11 @@ def inputs(meta):
                 compiler={p.name: sha(p) for p in tools}, flags=FLAGS,
                 code={name: sha(ROOT / name) for name in files}, content=sha(CONTENT),
                 version=subprocess.check_output([CLI, "--version"], text=True).strip())
+    if original_gpu:
+        from bootstrap_gpu import RECEIPT as gpu_receipt, identity
+        if not WIN or not gpu_receipt.is_file() or json.loads(gpu_receipt.read_bytes()) != identity():
+            raise ValueError("Build the verified Original GPU with scripts/bootstrap_gpu.py first")
+        spec["original_gpu"] = json.loads(gpu_receipt.read_bytes())
     return compiler, spec
 
 
@@ -127,6 +132,9 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         includes = [("/I" if WIN else "-I") + str(folder)
                     for folder in (work, SOURCE / "include", ROOT / "src/content")]
         cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", CONTENT]
+        if "original_gpu" in spec:
+            from bootstrap_gpu import LIB
+            cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
         result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         if result.returncode:
@@ -325,7 +333,7 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b""):
     return False
 
 
-def probe(action, path, *, ipl3=False, pif=None):
+def probe(action, path, *, ipl3=False, pif=None, original_gpu=False):
     if pif and not ipl3:
         raise ValueError("--pif requires --ipl3")
     profile, imem = pif_handoff(pif) if pif else (None, b"")
@@ -336,7 +344,7 @@ def probe(action, path, *, ipl3=False, pif=None):
     mapping = None
     observed = {}
     if action != "analyze":
-        compiler, spec = inputs(meta)
+        compiler, spec = inputs(meta, original_gpu)
         spec["handoff"] = handoff
         spec["pif"] = profile
         if ipl3 and profile:
@@ -387,7 +395,8 @@ def probe(action, path, *, ipl3=False, pif=None):
     result.update(preparation=exe.parent.name, reused=reused)
     if action == "prepare":
         return 0, result
-    native = subprocess.run([exe], input=data + imem + cart, stdout=subprocess.PIPE, timeout=20, cwd=exe.parent)
+    native = subprocess.run([exe], input=data + imem + cart, stdout=subprocess.PIPE,
+                            timeout=60 if original_gpu else 20, cwd=exe.parent)
     if native.returncode not in (0, 3):
         raise ValueError(f"Native probe failed with exit code {native.returncode}")
     stop = result["execution"] = json.loads(native.stdout)
@@ -410,11 +419,11 @@ def probe(action, path, *, ipl3=False, pif=None):
     return native.returncode, result
 
 
-def run_passes(action, path, *, ipl3=False, pif=None, passes=1):
+def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False):
     if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
         raise ValueError("Use --passes 1..64 with run only")
     for count in range(1, passes + 1):
-        status, result = probe(action, path, ipl3=ipl3, pif=pif)
+        status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu)
         if not result.get("new_mapping_for_next_preparation"):
             break
     if passes > 1:
@@ -429,10 +438,11 @@ def main():
     parser.add_argument("--ipl3", action="store_true", help="start with the original IPL3 in SP DMEM")
     parser.add_argument("--pif", type=Path, help="use the verified IPL2 IMEM handoff from a local PIF dump")
     parser.add_argument("--passes", type=int, default=1, help="limit offline attempts after new evidence (1..64)")
+    parser.add_argument("--original-gpu", action="store_true", help="enable verified paraLLEl-RDP on Windows x64")
     args = parser.parse_args()
     try:
         status, result = run_passes(
-            args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes)
+            args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes, original_gpu=args.original_gpu)
         print(json.dumps(result, sort_keys=True))
         return status
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
