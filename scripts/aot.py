@@ -458,7 +458,15 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
                 if len(offsets) > 16:
                     return False
                 offset = cart.find(b"Yaz0", offset+4, end)
-        for offset in sorted(offsets):
+        # Audio and asset transfers can evict a loaded overlay from the
+        # machine's recent PI ring before its first call. Retain only ROM
+        # offsets, never guest RAM. Older candidates require full live text.
+        history = observed.get("yaz0_sources", [])
+        if (not isinstance(history, list) or len(history) > 256 or
+                any(type(o) is not int or o < 0 or cart[o:o+4] != b"Yaz0" for o in history)):
+            raise ValueError("Invalid observed PI source")
+        sources = list(dict.fromkeys([*sorted(offsets), *history]))[:256]
+        for offset in sources if indirect else sorted(offsets):
             # A later allocation can relocate the same cartridge image.
             # Only indirect recovery verifies the complete relocated text.
             if not indirect and any(item[1] == offset for item in observed.get("modules", [])):
@@ -499,6 +507,7 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
                     roots.append(pc)
             observed.setdefault("modules", []).append(candidates[0])
             observed["modules"].sort()
+            observed["yaz0_sources"] = sources
             return True
     if (stop["reason"] == "unresolved native target" and application and stop.get("application_start")):
         pc = int(stop["detail"], 16)

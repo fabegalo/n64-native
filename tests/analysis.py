@@ -480,7 +480,16 @@ class Discovery(unittest.TestCase):
         # The same DMA source can be relocated again at a different base.
         second = base + 0x1000
         relocated = live[:68] + struct.pack(">I", 0x25085500) + live[72:]
-        move = dict(stop, detail=hex(second), observed_start=second, observed_text=relocated.hex())
+        # Sixteen intervening transfers no longer include the compressed image.
+        move = dict(stop, detail=hex(second), observed_start=second, observed_text=relocated.hex(),
+                    dma_sources=[[4, 8]]*16)
+        self.assertEqual(evidence["yaz0_sources"], [0])
+        self.assertFalse(aot.boot_evidence(move.copy(), header, {}, True, 0, compressed))
+        with self.assertRaisesRegex(ValueError, "PI source"):
+            aot.boot_evidence(move.copy(), header, dict(yaz0_sources=[4]), True, 0, compressed)
+        # An identical older image at a second observed source is ambiguous.
+        duplicate = dict(yaz0_sources=[0, len(compressed)])
+        self.assertFalse(aot.boot_evidence(move.copy(), header, duplicate, True, 0, compressed*2))
         corrupt = dict(move, observed_text=(relocated[:-1] + b"\x01").hex())
         self.assertFalse(aot.boot_evidence(corrupt, header, evidence, True, 0, compressed))
         self.assertTrue(aot.boot_evidence(move.copy(), header, evidence, True, 0, compressed))
