@@ -28,6 +28,29 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_boot_observations_survive_host_changes_only(self):
+        spec = dict(image="a"*64, pif={"sha256": "b"*64}, handoff="IPL3", boot_flag=63,
+                    version="first", compiler="one", sram_size=32768)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(aot, "CACHE", Path(tmp)):
+            path = aot.boot_path(spec)
+            self.assertEqual(aot.read_boot(path), {})
+            observed = dict(roots=[0x80001000], tasks=[[0, [13]]])
+            aot.write_boot(path, observed)
+            rebuilt = dict(spec, version="second", compiler="two")
+            self.assertNotEqual(aot.cache_path(spec), aot.cache_path(rebuilt))
+            self.assertEqual(aot.read_boot(aot.boot_path(rebuilt)), observed)
+            for key, value in dict(image="c"*64, pif=None, handoff="other", boot_flag=145,
+                                   sram_size=None).items():
+                other = aot.boot_path({**spec, key: value})
+                self.assertEqual(aot.read_boot(other), {})
+                other.parent.mkdir()
+                other.write_bytes(path.read_bytes())
+                with self.assertRaisesRegex(ValueError, "mismatched"):
+                    aot.read_boot(other)
+            path.write_bytes(path.read_bytes().replace(b"[13]", b"[14]"))
+            with self.assertRaisesRegex(ValueError, "Damaged"):
+                aot.read_boot(path)
+
     def test_checkpoint_requires_exact_machine_and_cold_equivalence(self):
         with tempfile.TemporaryDirectory() as folder:
             cp = Checkpoint(Path(folder))

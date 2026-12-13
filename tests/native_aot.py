@@ -571,9 +571,9 @@ class Native(unittest.TestCase):
         self.boot_image(payload.ljust((len(payload)+7) & ~7, bytes(1)))
         aot.run_passes("run", self.rom, ipl3=True, passes=2, original_gpu=restore)
         path = next(aot.CACHE.glob("*/boot.json"))
-        evidence = json.loads(path.read_bytes())
+        evidence = aot.read_boot(path)
         evidence.update(roots=[0x80002000], modules=records[:2])
-        path.write_text(json.dumps(evidence))
+        aot.write_boot(path, evidence)
         status, result = aot.probe("run", self.rom, ipl3=True, original_gpu=restore,
                                    checkpoint=checkpoint, final=False)
         state = result["execution"]
@@ -583,7 +583,7 @@ class Native(unittest.TestCase):
         self.assertEqual(state["modules_checked"], 2)
         before = json.loads((aot.CACHE/result["preparation"]/"receipt.json").read_bytes())["objects"]
         evidence["modules"] = records
-        path.write_text(json.dumps(evidence))
+        aot.write_boot(path, evidence)
         status, again = aot.probe("run", self.rom, ipl3=True, original_gpu=restore, checkpoint=checkpoint)
         if checkpoint:
             self.assertEqual(checkpoint.restores, 1)

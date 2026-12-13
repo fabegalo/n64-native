@@ -116,6 +116,41 @@ def cache_path(spec):
     return CACHE / hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
+def boot_path(spec):
+    # Observed guest bytes and addresses survive a host rebuild. No machine
+    # state, executable or compiler object uses this narrower identity.
+    return cache_path(dict(schema="boot-observations-v1", image=spec["image"], pif=spec["pif"],
+                           handoff=spec["handoff"], boot_flag=spec.get("boot_flag"),
+                           sram_size=spec.get("sram_size"))) / "boot.json"
+
+
+def boot_record(path, observed):
+    data = json.dumps([path.parent.name, observed], sort_keys=True).encode()
+    return dict(observed=observed, sha256=hashlib.sha256(data).hexdigest())
+
+
+def read_boot(path):
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Invalid boot observation path")
+    if not path.exists():
+        return {}
+    record = json.loads(path.read_bytes())
+    if (not isinstance(record, dict) or not isinstance(record.get("observed"), dict) or
+            record != boot_record(path, record["observed"])):
+        raise ValueError("Damaged or mismatched boot observations")
+    return record["observed"]
+
+
+def write_boot(path, observed):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError("Invalid boot observation path")
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        staged = Path(tmp) / "boot.json"
+        staged.write_text(json.dumps(boot_record(path, observed)), encoding="ascii")
+        staged.replace(path)
+
+
 def native_unit(compiler, spec, unit, includes, defines, timeout, *, renderer=False):
     sources = [sha(unit)]
     for name in re.findall(r'^#include "([^"]+\.c)"', unit.read_text(), re.M):
@@ -554,9 +589,10 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             # executes the original checksum code and both comparisons.
             spec["boot_flag"] = {0x6170a4a1: 0x3f, 0x90bb6cb5: 0x3f, 0x98bc2c86: 0x91}.get(
                 zlib.crc32(data[HEADER_SIZE:]))
-        evidence = cache_path(spec) / ("boot.json" if ipl3 else "fetch.json")
-        if ipl3 and evidence.exists():
-            observed = json.loads(evidence.read_bytes())
+        evidence = boot_path(spec) if ipl3 else cache_path(spec) / "fetch.json"
+        if ipl3:
+            observed = read_boot(evidence)
+        if observed:
             spec["rsp"] = observed.get("rsp", {})
             spec["tasks"] = observed.get("tasks", [])
             spec["relocation"] = mapping = observed.get("relocation")
@@ -663,10 +699,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     if checkpoint and (final or not learned):
         checkpoint.confirm(native)
     if learned:
-        with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
-            staged = Path(tmp) / "boot.json"
-            staged.write_text(json.dumps(observed), encoding="ascii")
-            staged.replace(evidence)
+        write_boot(evidence, observed)
         result["new_mapping_for_next_preparation"] = True
     if (not ipl3 and not mapping and "fetch_page" in stop and
             0 <= int(stop["detail"], 16) - (entry - 0x80000000) < len(data)):
