@@ -18,6 +18,8 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **Interactive session approved on 2026-12-12.** Use SDL for the cross-platform host adapter. Keep the translated CPU, RSP, RDP, memory and devices in one process and one machine state. Present verified VI output, submit original AI stereo samples and sample keyboard and gamepad input into the existing SI ports. Closing the window ends the session. SDL owns host devices and supplies no guest hardware implementation.
 
+**RDP batching approved on 2026-12-12.** Group commands in order and synchronize before conflicting memory access, completion interrupts and VI readback. Verify equivalent memory, video, audio and guest timing. The initial optimization only leaves register-only commands queued across submissions.
+
 | Boundary | Present scope and proposed contract |
 |---|---|
 | 1. Management launcher | The CLI inspects, imports and lists. Future library UI would use the same functions, expose graphics, audio and controls, show real progress and errors, request preparation and launch sessions. |

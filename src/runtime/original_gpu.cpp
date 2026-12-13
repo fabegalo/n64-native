@@ -58,7 +58,10 @@ struct OriginalGpu::Impl {
             static_cast<Impl*>(opaque)->access_range(address, count, write);
         }, this);
     }
-    ~Impl() { processor->set_rdram_access_callback(nullptr, nullptr); }
+    ~Impl() {
+        processor->idle();
+        processor->set_rdram_access_callback(nullptr, nullptr);
+    }
 
     // The CPU and RSP use big-endian bytes. The shader ABI uses native
     // uint32_t words. Transfer exclusive ownership in place, excluding SP RAM.
@@ -147,6 +150,19 @@ OriginalGpu::OriginalGpu(Memory& mem) : impl(std::make_unique<Impl>(mem)) {}
 OriginalGpu::~OriginalGpu() = default;
 
 void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed, void* opaque) {
+    // The renderer's FIFO copies command words. Register setters have no
+    // RDRAM footprint, so they can remain queued across DP END writes.
+    // Draws, texture loads and syncs always use the ownership fence below.
+    // VI drains this same FIFO in begin_frame_context before scanout.
+    while (!words.empty()) {
+        const unsigned op = (words.front() >> 24) & 63;
+        if (!(op == 0 || (op >= 0x2a && op <= 0x2f) || op == 0x32 || op == 0x35 || op >= 0x37))
+            break;
+        if (words.size() < 2) throw std::runtime_error("Invalid RDP command stream");
+        impl->processor->enqueue_command(2, words.data());
+        words = words.subspan(2);
+    }
+    if (words.empty()) return;
     {
         Impl::Access access(*impl, false, changed != nullptr);
         while (!words.empty()) {

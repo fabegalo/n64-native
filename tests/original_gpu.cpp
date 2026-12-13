@@ -22,11 +22,21 @@ int main() {
             0x29000000, 0
         };
         std::vector<uint8_t> observed(machine.ram_size);
-        gpu.submit(fill, [](void* opaque, uint32_t at) {
+        // Split state updates across reused CPU command storage. The RDP
+        // must own them before submission returns, even without a fence.
+        for (unsigned i = 0; i < 8; i += 2) {
+            uint32_t state[]{fill[i], fill[i+1]};
+            gpu.submit(state);
+            state[0] = state[1] = 0;
+        }
+        if (!std::equal(machine.ram.begin(), machine.ram.end(), expected.begin()))
+            throw std::runtime_error("State command modified memory");
+        gpu.submit(std::span(fill).subspan(8, 2), [](void* opaque, uint32_t at) {
             auto& mask = *static_cast<std::vector<uint8_t>*>(opaque);
             if (at >= mask.size() || mask[at]) throw std::runtime_error("Invalid changed-byte callback");
             mask[at] = 1;
         }, &observed);
+        gpu.submit(std::span(fill).last(2));
         for (unsigned i = 0; i < machine.ram_size; ++i)
             if (observed[i] != uint8_t(machine.ram[i] != expected[i]))
                 throw std::runtime_error("Incomplete RDRAM change tracking at " + std::to_string(i));
