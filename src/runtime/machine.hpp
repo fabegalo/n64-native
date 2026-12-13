@@ -97,6 +97,15 @@ struct Machine : recomp_context, Memory {
     std::vector<Module> modules;
     std::vector<Module> variants;
     Module* running_variant = nullptr;
+    struct VerifiedSpan {
+        uint32_t address = 0, count = 0;
+        uint64_t generation = 0;
+        const Module* owner = nullptr;
+    };
+    static constexpr unsigned code_page = 4096;
+    std::array<uint64_t, ram_size/code_page> generations{};
+    std::vector<VerifiedSpan> spans = std::vector<VerifiedSpan>(4096);
+    bool enter_span(uint32_t address, unsigned count, uint32_t reads, uint32_t completed, uint32_t last);
     uint64_t module_start = 0;
     uint32_t modules_checked = 0;
     struct Source { uint32_t begin, end; };
@@ -158,6 +167,7 @@ struct Machine : recomp_context, Memory {
                 if (0x80000000u + offset - variant.base < variant.size)
                     variant.identity_valid = false;
         if (!(flags[offset] & code)) return;
+        if (offset < ram_size) ++generations[offset/code_page];
         const uint32_t word = offset & ~3u;
         const bool completed_ipl = app_started && word + 0x80000000u - relocated_base < relocated.size();
         // A caller may reclaim a returned module's memory. Invalidate the
@@ -177,6 +187,8 @@ struct Machine : recomp_context, Memory {
     }
 
     void step_rsp();
+    uint64_t idle_remaining = 0;
+    bool chain_rsp(unsigned next_pc, unsigned image);
 
     void ai_write(uint32_t pa, uint32_t value) {
         switch (pa) {

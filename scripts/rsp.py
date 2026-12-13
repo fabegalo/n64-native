@@ -121,7 +121,7 @@ def generate_rsp(words, tasks=()):
     finish = ['default: halt("unprepared RSP code", address);',
               "} ++sp.retired; if (app_started) ++sp.task_instructions; if (sp.single) sp.halted = true;",
               "}(address, fetched);"]
-    for index, pc, word in cases:
+    for pos, (index, pc, word) in enumerate(cases):
         if type(pc) is not int or pc & 3 or not 0 <= pc < 4096 or type(word) is not int or not 0 <= word < 2**32:
             raise ValueError("Invalid RSP code map")
         i = Insn(pc, word)
@@ -164,7 +164,13 @@ def generate_rsp(words, tasks=()):
         if i.op in (32, 33, 35, 36, 37) or i.op == 16 and i.rs == 0:
             rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
         rows += ["sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
-                 "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i), "break;"]
+                 "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i)]
+        if (index and pc % 256 != 252 and pos+1 < len(cases) and cases[pos+1][:2] == (index, pc+4)
+                and i.op != 16 and not (i.op == 0 and i.fn == 13)):
+            rows += [f"if (!idle_remaining || !chain_rsp({pc+4}, {index})) break;",
+                     f"address = {pc+4}; fetched = sp_fetch(address);", "[[fallthrough]];"]
+        else:
+            rows.append("break;")
     if page is not None:
         rows.extend(finish)
     rows += ['default: halt("unprepared RSP code", address);', "} }"]

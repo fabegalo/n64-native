@@ -107,11 +107,36 @@ void n64::Machine::idle() {
         in_slot = !(ticks & 1);
         pc = in_slot ? slot : slot-4;
         sp.phase = sp.phase + 2*distance - 3;
+        idle_remaining = ticks;
         sp_tick();
+        ticks = idle_remaining;
+        idle_remaining = 0;
         if ((sp.interrupt && (mask & 1)) || (dp_interrupt && (mask & 32))) exception(0);
     }
     pc = slot;
     in_slot = false;
+}
+
+// Only sequential instructions without device writes may fall through.
+// The enclosing idle loop already bounded the window at the next event.
+bool n64::Machine::chain_rsp(unsigned next_pc, unsigned image) {
+    const unsigned distance = sp.phase ? 1 : 2;
+    if (idle_remaining < distance || sp.single || sp.halted || sp.dma.remaining ||
+        sp.pc != next_pc || sp.bubble || sp.variant[next_pc/4] != image || !image) return false;
+    ++sp.retired;
+    ++sp.task_instructions;
+    idle_remaining -= distance;
+    retired += distance;
+    if (distance == 1) {
+        pc = in_slot ? pc-4 : pc+4;
+        in_slot = !in_slot;
+    }
+    const auto delta = distance * 48'681'818ull;
+    if (ai.rate || ai.count) ai.phase += delta;
+    if (vi[6] && (vi[7] & 4095)) vi_phase += delta;
+    sp.phase = sp.phase + 2*distance - 3;
+    ++sp.ticks;
+    return true;
 }
 
 namespace {
@@ -178,6 +203,69 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
     }
     if (s.vector_source && s.pc == 0x8000018c) s.vector_source = 0;
 }
+}
+
+// Only emitted for non-trapping register operations. A failed guard must
+// leave the instruction-by-instruction path at the original boundary.
+bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
+                              uint32_t completed, uint32_t last) {
+    const auto at = address - 0x80000000u;
+    if (!started || !app_started || resume_pc || vector_source || in_slot || running_variant ||
+        mapped_size || at >= ram_size || (address & 3) || count < 3 ||
+        count > (code_page - at%code_page)/4 || pending_bytes != 15 || pending_pif ||
+        (reads & ~(known | pending)) || !sp.halted || sp.dma.remaining || pi.remaining || si.remaining)
+        return false;
+    if (host ? count >= 4096 - (retired & 4095) : retired+count >= (boot ? boot_steps : max_steps))
+        return false;
+    if ((status_reg & 7) == 1 && (status_reg & pending_ip())) return false;
+    if (count_write && compare) {
+        const auto elapsed = retired - count_epoch;
+        const auto distance = uint32_t(*compare - uint32_t(*count_write + elapsed/2));
+        if (distance && distance <= (count + (elapsed & 1))/2) return false;
+    }
+    const auto delta = count * 48'681'818ull;
+    const bool audio = ai.rate || ai.count;
+    const bool video = vi[6] && (vi[7] & 4095);
+    if ((audio && ai.phase+delta >= (ai.rate+1)*93'750'000ull) ||
+        (video && vi_phase+delta >= (uint64_t(vi[7] & 4095)+1)*93'750'000)) return false;
+
+    const auto generation = generations[at/code_page];
+    auto& span = spans[(at >> 2) % spans.size()];
+    const auto* owner = loaded_module(address);
+    if (span.address != address || span.count != count || span.generation != generation || span.owner != owner) {
+        // The first execution must establish code and executed flags in order.
+        // Every writer of a code byte goes through check_store, including SP DMA.
+        for (unsigned i = 0; i < count*4; i += 4) {
+            if (loaded_module(address+i) != owner || address+i-relocated_base < relocated.size() ||
+                (flags[at+i] & (executed | stale)) != executed) return false;
+            uint32_t state;
+            std::memcpy(&state, flags.data()+at+i, 4);
+            constexpr auto mask = (present | code)*0x01010101u;
+            if ((state & mask) != mask) return false;
+        }
+        const auto offset = address - (owner ? owner->base : app_entry);
+        const uint8_t* expected;
+        if (owner) {
+            if (uint64_t(offset)+4*count > owner->code.size()) return false;
+            expected = owner->code.data()+offset;
+        } else {
+            if (!app_entry || uint64_t(offset)+4*count > app_size ||
+                uint64_t(offset)+4*count+dmem_size > cartridge.size()) return false;
+            expected = cartridge.data()+dmem_size+offset;
+        }
+        if (std::memcmp(expected, ram.data()+at, 4*count)) return false;
+        span = {address, count, generation, owner};
+    }
+    retired += count;
+    if (audio) ai.phase += delta;
+    if (video) vi_phase += delta;
+    known |= pending | completed;
+    pif_gprs &= ~(pending | completed);
+    pending = last;
+    store_pif = false;
+    store_known = true;
+    pc = address + 4*(count-1);
+    return true;
 }
 
 void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {

@@ -37,11 +37,19 @@ void verify_multiply(std::index_sequence<ops...>) {
 }
 
 void n64::Machine::step_rsp() {
-    ++sp.retired;
-    sp.put(1, uint32_t(sp.retired*37));
-    if (sp.retired == 10) sp.interrupt = true;
-    if (sp.retired == 13) dp_interrupt = true;
-    if (sp.retired == 20) sp.halted = true;
+    for (;;) {
+        sp.put(1, uint32_t((sp.retired+1)*37));
+        if (sp.variant[0]) {
+            sp.pc += 4;
+            if (sp.retired+1 < 10 && chain_rsp(sp.pc, 1)) continue;
+        }
+        ++sp.retired;
+        ++sp.task_instructions;
+        if (sp.retired == 10) sp.interrupt = true;
+        if (sp.retired == 13) dp_interrupt = true;
+        if (sp.retired == 20) sp.halted = true;
+        return;
+    }
 }
 
 struct IdleHost : n64::Host {
@@ -65,7 +73,7 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
     m.compare = 32;
     m.status_reg = mode == 4 || mode == 5 ? 0x8001 : mode == 6 ? 0x401 : 0;
     m.mi_mask = 8;
-    if (mode == 1 || mode == 3) {
+    if (mode == 1 || mode == 3 || mode >= 14) {
         m.ai.rate = 1519;
         m.ai.count = 1; m.ai.enabled = true;
         m.ai.queue[0] = {0x1ff8, 32};
@@ -74,15 +82,20 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
             m.flags[i] = n64::Machine::present;
         }
     }
-    if (mode == 2 || mode == 3 || mode == 6) {
+    if (mode == 2 || mode == 3 || mode == 6 || mode >= 14) {
         m.vi[3] = 2; m.vi[6] = 525; m.vi[7] = 3093;
     }
     if (mode == 7) m.host = &host;
     std::fill_n(m.flags.begin()+0x400, 8, uint8_t(n64::Machine::present | n64::Machine::code));
-    if (mode == 8 || mode == 9 || mode == 12 || mode == 13) {
+    if (mode == 8 || mode == 9 || mode >= 12) {
         m.sp.halted = false;
         m.mi_mask = 1;
         if (mode == 9) m.status_reg = 0x401;
+        if (mode >= 14) {
+            m.sp.variant.fill(1);
+            m.status_reg = mode == 14 ? 0x401 : 0x8001;
+            m.compare = 0xfffffff5;
+        }
         if (mode == 13) {
             m.mi_mask = 32;
             m.status_reg = 0x401;
@@ -131,9 +144,42 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
             m.ai.samples, m.ai.count, m.ai.queue[0].address, m.ai.queue[0].remaining,
             m.ai.carry, m.ai_interrupt, m.timer_pending.value_or(false), m.epc.value_or(0),
             m.status_reg, m.cause, m.interrupts_taken, host.polls, m.sp.retired,
-            m.sp.phase, m.sp.ticks, m.sp.interrupt, m.dp_interrupt, m.sp.halted, m.sp.r[1],
+            m.sp.phase, m.sp.ticks, m.sp.pc, m.sp.task_instructions, m.sp.interrupt,
+            m.dp_interrupt, m.sp.halted, m.sp.r[1],
             m.sp.dma.local, m.sp.dma.dram, m.sp.dma.remaining, m.sp.transfers},
             m.ai.pcm.finish()+memory.finish()};
+}
+
+void checked_span() {
+    n64::Machine m;
+    constexpr uint32_t base = 0x80001000, at = 0x1000;
+    m.app_started = 1;
+    m.modules.push_back({base, 16, {}, std::vector<uint8_t>(16)});
+    std::fill_n(m.flags.begin()+at, 16, m.present);
+    for (unsigned i = 0; i < 4; ++i) m.enter(base+4*i, 0, 2);
+    const auto batch = [&] { return m.enter_span(base, 4, 2, 4|8, 16); };
+    const auto first = m.retired;
+    m.ai.rate = 1519;
+    m.vi[6] = 525;
+    m.vi[7] = 3093;
+    if (!batch() || !batch() || m.retired != first+8 || m.pc != base+12 ||
+        m.known != 31 || m.pending != 16 || m.ai.phase != 8*48681818ull || m.vi_phase != m.ai.phase)
+        throw std::runtime_error("Incorrect cached CPU span");
+    const auto stop = m.retired;
+    m.si.remaining = 1;
+    if (batch()) throw std::runtime_error("CPU span crossed SI");
+    m.si.remaining = 0;
+    m.count_write = 0xfffffffau;
+    m.compare = 0;
+    if (batch()) throw std::runtime_error("CPU span crossed Count wrap");
+    m.compare.reset();
+    m.vi_phase = 3094ull*93750000-4*48681818ull;
+    if (batch()) throw std::runtime_error("CPU span crossed VI");
+    m.vi_phase = 0;
+    m.pc = base + 16;
+    m.copy_sp_beat(at+8, m.ram_size);
+    if (batch() || m.retired != stop || m.generations[1] == 0)
+        throw std::runtime_error("SP DMA failed to invalidate cached CPU span");
 }
 
 void checked_fetch(bool overlay, bool resident = false) {
@@ -243,7 +289,8 @@ int main() {
         checked_fetch(false);
         checked_fetch(true);
         checked_fetch(false, true);
-        for (unsigned mode = 0; mode < 14; ++mode)
+        checked_span();
+        for (unsigned mode = 0; mode < 16; ++mode)
             for (unsigned phase = 0; phase < (mode >= 8 ? 3u : 1u); ++phase)
                 if (idle_result(mode, false, phase) != idle_result(mode, true, phase))
                     throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));

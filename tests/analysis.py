@@ -29,6 +29,16 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_register_span_dependencies(self):
+        # r2 <- r8, r3 <- r2, r2 <- r3. Neither intermediate is an input.
+        run = [0x25020001, 0x24430002, 0x24620003]
+        for barrier in (0x8d020000, 0xad020000, 0x21020001, 0x01091020):
+            code = [mips.Insn(4*i, word) for i, word in enumerate(run+[barrier]+run)]
+            groups = emit.register_spans(code)
+            self.assertEqual(set(groups), {0, 4, 8, 16, 20, 24})
+            self.assertIn("enter_span(0u, 3u, 256u, 12u, 4u)", groups[0])
+            self.assertIn("enter_span(16u, 3u, 256u, 12u, 4u)", groups[16])
+
     def test_cartridge_overlay_inventory(self):
         # Two independent tables join a physical file to its link address.
         # The low operand changes sign at the second allocation.

@@ -45,6 +45,31 @@ def instruction_entry(origin):
     return enter
 
 
+def register_spans(instructions):
+    """Guard pure scalar runs without crossing memory accesses or arithmetic traps."""
+    guards = {}
+    start = 0
+    for index, ins in enumerate([*instructions, None]):
+        if ins and (ins.op in (9, 10, 11, 12, 13, 14, 15, 25) or
+                    ins.op == 0 and ins.fn in (0, 2, 3, 4, 6, 7, 0x21, 0x23, 0x24, 0x25,
+                                               0x26, 0x27, 0x2a, 0x2b, 0x2d, 0x2f,
+                                               0x38, 0x3a, 0x3b, 0x3c, 0x3e, 0x3f)):
+            continue
+        if index - start >= 3:
+            reads = completed = last = 0
+            for op in instructions[start:index]:
+                sources, dest = op.operands()
+                completed |= last
+                reads |= mask(sources) & ~completed
+                last = mask([dest])
+                guards[op.pc] = ""
+            pc = instructions[start].pc
+            guards[pc] = (f"grouped = MACHINE.enter_span({pc}u, {index-start}u, "
+                          f"{reads}u, {completed}u, {last}u); ")
+        start = index+1
+    return guards
+
+
 def transfer(block, slot, origin=None, fixups=()):
     enter = instruction_entry(origin)
     slot = "MACHINE.in_slot = true; " + slot + " MACHINE.in_slot = false;"
@@ -225,6 +250,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             return f"{name}(state.ram.data(), ctx);"
         emitted.add(start)
         funcs[2 if in_app(start) else mapped(start)].append(f'{{name="{name}",vram={start},size={len(instructions)*4}}}')
+        groups = register_spans(instructions) if not tag and len(instructions) >= 3 else {}
         for ins in instructions:
             guard = enter(ins.pc, *ins.operands())
             if ins.op in (40, 41, 43):
@@ -239,12 +265,16 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 guard = enter(ins.pc, (), ins.rd) + f" MACHINE.or_sources({ins.rs}, {ins.rt});"
             if ins.op == 0 and ins.fn == 0x25 and not (ins.rs and ins.rt):
                 guard = enter(ins.pc, (), ins.rd) + f" MACHINE.move_source({ins.rs or ins.rt});"
+            if ins.pc in groups:
+                guard = groups[ins.pc] + "if (!grouped) { " + guard + " }"
             # ERET may return to any instruction in a compiled scalar span.
             # Emit only static entries, preserving the guard at every label.
             if len(instructions) > 1:
                 if ins.pc == start:
                     jumps = " ".join(f"case {i.pc}u: goto resume_{i.pc:x};" for i in instructions[1:])
                     guard = f"if (MACHINE.resume_pc) switch ({resume_pc}) {{ {jumps} }} " + guard
+                    if groups:
+                        guard = "bool grouped = false; " + guard
                 else:
                     guard = f"resume_{ins.pc:x}: " + guard
             hooks.append(f'{{func="{name}",before_vram={ins.pc},text="{guard}"}}')

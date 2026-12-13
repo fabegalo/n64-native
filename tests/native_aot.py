@@ -264,6 +264,17 @@ class Native(unittest.TestCase):
         struct.pack_into(">3I", rom, 0x180, 0x8d6c0008, 0x01800008, 0)
         self.rom.write_bytes(rom)
 
+    def test_repeated_register_span(self):
+        # Re-enter a resident span with a loop-carried source and consume
+        # its last pending register in the branch immediately after it.
+        words = [0x24020000, 0x24080005, 0x24420001, 0x24430007, 0x2508ffff,
+                 0x1500fffc, 0, 13]
+        self.boot_image(struct.pack(">8I", *words))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=4)
+        self.assertEqual(status, 0, result)
+        state = result["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (5, 12))
+
     def test_offline_boot_transfers(self):
         self.boot_image(struct.pack(">4I", 0x3c0ca040, 0x8d820000, 0x2403002a, 13))
         for expected in ("unprepared RSP code", "unprepared physical code", "breakpoint"):
