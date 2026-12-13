@@ -49,28 +49,36 @@ void n64::Machine::idle() {
         ticks = std::min(ticks, 2*distance - (elapsed & 1) - 1);
     }
     ticks &= ~1ull;
+    const auto advance = [&](uint64_t n) {
+        retired += n;
+        if (audio) ai.phase += n*frequency;
+        if (video) vi_phase += n*frequency;
+    };
     if (sp.halted && !sp.dma.remaining) {
-        retired += ticks;
-        if (audio) ai.phase += ticks*frequency;
-        if (video) vi_phase += ticks*frequency;
+        advance(ticks);
         return;
     }
     const auto slot = pc;
     if (slot < 0x80000004u || slot >= 0x80000000u + ram_size ||
         slot - relocated_base < relocated.size() || slot - 4 - relocated_base < relocated.size()) return;
-    for (uint64_t i = 0; i < ticks; ++i) {
-        ++retired;
-        pc = slot - 4 + 4*uint32_t(i & 1);
-        in_slot = i & 1;
-        if (audio) ai.phase += frequency;
-        if (video) vi_phase += frequency;
-        if (!sp.halted || sp.dma.remaining) {
-            sp.phase += 2;
-            if (sp.phase >= 3) {
-                sp.phase -= 3;
-                sp_tick();
-            }
+    // Only the RSP can raise an interrupt inside the bounded interval.
+    while (ticks) {
+        if (sp.halted && !sp.dma.remaining) {
+            advance(ticks);
+            break;
         }
+        const unsigned distance = sp.phase ? 1 : 2;
+        if (ticks < distance) {
+            advance(ticks);
+            sp.phase += 2*unsigned(ticks);
+            break;
+        }
+        advance(distance);
+        ticks -= distance;
+        in_slot = !(ticks & 1);
+        pc = in_slot ? slot : slot-4;
+        sp.phase = sp.phase + 2*distance - 3;
+        sp_tick();
         if ((status_reg & 7) == 1 && (status_reg & pending_ip())) exception(0);
     }
     pc = slot;

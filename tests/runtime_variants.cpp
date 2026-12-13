@@ -1,6 +1,40 @@
 #include "machine.hpp"
 #include "rdp_queue.hpp"
+#include "rsp_multiply.hpp"
 #include <chrono>
+#include <random>
+#include <utility>
+
+template<unsigned op, size_t... elements>
+void multiply_cases(std::index_sequence<elements...>) {
+    using Multiply = void (*)(n64::Rsp&, unsigned, unsigned, unsigned);
+    constexpr Multiply run[]{n64::rsp_multiply<op, elements>...};
+    std::mt19937 random(0x6400+op);
+    n64::Rsp scalar, packed;
+    for (unsigned i = 0; i < 1024; ++i) {
+        for (unsigned j = 0; j < 8; ++j) {
+            constexpr uint16_t edge[]{0, 1, 0x7fff, 0x8000, 0xffff, 0x8001, 2, 0x4000};
+            scalar.v[0][j] = i < 128 ? edge[j] : uint16_t(random());
+            scalar.v[1][j] = i < 128 ? edge[(j+i/16)%8] : uint16_t(random());
+            constexpr int64_t sign = 1ll << 47;
+            scalar.accumulator[j] = i < 128 ? (j & 1 ? -sign : sign-1) :
+                int64_t((uint64_t(random()) << 16) | (random() & 65535))-sign;
+        }
+        packed.v = scalar.v;
+        packed.accumulator = scalar.accumulator;
+        const unsigned d = i%3, e = i%16;
+        scalar.vector_op<op>(d, 0, 1, e);
+        run[e](packed, d, 0, 1);
+        if (scalar.v != packed.v || scalar.accumulator != packed.accumulator)
+            throw std::runtime_error("RSP multiply mismatch at op " + std::to_string(op) +
+                                     " element " + std::to_string(e));
+    }
+}
+
+template<size_t... ops>
+void verify_multiply(std::index_sequence<ops...>) {
+    (multiply_cases<ops>(std::make_index_sequence<16>{}), ...);
+}
 
 void n64::Machine::step_rsp() {
     ++sp.retired;
@@ -18,8 +52,9 @@ struct IdleHost : n64::Host {
     void audio(std::span<const uint8_t>, unsigned) override {}
 };
 
-std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool batched) {
+std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool batched, unsigned phase) {
     n64::Machine m;
+    m.sp.phase = phase;
     IdleHost host(m);
     m.app_started = 1;
     m.boot = true;
@@ -162,12 +197,14 @@ void texture_dependencies() {
 
 int main() {
     try {
+        verify_multiply(std::index_sequence<4, 5, 6, 7, 12, 13, 14, 15>{});
         texture_dependencies();
         checked_fetch(false);
         checked_fetch(true);
         for (unsigned mode = 0; mode < 13; ++mode)
-            if (idle_result(mode, false) != idle_result(mode, true))
-                throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));
+            for (unsigned phase = 0; phase < (mode >= 8 ? 3u : 1u); ++phase)
+                if (idle_result(mode, false, phase) != idle_result(mode, true, phase))
+                    throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));
         n64::Machine busy;
         busy.app_started = 1; busy.started = true; busy.retired = 10;
         for (unsigned mode = 0; mode < 2; ++mode) {

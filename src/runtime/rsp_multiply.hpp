@@ -1,0 +1,67 @@
+#pragma once
+
+#include "rsp.hpp"
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
+
+namespace n64 {
+// The element selector is an immediate in the original instruction.
+template<unsigned op, unsigned e>
+void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
+    static_assert((op >= 4 && op <= 7) || (op >= 12 && op <= 15));
+#if defined(_M_X64) || defined(__SSE2__)
+    const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp.v[s].data()));
+    auto y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp.v[t].data()));
+    if constexpr (e >= 8) y = _mm_set1_epi16(short(sp.v[t][e-8]));
+    else if constexpr (e >= 2) {
+        constexpr int mask = e < 4 ? (e == 2 ? 0xa0 : 0xf5) : (e & 3)*0x55;
+        y = _mm_shufflehi_epi16(_mm_shufflelo_epi16(y, mask), mask);
+    }
+    constexpr unsigned kind = op & 3;
+    auto hi = _mm_mulhi_epu16(x, y);
+    auto lo = _mm_mullo_epi16(x, y);
+    if constexpr (kind == 0) {
+        lo = hi;
+        hi = _mm_setzero_si128();
+    } else if constexpr (kind == 1)
+        hi = _mm_sub_epi16(hi, _mm_and_si128(_mm_srai_epi16(x, 15), y));
+    else if constexpr (kind == 2)
+        hi = _mm_sub_epi16(hi, _mm_and_si128(_mm_srai_epi16(y, 15), x));
+    else hi = _mm_mulhi_epi16(x, y);
+
+    auto pair = [&](unsigned lane, __m128i value) {
+        auto* dest = reinterpret_cast<__m128i*>(sp.accumulator.data()+lane);
+        if constexpr (kind == 3) value = _mm_slli_epi64(value, 16);
+        if constexpr (op & 8) value = _mm_add_epi64(value, _mm_loadu_si128(dest));
+        if constexpr ((op & 8) || kind == 3) {
+            // Wrap at 48 bits, then sign-extend the accumulator for VSAR.
+            const auto sign = _mm_set1_epi64x(1ll << 47);
+            value = _mm_sub_epi64(_mm_xor_si128(_mm_and_si128(value,
+                _mm_set1_epi64x((1ll << 48)-1)), sign), sign);
+        }
+        _mm_storeu_si128(dest, value);
+        return value;
+    };
+    auto four = [&](unsigned lane, __m128i product) {
+        const auto sign = _mm_srai_epi32(product, 31);
+        const auto a = pair(lane, _mm_unpacklo_epi32(product, sign));
+        const auto b = pair(lane+2, _mm_unpackhi_epi32(product, sign));
+        auto gather = [](__m128i p, __m128i q) {
+            return _mm_unpacklo_epi64(_mm_shuffle_epi32(p, 0x88), _mm_shuffle_epi32(q, 0x88));
+        };
+        const auto middle = gather(_mm_srli_epi64(a, 16), _mm_srli_epi64(b, 16));
+        if constexpr (kind & 1) return middle;
+        const auto low = _mm_srai_epi32(_mm_slli_epi32(gather(a, b), 16), 16);
+        const auto under = _mm_cmpgt_epi32(_mm_set1_epi32(-32768), middle);
+        const auto over = _mm_cmpgt_epi32(middle, _mm_set1_epi32(32767));
+        return _mm_or_si128(over, _mm_andnot_si128(under, low));
+    };
+    const auto first = four(0, _mm_unpacklo_epi16(lo, hi));
+    const auto last = four(4, _mm_unpackhi_epi16(lo, hi));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(sp.v[d].data()), _mm_packs_epi32(first, last));
+#else
+    sp.vector_op<op>(d, s, t, e);
+#endif
+}
+} // namespace n64

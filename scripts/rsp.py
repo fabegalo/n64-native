@@ -90,8 +90,9 @@ def instruction(i):
         return f"sp.read_accumulator({i.word >> 6 & 31}, {(26-i.rs)*16});"
     if i.op == 18 and i.rs >= 16 and i.fn in (0x30, 0x31, 0x32, 0x34, 0x35, 0x36):
         return f"sp.reciprocal<{i.fn}>({i.word >> 6 & 31}, {i.rd & 7}, {i.rt}, {i.rs & 15});"
-    if i.op == 18 and i.rs >= 16 and (i.fn in (0, 1, 8, 9, 19, 20, 21) or 4 <= i.fn <= 7 or
-                                     12 <= i.fn <= 17 or 32 <= i.fn <= 45):
+    if i.op == 18 and i.rs >= 16 and (4 <= i.fn <= 7 or 12 <= i.fn <= 15):
+        return f"rsp_multiply<{i.fn}, {i.rs & 15}>(sp, {i.word >> 6 & 31}, {i.rd}, {i.rt});"
+    if i.op == 18 and i.rs >= 16 and (i.fn in (0, 1, 8, 9, 16, 17, 19, 20, 21) or 32 <= i.fn <= 45):
         return f"sp.vector_op<{i.fn}>({i.word >> 6 & 31}, {i.rd}, {i.rt}, {i.rs & 15});"
     if i.op == 0 and i.fn == 13:
         return "sp.broken = sp.halted = true; sp.interrupt |= sp.on_break;"
@@ -99,7 +100,7 @@ def instruction(i):
 
 
 def generate_rsp(words, tasks=()):
-    rows = ["void n64::Machine::step_rsp() {",
+    rows = ['#include "rsp_multiply.hpp"', "void n64::Machine::step_rsp() {",
             "const auto address = sp.pc; const auto fetched = sp_fetch(address);",
             "if (app_started && !sp.variant[address/4]) {"]
     if len(tasks) > 16:

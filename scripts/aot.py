@@ -103,6 +103,7 @@ def inputs(meta, original_gpu=False):
             tools.append(Path(linker))
     spec = dict(image=meta["sha256"], tool=tool, host=[sys.platform, platform.machine()],
                 binding=sha(ROOT/"src/runtime/linked.hpp"),
+                rsp_multiply=sha(ROOT/"src/runtime/rsp_multiply.hpp"),
                 compiler={p.name: sha(p) for p in tools}, flags=FLAGS,
                 code={name: sha(ROOT / name) for name in files}, content=sha(CONTENT),
                 version=subprocess.check_output([CLI, "--version"], text=True).strip())
@@ -157,6 +158,8 @@ def write_boot(path, observed):
 
 def native_unit(compiler, spec, unit, includes, defines, timeout, *, renderer=False):
     sources = [sha(unit)]
+    if unit.name == "rsp.cpp":
+        sources.append(spec["rsp_multiply"])
     for name in re.findall(r'^#include "([^"]+\.c)"', unit.read_text(), re.M):
         sources.append(sha(unit.parent/name))
         sources.append(sha((unit.parent/name).parent/"funcs.h"))
