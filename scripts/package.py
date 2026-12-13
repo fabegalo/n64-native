@@ -38,8 +38,16 @@ def validate_lock(online=False):
     validate_sources(lock["n64recomp_sources"])
     require(lock["schema_version"] == 1 and lock["dependencies"] == [] and lock["patches"] == [],
             "Unreviewed runtime dependency or patch")
-    for folder, policy in (("external", ".gitignore"), ("patches", ".gitattributes")):
-        require({p.name for p in (ROOT / folder).iterdir()} == {policy},
+    registered = {ROOT/"patches"/".gitattributes"}
+    for source in lock["original_gpu_sources"]:
+        for patch in source.get("patches", []):
+            path = ROOT/patch["path"]
+            require(path.parent == ROOT/"patches" and path.suffix == ".patch" and path not in registered
+                    and not path.is_symlink() and path.is_file() and digest(path.read_bytes()) == patch["sha256"],
+                    "Invalid GPU patch")
+            registered.add(path)
+    for folder, allowed in (("external", {ROOT/"external"/".gitignore"}), ("patches", registered)):
+        require(set((ROOT / folder).iterdir()) == allowed,
                 "Unregistered third-party code or patches")
     require("BSD-3-Clause" in (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8") and
             "Redistribution and use" in (ROOT / "LICENSE").read_text("utf-8"), "Missing license notices")

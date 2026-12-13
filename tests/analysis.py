@@ -1,6 +1,7 @@
 """Offline discovery and source-lock regressions. Does not fetch tools or run native code."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -27,7 +28,8 @@ def analyze(*words):
 
 class Discovery(unittest.TestCase):
     def test_locked_source_patch_is_idempotent_and_rejects_changes(self):
-        with tempfile.TemporaryDirectory(dir=aot.ROOT/".local/aot") as temp:
+        # Use Git defaults for this isolated fixture, including under Windows CTest.
+        with patch.dict(os.environ, GIT_CONFIG_COUNT="0"), tempfile.TemporaryDirectory(dir=aot.ROOT/".local") as temp:
             folder = Path(temp)
             revision = "1"*40
             downloads = folder/"downloads"
