@@ -99,6 +99,8 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
     m.running_variant = nullptr;
     for (auto* bank : {&m.modules, &m.variants}) {
         uint32_t count = uint32_t(bank->size());
+        // Transient bindings are derived from live memory on the next call.
+        while (count && (*bank)[count-1].hash.empty()) --count;
         field(count);
         if (count > bank->size())
             throw std::runtime_error("missing modules");

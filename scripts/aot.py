@@ -100,6 +100,7 @@ def inputs(meta, original_gpu=False):
         if linker:
             tools.append(Path(linker))
     spec = dict(image=meta["sha256"], tool=tool, host=[sys.platform, platform.machine()],
+                binding=sha(ROOT/"src/runtime/linked.hpp"),
                 compiler={p.name: sha(p) for p in tools}, flags=FLAGS,
                 code={name: sha(ROOT / name) for name in files}, content=sha(CONTENT),
                 version=subprocess.check_output([CLI, "--version"], text=True).strip())
@@ -373,7 +374,8 @@ def linked_plans(cart, records, variants, inventory):
         link = item["link"]
         image = decode_yaz0(cart, source)
         fixups = {}
-        if overlays.relocate(image, link, base, fixups) != actual:
+        checks = []
+        if overlays.relocate(image, link, base, fixups, checks) != actual:
             continue
         if source not in compiled:
             text = image[:len(actual)]
@@ -383,7 +385,7 @@ def linked_plans(cart, records, variants, inventory):
                              extra_words=min(EXTRA_LIMIT, max(0, len(text)//4 - WORD_LIMIT)))
             local = {pc: block for pc, block in graph.items() if link <= pc < link+len(text)}
             key = hashlib.sha256(struct.pack(">I", link)+image).hexdigest()
-            compiled[source] = link, text, local, fixups, key
+            compiled[source] = link, text, local, fixups, checks, key
         plans[base, digest] = compiled[source]
     return plans
 

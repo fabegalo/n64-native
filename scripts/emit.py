@@ -71,7 +71,7 @@ def transfer(block, slot, origin=None, fixups=()):
         yield "MACHINE.idle();"
 
 
-def native_dispatch(blocks, tag, entry, size, linked=False):
+def native_dispatch(blocks, tag, entry, size, linked=False, overlay_floor=None):
     pages = {}
     missing = []
     for pc, block in blocks.items():
@@ -107,6 +107,10 @@ def native_dispatch(blocks, tag, entry, size, linked=False):
     else:
         rows += ['for (const auto& variant : state.variants)',
                  '    if (uint32_t(next - variant.base) < variant.size) return next;']
+        if overlay_floor is not None:
+            # Resolve before a missing-target block advances the guest clock.
+            rows += [f'if (state.app_started && next >= {overlay_floor}u && next < 0x80000000u + state.ram_size)',
+                     '    state.halt("unresolved native target", next);']
     if missing:
         rows += ['static const struct Missing { uint32_t pc; Block block; } missing[] = {',
                  *(f'{{{pc}u,{name}}},' for pc, name in sorted(missing)), '};',
@@ -450,7 +454,8 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                        f'    state.resume_pc = {loaded("next")}; next = {loaded("it->start")}; continue;',
                        '}'])
     resume.append(f'state.halt("unresolved native target", {loaded("next")});')
-    dispatch = native_dispatch(blocks, tag, entry, len(data)-skip, origin is not None)
+    lower = (app + len(image) + 3) & ~3 if plans else None
+    dispatch = native_dispatch(blocks, tag, entry, len(data)-skip, origin is not None, lower)
     if tag:
         macros = []
         if origin is not None:
@@ -470,7 +475,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                    encoding="ascii")
     units = [core, rsp]
     declarations = ['uint32_t cpu_dispatch(n64::Machine&, uint32_t);']
-    select = []
+    select, catalog, recover = [], [], []
     if variants:
         select.append('switch (state.select_variant(next)) {')
         compiled = set()
@@ -479,12 +484,23 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
             reloc = None
             if plans and (base, digest) in plans:
-                base, text, graph, reloc, key = plans[base, digest]
+                base, text, graph, reloc, checks, key = plans[base, digest]
                 name = f"linked_{key}_"
             select.append(f'case {i}: next = {name}dispatch(state, next); continue;')
             if name in compiled:
                 continue
             compiled.add(name)
+            if reloc is not None:
+                # An unchanged instruction is only a search hint. Never bind
+                # by a signature or a guessed entry point alone.
+                anchor = next((a for a in range(0, len(text), 4)
+                               if base+a not in reloc and any(text[a:a+4])), None)
+                if anchor is not None:
+                    word = int.from_bytes(text[anchor:anchor+4], "big")
+                    declarations.append(f'static constexpr std::array<n64::LinkedText::Fixup, {len(checks)}> fixes_{i} = {{{{')
+                    declarations.extend(f'{{{at}u,{raw}u,{kind}u,{offset}u}},' for at, raw, kind, offset in checks)
+                    declarations.append('}};')
+                    catalog.append(f'{{{i}u,{len(text)}u,{anchor}u,{word}u,"{hashlib.sha256(text).hexdigest()}",fixes_{i}}},')
             folder = work / name
             folder.mkdir()
             translated = generate(folder, base, text, graph, tag=name, cache=cache, relocations=reloc)
@@ -493,6 +509,15 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             units.append(unit)
             declarations.append(f'uint32_t {name}dispatch(n64::Machine&, uint32_t);')
         select.append('}')
+    if catalog:
+        declarations.insert(0, '#include "linked.hpp"')
+        declarations += ['static constexpr n64::LinkedText catalog[] = {', *catalog, '};']
+        protection.append('n64::Bindings bindings;')
+        select[0] = 'switch (bindings.select(state, next)) {'
+        recover = ['} catch (const n64::Halt& stop) {',
+                   'if (std::string_view(stop.reason) != "unresolved native target" ||',
+                   f'    !bindings.bind(state, stop.detail, {lower}u, catalog)) throw;',
+                   'next = stop.detail;']
     program = [*declarations,
                'static void execute(n64::Machine& state) {',
                f'state.load(0x{entry:08x}u, {len(payload)}, {len(cart)}, "{hashlib.sha256(payload+cart).hexdigest()}");',
@@ -503,6 +528,6 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                '#endif',
                'for (;;) { try {', *select, 'next = cpu_dispatch(state, next);',
                '} catch (n64::ExceptionVector) {',
-               'next = state.select_vector({' + ','.join(f'{pc}u' for pc in vectors) + '});', '} } }']
+               'next = state.select_vector({' + ','.join(f'{pc}u' for pc in vectors) + '});', *recover, '} } }']
     (work / "program.inc").write_text("\n".join(program), encoding="ascii")
     return units

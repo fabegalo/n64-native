@@ -3,7 +3,7 @@ import hashlib
 import struct
 
 
-def relocate(image, link, base, relocations=None):
+def relocate(image, link, base, relocations=None, checks=None):
     """Predict text for a given load address without modifying guest RAM."""
     trailer = int.from_bytes(image[-4:], "big")
     if not 24 <= trailer <= len(image) or trailer & 3 or (link | base) & 3:
@@ -37,6 +37,10 @@ def relocate(image, link, base, relocations=None):
         if not link <= target < link+len(image)+bss:
             raise ValueError("Nonlocal relocation")
         relocated = base + target-link
+        if checks is not None:
+            checks.append((at, word, kind, target-link))
+            if kind == 6:
+                checks.append((upper, struct.unpack_from(">I", image, upper)[0], 5, target-link))
         if relocations is not None:
             relocations[link+at] = kind, target
             if kind == 6:
