@@ -17,7 +17,7 @@ class SdlSession final : public Host {
     std::array<uint8_t, 4096> pcm{};
     unsigned used = 0;
     bool closed = false;
-    uint64_t next_frame = 0;
+    uint64_t next_frame = 0, next_pump = 0;
 
     static void check(bool ok) {
         if (!ok) throw std::runtime_error(std::string("SDL: ") + SDL_GetError());
@@ -59,6 +59,14 @@ public:
     SdlSession& operator=(const SdlSession&) = delete;
 
     bool poll(Serial& serial) override {
+        // Every Joybus reply with a controller packet spans a host poll.
+        // Always sample during SI reads. Outside those transfers, bound
+        // OS event pumping while still handling already queued events.
+        const auto now = SDL_GetTicksNS();
+        if (!(serial.reading && serial.remaining) && now < next_pump &&
+            !SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST))
+            return !closed;
+        next_pump = now + 1'000'000;
         events();
         if (pad && !SDL_GamepadConnected(pad)) {
             SDL_CloseGamepad(pad);

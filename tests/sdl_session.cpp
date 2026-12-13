@@ -11,6 +11,12 @@ int main() {
         serial.ports[0].buttons = 0xffff;
         if (!session.poll(serial) || serial.ports[0].buttons)
             throw std::runtime_error("Hidden session retained input");
+        serial.reading = true;
+        serial.remaining = 1;
+        serial.ports[0].buttons = 0xffff;
+        if (!session.poll(serial) || serial.ports[0].buttons)
+            throw std::runtime_error("SI read reused a stale input sample");
+        serial.remaining = 0;
         std::array<uint8_t, 16> frame{255, 0, 0, 255, 0, 255, 0, 255,
                                       0, 0, 255, 255, 255, 255, 255, 255};
         session.frame(frame, 2, 2, 0);
