@@ -1,8 +1,79 @@
 #include "machine.hpp"
 #include <chrono>
 
+void n64::Machine::step_rsp() { throw std::runtime_error("Unexpected RSP execution"); }
+
+struct IdleHost : n64::Host {
+    n64::Machine& machine;
+    uint32_t polls = 0;
+    explicit IdleHost(n64::Machine& m) : machine(m) {}
+    bool poll(n64::Serial&) override { ++polls; return machine.retired < 12345; }
+    void frame(std::span<const uint8_t>, unsigned, unsigned, uint64_t) override {}
+    void audio(std::span<const uint8_t>, unsigned) override {}
+};
+
+std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool batched) {
+    n64::Machine m;
+    IdleHost host(m);
+    m.app_started = 1;
+    m.boot = true;
+    m.boot_steps = 12345;
+    m.retired = mode == 5;
+    m.count_write = 0xfffffff0;
+    m.compare = 32;
+    m.status_reg = mode == 4 || mode == 5 ? 0x8001 : mode == 6 ? 0x401 : 0;
+    m.mi_mask = 8;
+    if (mode == 1 || mode == 3) {
+        m.ai.rate = 1519;
+        m.ai.count = 1; m.ai.enabled = true;
+        m.ai.queue[0] = {0x1ff8, 32};
+        for (unsigned i = 0x1ff8; i < 0x2038; ++i) {
+            m.ram[i] = uint8_t(i*37);
+            m.flags[i] = n64::Machine::present;
+        }
+    }
+    if (mode == 2 || mode == 3 || mode == 6) {
+        m.vi[3] = 2; m.vi[6] = 525; m.vi[7] = 3093;
+    }
+    if (mode == 7) m.host = &host;
+    unsigned stop = 0;
+    try {
+        for (;;) {
+            m.enter(0x80000400, 0, 0);
+            m.in_slot = true;
+            m.enter(0x80000404, 0, 0);
+            m.in_slot = false;
+            if (batched) m.idle();
+        }
+    } catch (const n64::ExceptionVector&) { stop = 3; }
+    catch (const n64::Halt& halt) {
+        if (std::string_view(halt.reason) == "instruction limit") stop = 1;
+        else if (std::string_view(halt.reason) == "session closed") stop = 2;
+        else throw std::runtime_error(halt.reason);
+    }
+    return {{stop, m.retired, m.pc, m.in_slot, m.started, m.known, m.pending,
+            m.vi_phase, m.vi[4], m.vi_fields, m.vi_interrupt, m.ai.phase,
+            m.ai.samples, m.ai.count, m.ai.queue[0].address, m.ai.queue[0].remaining,
+            m.ai.carry, m.ai_interrupt, m.timer_pending.value_or(false), m.epc.value_or(0),
+            m.status_reg, m.cause, m.interrupts_taken, host.polls}, m.ai.pcm.finish()};
+}
+
 int main() {
     try {
+        for (unsigned mode = 0; mode < 8; ++mode)
+            if (idle_result(mode, false) != idle_result(mode, true))
+                throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));
+        n64::Machine busy;
+        busy.app_started = 1; busy.started = true; busy.retired = 10;
+        for (unsigned mode = 0; mode < 4; ++mode) {
+            busy.sp.halted = mode != 0;
+            busy.sp.dma.remaining = mode == 1 ? 8 : 0;
+            busy.pi.remaining = mode == 2;
+            busy.si.remaining = mode == 3;
+            busy.idle();
+            if (busy.retired != 10) throw std::runtime_error("Idle batching skipped a live device");
+        }
+        std::cout << "Verified idle limits, host polls, AI/VI phases, Count wrap and precise interrupts\n";
         n64::Machine machine;
         machine.app_started = 1;
         constexpr uint32_t base = 0x80020000, length = 135616;

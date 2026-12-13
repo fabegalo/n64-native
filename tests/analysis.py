@@ -24,6 +24,15 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_idle_requires_empty_static_self_branch(self):
+        for words, expected in (((0x1000ffff, 0), True),
+                                (((2 << 26) | ((ENTRY >> 2) & 0x3ffffff), 0), True),
+                                ((0x1100ffff, 0), False),
+                                ((0x1000ffff, 0x24020001), False),
+                                ((0, 0x1000fffe, 0), False)):
+            block = analyze(*words)[ENTRY]
+            self.assertEqual("MACHINE.idle();" in list(emit.transfer(block, "nop;")), expected)
+
     def test_stripped_homebrew(self):
         blocks = mips.discover(ENTRY, TEXT)
         info = mips.summary(blocks)

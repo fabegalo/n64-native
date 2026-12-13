@@ -54,6 +54,9 @@ def transfer(block, slot):
             yield "next = uint32_t(target);"
         else:
             yield f"next = 0x{block.target:08x}u;"
+    if (not block.body and block.target == block.start and block.slot.word == 0 and
+            (kind == "j" or ins.op == 4 and ins.rs == ins.rt)):
+        yield "MACHINE.idle();"
 
 
 def native_dispatch(blocks, tag, entry, size, variants):
