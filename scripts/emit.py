@@ -15,21 +15,33 @@ def mask(regs):
     return sum(1 << reg for reg in set(regs) if reg)
 
 
-def enter(pc, reads=(), dest=0):
-    return f"MACHINE.enter(0x{pc:08x}u, {mask(reads)}u, {mask([dest])}u);"
+def guest(pc, origin):
+    if origin is None:
+        return f"0x{pc:08x}u"
+    return f"(MACHINE.running_variant->base + {pc-origin}u)"
 
 
-def transfer(block, slot):
+def instruction_entry(origin):
+    def enter(pc, reads=(), dest=0):
+        return f"MACHINE.enter({guest(pc, origin)}, {mask(reads)}u, {mask([dest])}u);"
+    return enter
+
+
+def transfer(block, slot, origin=None, fixups=()):
+    enter = instruction_entry(origin)
     slot = "MACHINE.in_slot = true; " + slot + " MACHINE.in_slot = false;"
     ins = block.control
     kind = ins.control()
     rs, rt = f"ctx->r{ins.rs}", f"ctx->r{ins.rt}"
-    fallthrough = f"0x{ins.pc+8:08x}u"
+    fallthrough = guest(ins.pc+8, origin)
+    if block.target is not None:
+        relative = kind not in ("j", "jal") or ins.pc in fixups
+        target = guest(block.target, origin if relative else None)
     if kind == "bc1":
         yield enter(ins.pc) + " MACHINE.check_fp();"
         yield f"const bool taken = MACHINE.fp_condition() == {ins.rt & 1};"
         yield ("if (taken) { " + slot + " }") if ins.rt & 2 else slot
-        yield f"next = taken ? 0x{block.target:08x}u : {fallthrough};"
+        yield f"next = taken ? {target} : {fallthrough};"
     elif kind == "branch":
         op = ins.op & 15
         reads = (ins.rs, ins.rt) if op in (4, 5) else (ins.rs,)
@@ -39,7 +51,7 @@ def transfer(block, slot):
         yield f"const bool taken = {cond};"
         likely = ins.op >= 20 or (op == 1 and ins.rt >= 2)
         yield ("if (taken) { " + slot + " }") if likely else slot
-        yield f"next = taken ? 0x{block.target:08x}u : {fallthrough};"
+        yield f"next = taken ? {target} : {fallthrough};"
     else:
         indirect = kind in ("jr", "jalr")
         link = 31 if kind in ("jal", "bal") else ins.rd if kind == "jalr" else 0
@@ -53,13 +65,13 @@ def transfer(block, slot):
             yield 'if (target != gpr(int32_t(target))) MACHINE.halt("noncanonical jump", uint32_t(target));'
             yield "next = uint32_t(target);"
         else:
-            yield f"next = 0x{block.target:08x}u;"
+            yield f"next = {target};"
     if (not block.body and block.target == block.start and block.slot.word == 0 and
             (kind == "j" or ins.op == 4 and ins.rs == ins.rt)):
         yield "MACHINE.idle();"
 
 
-def native_dispatch(blocks, tag, entry, size):
+def native_dispatch(blocks, tag, entry, size, linked=False):
     pages = {}
     missing = []
     for pc, block in blocks.items():
@@ -79,7 +91,11 @@ def native_dispatch(blocks, tag, entry, size):
         first, last = min(numbers), max(numbers)
         names = [f'page_{p:x}' if p in pages else 'nullptr' for p in range(first, last+1)]
         rows.append(f'static const Block* const region_{region:x}[] = {{' + ','.join(names) + '};')
-    rows += ['for (;;) {', 'if (!(next & 3)) {']
+    rows.append('for (;;) {')
+    if linked:
+        rows += [f'if (next - state.running_variant->base >= {size}u) return next;',
+                 f'next = next - state.running_variant->base + {entry}u;']
+    rows.append('if (!(next & 3)) {')
     for region, numbers in sorted(regions.items()):
         first, last = min(numbers), max(numbers)
         rows += [f'if (next >= {first << 12}u && uint64_t(next) < {(last+1) << 12}ull) {{',
@@ -140,7 +156,19 @@ def generated_code(work, files, image, hooks, cache):
 
 
 def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,
-             application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag="", cache=None):
+             application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag="", cache=None,
+             plans=None, relocations=None):
+    origin = entry if relocations is not None else None
+    fixups = relocations or {}
+    resume_pc = ("MACHINE.resume_pc" if origin is None else
+                 f"(MACHINE.resume_pc ? MACHINE.resume_pc - MACHINE.running_variant->base + {entry}u : 0u)")
+
+    enter = instruction_entry(origin)
+
+    def displacement(ins):
+        if ins.pc in fixups:
+            return f"int16_t(RELOC_LO16(0, {fixups[ins.pc][1]-entry}u))"
+        return signed(ins.imm)
     skip = HEADER_SIZE if entry == IPL3_ENTRY else 0
     funcs, hooks, cases, protection = [[], [], []], [], [], []
     app = None
@@ -194,7 +222,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             if len(instructions) > 1:
                 if ins.pc == start:
                     jumps = " ".join(f"case {i.pc}u: goto resume_{i.pc:x};" for i in instructions[1:])
-                    guard = f"if (MACHINE.resume_pc) switch (MACHINE.resume_pc) {{ {jumps} }} " + guard
+                    guard = f"if (MACHINE.resume_pc) switch ({resume_pc}) {{ {jumps} }} " + guard
                 else:
                     guard = f"resume_{ins.pc:x}: " + guard
             hooks.append(f'{{func="{name}",before_vram={ins.pc},text="{guard}"}}')
@@ -202,7 +230,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
 
     def span(instructions):
         if len(instructions) > 1 and instructions[0].pc in shared:
-            return (f"if (MACHINE.resume_pc <= {instructions[0].pc}u) {{ " + span(instructions[:1]) +
+            return (f"if ({resume_pc} <= {instructions[0].pc}u) {{ " + span(instructions[:1]) +
                     " } " + span(instructions[1:]))
         # The pinned generator emits "0 = expr" for writes to $zero. Discard the
         # result while retaining the bus read or possible arithmetic exception.
@@ -211,7 +239,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             if len(instructions) > 1:
                 if parts:
                     parts.append("}")
-                parts.append(f"if (MACHINE.resume_pc <= {last}u) {{")
+                parts.append(f"if ({resume_pc} <= {last}u) {{")
         for ins in instructions:
             reads, dest = ins.operands()
             add = ins.op == 0 and ins.fn == 0x20
@@ -253,7 +281,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 parts.append("MACHINE.hi_known = MACHINE.lo_known = true;")
                 continue
             if stack or ins.op in (47, 55, 63):
-                address = f"ctx->r{ins.rs} + gpr({signed(ins.imm)})"
+                address = f"ctx->r{ins.rs} + gpr({displacement(ins)})"
                 parts.append(enter(ins.pc, [ins.rs], dest))
                 typ = "uint64_t" if ins.op in (55, 63) else "int32_t"
                 if ins.op == 47:
@@ -285,7 +313,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 reg = ins.rd if ins.op == 17 else ins.rt
                 width = 64 if ins.op in (53, 61) else 32
                 args = f"{reg}, ctx->f{reg}, ctx->f{reg & ~1}"
-                addr = f"ctx->r{ins.rs} + gpr({signed(ins.imm)})"
+                addr = f"ctx->r{ins.rs} + gpr({displacement(ins)})"
                 if ins.op in (49, 53) or (ins.op == 17 and ins.rs == 4):
                     value = f"ctx->r{ins.rt}" if ins.op == 17 else f"MACHINE.read<uint{width}_t>({addr})"
                     parts.append(f"MACHINE.set_fp<{width}>({args}, {value});")
@@ -336,7 +364,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             if ins.op == 8:
                 parts.append(f"MACHINE.check_add(ctx->r{ins.rs}, {signed(ins.imm)});")
             if ins.op in loads:
-                parts.append(f"MACHINE.read<{loads[ins.op]}>(ctx->r{ins.rs} + gpr({signed(ins.imm)}));")
+                parts.append(f"MACHINE.read<{loads[ins.op]}>(ctx->r{ins.rs} + gpr({displacement(ins)}));")
         if run:
             group(run[-1].pc)
             parts.append(scalar_span(run))
@@ -351,7 +379,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         cases.append("recomp_context* ctx = &state; uint32_t next;")
         if block.body:
             ranges.append((block.start, block.end))
-            cases.append(f"if (MACHINE.resume_pc < {block.end}u) {{")
+            cases.append(f"if ({resume_pc} < {block.end}u) {{")
             cases.append(span(block.body))
             cases.append("}")
         extent = len(block.body) * 4
@@ -361,7 +389,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             cases.append("next = MACHINE.exception_return();")
         elif block.control:
             extent += 8
-            cases.extend(transfer(block, span([block.slot])))
+            cases.extend(transfer(block, span([block.slot]), origin, fixups))
         elif block.stop:
             if not block.end & 3 and (entry <= block.end < entry + len(data) - skip or mapped(block.end)):
                 extent += 4
@@ -371,7 +399,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             else:
                 cases.append(f'MACHINE.halt("{block.stop}");')
         else:
-            cases.append(f"next = 0x{block.end:08x}u;")
+            cases.append(f"next = {guest(block.end, origin)};")
         if extent and not in_app(block.start) and not (skip and mapped(block.start)):
             address = entry + offset + block.start - va if mapped(block.start) else block.start
             protection.append(f"state.protect(0x{address:08x}u, {extent});")
@@ -385,6 +413,11 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 + "functions=[\n" + ",\n".join(spans) + "\n]\n")
 
     symbols = section("initial", entry, skip, len(data) - skip, funcs[0])
+    if fixups:
+        types = {4: "R_MIPS_26", 5: "R_MIPS_HI16", 6: "R_MIPS_LO16"}
+        symbols += "relocs=[\n" + ",\n".join(
+            f'{{vram={pc},target_vram={target},type="{types[kind]}"}}'
+            for pc, (kind, target) in sorted(fixups.items())) + "\n]\n"
     if funcs[1]:
         symbols += section("mapped", va, offset + skip, length, funcs[1])
     if funcs[2]:
@@ -402,6 +435,11 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     (work / "image.bin").write_bytes(payload_image)
     generated_code(work, files, payload_image, len(hooks), cache)
     payload = data + imem
+    def loaded(value):
+        if origin is None:
+            return value
+        return f"{value} - {entry}u + state.running_variant->base"
+
     resume = []
     if ranges:
         resume.extend(['static constexpr struct Range { uint32_t start, end; } ranges[] = {',
@@ -409,12 +447,16 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                        'auto it = std::upper_bound(std::begin(ranges), std::end(ranges), next,',
                        '    [](uint32_t pc, Range b) { return pc < b.start; });',
                        'if (!(next & 3) && it != std::begin(ranges) && next <= (--it)->end) {',
-                       '    state.resume_pc = next; next = it->start; continue;',
+                       f'    state.resume_pc = {loaded("next")}; next = {loaded("it->start")}; continue;',
                        '}'])
-    resume.append('state.halt("unresolved native target", next);')
-    dispatch = native_dispatch(blocks, tag, entry, len(data)-skip)
+    resume.append(f'state.halt("unresolved native target", {loaded("next")});')
+    dispatch = native_dispatch(blocks, tag, entry, len(data)-skip, origin is not None)
     if tag:
-        return [f'#include "{tag}/generated/funcs_0.c"', *cases,
+        macros = []
+        if origin is not None:
+            macros = ['#define RELOC_HI16(s,o) ((MACHINE.running_variant->base + (o) + 0x8000u) >> 16)',
+                      '#define RELOC_LO16(s,o) ((MACHINE.running_variant->base + (o)) & 0xffffu)']
+        return [*macros, f'#include "{tag}/generated/funcs_0.c"', *cases,
                 f'uint32_t {tag}dispatch(n64::Machine& state, uint32_t next) {{',
                 *dispatch, *resume, '} }']
 
@@ -431,17 +473,25 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     select = []
     if variants:
         select.append('switch (state.select_variant(next)) {')
+        compiled = set()
         for i, (base, text, digest, graph) in enumerate(variants, 1):
             name = f"overlay_{base:08x}_{digest}_"
+            protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
+            reloc = None
+            if plans and (base, digest) in plans:
+                base, text, graph, reloc, key = plans[base, digest]
+                name = f"linked_{key}_"
+            select.append(f'case {i}: next = {name}dispatch(state, next); continue;')
+            if name in compiled:
+                continue
+            compiled.add(name)
             folder = work / name
             folder.mkdir()
-            translated = generate(folder, base, text, graph, tag=name, cache=cache)
+            translated = generate(folder, base, text, graph, tag=name, cache=cache, relocations=reloc)
             unit = work/(name+".cpp")
             unit.write_text("\n".join(['#include "machine.hpp"', *translated]), encoding="ascii")
             units.append(unit)
             declarations.append(f'uint32_t {name}dispatch(n64::Machine&, uint32_t);')
-            protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
-            select.append(f'case {i}: next = {name}dispatch(state, next); continue;')
         select.append('}')
     program = [*declarations,
                'static void execute(n64::Machine& state) {',

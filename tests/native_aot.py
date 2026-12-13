@@ -546,6 +546,46 @@ class Native(unittest.TestCase):
     def test_overlapping_native_overlays(self):
         self.check_overlays(False)
 
+    def test_one_native_overlay_at_two_addresses(self):
+        # Save the outer return address, make a local JAL and finish the
+        # pointer in its delay slot. The second allocation needs a HI16 carry.
+        link = 0x80800000
+        def body(base):
+            return struct.pack(">8I", 0x03e07825, 0x3c020000 | ((base+0x8020) >> 16),
+                               0x0c000000 | ((base+24) >> 2 & 0x3ffffff),
+                               0x24420000 | ((base+32) & 0xffff), 0x01e00008, 0,
+                               0x03e00008, 0x24420001) + bytes(32)
+        image = body(link) + struct.pack(">9I", 64, 0, 0, 0, 3, 0x45000004, 0x44000008, 0x4600000c, 36)
+        stream = b"Yaz0" + struct.pack(">I8x", len(image)) + b"".join(
+            b"\xff" + image[i:i+8] for i in range(0, len(image), 8))
+        words, records = [], []
+        bases = [0x80007000, 0x80008000]
+        for base in bases:
+            words.extend([0x3c088000, 0x35080000 | (base & 0xffff)])
+            for i, (word,) in enumerate(struct.iter_unpack(">I", body(base))):
+                words.extend([0x3c090000 | (word >> 16), 0x35290000 | (word & 0xffff), 0xad090000 | (4*i)])
+            words.extend([0x0100f809, 0])
+            if base == bases[0]:
+                words.append(0x00401825)
+            text, fields = aot.overlay_text(image, body(base))
+            records.append([base, 512, hashlib.sha256(text).hexdigest(), fields])
+        words.append(13)
+        payload = struct.pack(f">{len(words)}I", *words).ljust(480, bytes(1))
+        payload += struct.pack(">8I", 256, 356, 4608, 4608+len(stream), 256, 356, link, link+100)
+        self.boot_image(payload + stream + bytes(-len(stream) % 8))
+        aot.run_passes("run", self.rom, ipl3=True, passes=2)
+        path = next(aot.CACHE.glob("*/boot.json"))
+        evidence = aot.read_boot(path)
+        evidence.update(roots=bases, modules=records)
+        aot.write_boot(path, evidence)
+        code, result = aot.probe("run", self.rom, ipl3=True)
+        self.assertEqual(code, 0, result["execution"])
+        self.assertEqual((result["linked_loads"], result["linked_units"]), (2, 1))
+        self.assertEqual(result["execution"]["v1"], 0xffffffff80007021)
+        self.assertEqual(result["execution"]["v0"], 0xffffffff80008021)
+        receipt = json.loads((aot.CACHE/result["preparation"]/"receipt.json").read_bytes())
+        self.assertEqual(len(receipt["objects"]), 4)
+
     @unittest.skipUnless(GPU, "requires the verified Original GPU")
     def test_checkpoint_across_overlay_discovery(self):
         self.check_overlays(True)

@@ -274,7 +274,7 @@ def text_entries(base, text):
 
 
 def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0,
-             include_entry=True, overlay_targets=()):
+             include_entry=True, overlay_targets=(), linked=False):
     if type(extra_words) is not int or not 0 <= extra_words <= EXTRA_LIMIT:
         raise ValueError("Invalid extended analysis budget")
     limit = WORD_LIMIT + extra_words
@@ -286,6 +286,12 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
             if ((va | offset | size) & 3 or not 0x80000000 <= va <= 0x80000000 + RAM_SIZE - DMEM_SIZE
                     or offset < 0 or size < 4 or offset + size > len(data)):
                 raise ValueError("Invalid observed IPL3 relocation")
+    elif linked:
+        # The original link address labels symbols only. Machine::enter
+        # still checks the physical guest allocation on every instruction.
+        if (mapping or modules or not data or (entry | len(data)) & 3 or len(data) > WINDOW or
+                not 0x80000000 <= entry < entry + len(data) <= 0xa0000000):
+            raise ValueError("Invalid linked text")
     elif entry & 3 or not 0x80000000 <= entry < 0x80000000 + RAM_SIZE:
         raise ValueError("Unsupported entry mapping for the diagnostic KSEG0 handoff")
     elif not data or len(data) % 4 or (len(data) > WINDOW and not modules) or entry + len(data) > 0x80000000 + RAM_SIZE:

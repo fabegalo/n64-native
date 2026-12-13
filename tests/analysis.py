@@ -16,6 +16,7 @@ from homebrew.bands import ENTRY, TEXT
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import mips
 import aot
+import overlays
 import rsp
 import emit
 import bootstrap_aot
@@ -28,6 +29,33 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_cartridge_overlay_inventory(self):
+        # Two independent tables join a physical file to its link address.
+        # The low operand changes sign at the second allocation.
+        link, base = 0x80800000, 0x80107ff0
+        text = struct.pack(">4I", 0x3c088080, 0x25080020, 0x0c200004, 0) + bytes(48)
+        footer = struct.pack(">9I", 64, 0, 0, 16, 3, 0x45000000, 0x46000004, 0x44000008, 36)
+        image = text + footer
+        stream = b"Yaz0" + struct.pack(">I8x", len(image)) + b"".join(
+            b"\xff" + image[i:i+8] for i in range(0, len(image), 8))
+        file = struct.pack(">4I", 256, 256+len(image), 64, 64+len(stream))
+        descriptor = struct.pack(">4I", 256, 256+len(image), link, link+len(image)+16)
+        rom = file + descriptor + bytes(32) + stream
+        def inspect(data):
+            return overlays.catalog(data, aot.decode_yaz0, aot.overlay_text)
+        self.assertEqual(inspect(rom), [dict(rom=64, link=link, size=116, text=64,
+                                             sha256=hashlib.sha256(text).hexdigest())])
+        self.assertEqual(inspect(rom[:-1]), [])
+        self.assertEqual(inspect(rom[:32]+struct.pack(">4I", 256, 356, base, base+116)+rom[48:]), [])
+        self.assertEqual(inspect(bytes(16)+rom[16:]), [])
+        self.assertEqual(overlays.relocate(image, link, link), text)
+        expected = struct.pack(">3I", 0x3c088011, 0x25088010, 0x0c042000) + text[12:]
+        self.assertEqual(overlays.relocate(image, link, base), expected)
+        for bad in (image[:-1], image[:-12]+struct.pack(">I", 0x46000000)+image[-8:],
+                    image[:4]+struct.pack(">I", 0x25290020)+image[8:]):
+            with self.assertRaises(ValueError):
+                overlays.relocate(bad, link, base)
+
     def test_boot_observations_survive_host_changes_only(self):
         spec = dict(image="a"*64, pif={"sha256": "b"*64}, handoff="IPL3", boot_flag=63,
                     version="first", compiler="one", sram_size=32768)

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import zlib
 import sram
+import overlays
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
 from emit import generate
@@ -88,7 +89,7 @@ def inputs(meta, original_gpu=False):
     if not compiler:
         raise ValueError("No native compiler in PATH. Use scripts/devshell.cmd on Windows")
     compiler = Path(compiler).resolve()
-    files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "scripts/sram.py", "src/runtime/probe.cpp",
+    files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "scripts/overlays.py", "scripts/sram.py", "src/runtime/probe.cpp",
              "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/machine.cpp", "src/runtime/host.hpp", "src/runtime/rdram.hpp",
              "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/runtime/memory.hpp", "src/content/sha256.hpp")
     tools = [compiler]
@@ -203,7 +204,7 @@ def checkpoint_unit(compiler, spec, timeout):
                        renderer=True)
 
 
-def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants=()):
+def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants=(), plans=None):
     output = cache_path(spec)
     path = output / BINARY
     if output.exists():
@@ -218,7 +219,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         units = generate(work, entry, data, blocks, mapping, imem,
                  {int(k): v for k, v in spec.get("rsp", {}).items()}, cart, spec.get("boot_flag"), application,
                  spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []), variants,
-                 cache=CACHE/"units")
+                 cache=CACHE/"units", plans=plans)
         stage = work / "output"
         stage.mkdir()
         exe = stage / BINARY
@@ -351,6 +352,40 @@ def module_image(entry, cart, modules):
         image[start-entry:] = decoded
         ranges.append([start, len(decoded), digest])
     return image, ranges
+
+
+def cartridge_index(meta, data, cart):
+    identity = dict(image=meta["sha256"], format=sha(ROOT/"scripts/overlays.py"), decoder=sha(Path(__file__)))
+    path = cache_path(identity)/"inventory.json"
+    if not path.exists():
+        write_boot(path, {"entries": overlays.catalog(data + cart, decode_yaz0, overlay_text)})
+    return read_boot(path)["entries"]
+
+
+def linked_plans(cart, records, variants, inventory):
+    by_source = {r["rom"]-DMEM_SIZE: r for r in inventory}
+    plans, compiled = {}, {}
+    for record, (base, actual, digest, _) in zip((r for r in records if len(r) == 4), variants, strict=True):
+        source = record[1]
+        if source not in by_source:
+            continue
+        item = by_source[source]
+        link = item["link"]
+        image = decode_yaz0(cart, source)
+        fixups = {}
+        if overlays.relocate(image, link, base, fixups) != actual:
+            continue
+        if source not in compiled:
+            text = image[:len(actual)]
+            if hashlib.sha256(text).hexdigest() != item["sha256"]:
+                raise ValueError("Linked text identity mismatch")
+            graph = discover(link, text, linked=True, overlay_targets=text_entries(link, text),
+                             extra_words=min(EXTRA_LIMIT, max(0, len(text)//4 - WORD_LIMIT)))
+            local = {pc: block for pc, block in graph.items() if link <= pc < link+len(text)}
+            key = hashlib.sha256(struct.pack(">I", link)+image).hexdigest()
+            compiled[source] = link, text, local, fixups, key
+        plans[base, digest] = compiled[source]
+    return plans
 
 
 def variant_images(entry, cart, records, roots):
@@ -612,6 +647,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     application = None
     image = b""
     variants = []
+    plans = {}
     info = summary(blocks)
     result = dict(sha256=meta["sha256"], game_code=meta["game_code"], revision=meta["revision"],
                   handoff=handoff, entry=hex(entry), load_bytes=len(data),
@@ -626,8 +662,14 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             spec["roots"] = observed.get("roots", [])
             image, modules, variants, roots, linked = variant_images(
                 app, cart, observed.get("modules", []), spec["roots"])
+            if variants:
+                inventory = cartridge_index(meta, data, cart)
+                plans = linked_plans(cart, observed["modules"], variants, inventory)
+                result["linked_loads"] = len(plans)
+                result["linked_units"] = len({p[-1] for p in plans.values()})
             spec["modules"] = modules
-            spec["variants"] = [[a, len(t), h, summary(g)] for a, t, h, g in variants]
+            spec["variants"] = [[a, len(t), h, summary(g), plans[a, h][-1] if (a, h) in plans else None]
+                                for a, t, h, g in variants]
             result["modules"] = [hex(m[0]) for m in modules + spec["variants"]]
             spec["vectors"] = vector_stubs(app, image[:modules[0][0]-app] if modules else image)
             spec["extra_words"] = observed.get("extra_words", 0)
@@ -646,6 +688,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
                 v[3]["mapped_words"] for v in spec["variants"])
     if action == "analyze":
         result["analysis"] = info
+        if ipl3:
+            result["overlay_inventory"] = overlays.catalog(data + cart, decode_yaz0, overlay_text)
         return 0, result
     if play:
         from bootstrap_session import RECEIPT as session_receipt, identity as session_identity
@@ -661,7 +705,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             spec["checkpoint"] = checkpoint.build_inputs()
         else:
             checkpoint = None
-    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants)
+    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants, plans)
     if mapping and not ipl3:
         result["fetch_page"] = spec["fetch_page"]
     if ipl3:
