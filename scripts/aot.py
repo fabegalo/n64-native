@@ -183,6 +183,15 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         if "original_gpu" in spec:
             from bootstrap_gpu import LIB
             cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
+        if "checkpoint" in spec:
+            # Link the instrumented adapter in place of its archive member.
+            # No instrumentation or checkpoint I/O enters the CPU units or SDL.
+            from bootstrap_gpu import GPU
+            cmd += [ROOT/"src/runtime/original_gpu.cpp", "/DN64_CHECKPOINT",
+                    "/DGRANITE_VULKAN_SPIRV_CROSS", "/DNOMINMAX", "/DVK_USE_PLATFORM_WIN32_KHR",
+                    "/Zc:preprocessor"]
+            cmd += ["/I" + str(GPU/sub) for sub in ("", "parallel-rdp/parallel-rdp", "volk",
+                    "Granite/vulkan", "Granite/util", "Vulkan-Headers/include", "SPIRV-Cross")]
         if "session" in spec:
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
             cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
@@ -507,7 +516,8 @@ def save_scanout(state, rgba):
     return str(path)
 
 
-def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False):
+def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False,
+          checkpoint=None, final=True):
     if play and (not original_gpu or not ipl3 or steps is not None or save_scan or action == "analyze"):
         raise ValueError("--play requires --original-gpu --ipl3 and no diagnostic capture or step limit")
     if pif and not ipl3:
@@ -585,6 +595,15 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         if not session_receipt.is_file() or json.loads(session_receipt.read_bytes()) != session_identity():
             raise ValueError("Build the locked SDL adapter with scripts/bootstrap_session.py")
         spec["session"] = session_identity()
+    if checkpoint:
+        if not original_gpu or play or not ipl3:
+            raise ValueError("Checkpoints require offline IPL3 and Original GPU")
+        # Keep the initial discovery binary at the base evidence path.
+        # There is no overlay boundary to restore before resident code loads.
+        if observed.get("modules"):
+            spec["checkpoint"] = checkpoint.build_inputs()
+        else:
+            checkpoint = None
     exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants)
     if mapping and not ipl3:
         result["fetch_page"] = spec["fetch_page"]
@@ -607,8 +626,13 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         save = sram.SAVES / (meta["sha256"] + ".sra")
         original = sram.read(save)
         media = original if original is not None else bytes(sram.SIZE)
-    native = subprocess.run(args, input=media + data + imem + cart, stdout=subprocess.PIPE,
-                            timeout=None if play else timeout, cwd=exe.parent)
+    payload = media + data + imem + cart
+    if checkpoint:
+        identity = {k: v for k, v in spec.items() if k not in ("variants", "roots", "application")}
+        native = checkpoint.execute(args, payload, timeout, identity, final)
+    else:
+        native = subprocess.run(args, input=payload, stdout=subprocess.PIPE,
+                                timeout=None if play else timeout, cwd=exe.parent)
     if native.returncode not in (0, 3):
         raise ValueError(f"Native probe failed with exit code {native.returncode}")
     report, _, pixels = native.stdout.partition(b"\n")
@@ -623,7 +647,10 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         raise ValueError("Unexpected native output")
     # A stopped process can supply evidence for a later offline build. Never
     # compile inside a session or resume it with a modified dispatch table.
-    if ipl3 and boot_evidence(stop, data, observed, application, len(image), cart, variants):
+    learned = ipl3 and boot_evidence(stop, data, observed, application, len(image), cart, variants)
+    if checkpoint and (final or not learned):
+        checkpoint.confirm(native)
+    if learned:
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             staged = Path(tmp) / "boot.json"
             staged.write_text(json.dumps(observed), encoding="ascii")
@@ -647,16 +674,27 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
 
 
 def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False, steps=None, save_scan=False,
-               play=False):
+               play=False, checkpoints=False):
     if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
         raise ValueError("Use --passes 1..64 with run only")
-    for count in range(1, passes + 1):
-        status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
-                               steps=steps, save_scan=save_scan, play=play)
-        if not result.get("new_mapping_for_next_preparation"):
-            break
-    if passes > 1:
-        result["passes"] = count
+    if checkpoints and (play or not ipl3 or not original_gpu or passes < 2):
+        raise ValueError("Use --checkpoints with offline run --ipl3 --original-gpu --passes 2..64")
+    from contextlib import nullcontext
+    with tempfile.TemporaryDirectory(dir=CACHE.parent) if checkpoints else nullcontext() as directory:
+        checkpoint = None
+        if checkpoints:
+            from checkpoint import Checkpoint
+            checkpoint = Checkpoint(Path(directory))
+        for count in range(1, passes + 1):
+            status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
+                                   steps=steps, save_scan=save_scan, play=play,
+                                   checkpoint=checkpoint, final=count == passes)
+            if not result.get("new_mapping_for_next_preparation"):
+                break
+        if checkpoint:
+            result["checkpoint_restores"] = checkpoint.restores
+        if passes > 1:
+            result["passes"] = count
     return status, result
 
 
@@ -670,12 +708,13 @@ def main():
     parser.add_argument("--original-gpu", action="store_true", help="enable verified paraLLEl-RDP on Windows x64")
     parser.add_argument("--steps", type=int, help="IPL3 instruction limit, 1 to 800000000 (default 80000000)")
     parser.add_argument("--save-scan", action="store_true", help="save the last verified VI scan under .local/aot")
+    parser.add_argument("--checkpoints", action="store_true", help="test offline overlay restoration and compare against full boot")
     parser.add_argument("--play", action="store_true", help="open the approved SDL session until window close")
     args = parser.parse_args()
     try:
         status, result = run_passes(
             args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes, original_gpu=args.original_gpu,
-            steps=args.steps, save_scan=args.save_scan, play=args.play)
+            steps=args.steps, save_scan=args.save_scan, play=args.play, checkpoints=args.checkpoints)
         print(json.dumps(result, sort_keys=True))
         return status
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

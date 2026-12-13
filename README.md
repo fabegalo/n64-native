@@ -83,6 +83,8 @@ The default [diagnostic](docs/architecture.md#preparation-experiment-and-failure
 
 Exit 3 identifies an execution boundary. A breakpoint exits 0 and requires an independent check of the result. When `new_mapping_for_next_preparation` appears, a later run can compile the observed code and restart from the beginning. `--passes` limits automatic attempts to 1–64, default 1. A cold run may take several minutes. Use trusted inputs and keep `.local/aot/` private. The cache contains native translations and observed microcode.
 
+On Windows x64, add `--checkpoints` to an offline `run --ipl3 --original-gpu --passes 2` or longer discovery run to test restoring a verified CPU overlay boundary. This option keeps one temporary, same-build checkpoint and replays GPU commands with recorded memory dependencies. A restored final pass must match a full boot byte for byte. Recording has a 384 MiB journal budget. The option is unavailable with `--play`.
+
 ### Optional Original GPU diagnostic
 
 Windows x64 currently requires the locked `glslc` from Vulkan SDK 1.4.363.0 and a Vulkan device with direct host memory import. After the offline compiler setup, build the local paraLLEl-RDP library and run the hardware checks. This path is headless. Graphics commands, completed full syncs and VI readbacks are reported separately.

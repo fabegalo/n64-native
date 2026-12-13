@@ -1,5 +1,8 @@
 #include "original_gpu.hpp"
 #include "memory.hpp"
+#ifdef N64_CHECKPOINT
+#include "rdp_journal.hpp"
+#endif
 #include "rdp_device.hpp"
 #include <cstdlib>
 #include <cstring>
@@ -29,6 +32,9 @@ struct OriginalGpu::Impl {
     Vulkan::Device device;
     std::unique_ptr<RDP::CommandProcessor> processor;
     Memory& memory;
+#ifdef N64_CHECKPOINT
+    RdpJournal* journal = RdpJournal::recording;
+#endif
     static constexpr unsigned page_size = 4096, page_count = Memory::ram_size/page_size;
     std::bitset<page_count> converted, dirty;
     std::vector<uint8_t> before;
@@ -99,6 +105,9 @@ struct OriginalGpu::Impl {
     void access_page(unsigned page, bool write) {
         const auto at = page*page_size;
         auto* data = memory.ram.data()+at;
+#ifdef N64_CHECKPOINT
+        if (journal) journal->access(page, data, write, !converted[page]);
+#endif
         if (write && !dirty[page]) {
             if (track_changes) {
                 std::memcpy(before.data()+at, data, page_size);
@@ -141,6 +150,11 @@ struct OriginalGpu::Impl {
             gpu.processor->begin_read_rdram();
             for (unsigned page = 0; page < page_count; ++page)
                 if (gpu.converted[page]) swap_words(gpu.memory.ram.data()+page*page_size, page_size);
+#ifdef N64_CHECKPOINT
+            if (gpu.journal)
+                for (unsigned page = 0; page < page_count; ++page)
+                    if (gpu.dirty[page]) gpu.journal->written(page, gpu.memory.ram.data()+page*page_size);
+#endif
             gpu.converted.reset();
         }
     };
@@ -150,6 +164,9 @@ OriginalGpu::OriginalGpu(Memory& mem) : impl(std::make_unique<Impl>(mem)) {}
 OriginalGpu::~OriginalGpu() = default;
 
 void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed, void* opaque) {
+#ifdef N64_CHECKPOINT
+    if (impl->journal && !words.empty()) impl->journal->submit(words);
+#endif
     // The renderer's FIFO copies command words. Register setters have no
     // RDRAM footprint, so they can remain queued across DP END writes.
     // Draws, texture loads and syncs always use the ownership fence below.
@@ -183,6 +200,9 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
 
 std::vector<uint8_t> OriginalGpu::scanout(const std::array<uint32_t, 14>& vi,
                                           unsigned& width, unsigned& height) {
+#ifdef N64_CHECKPOINT
+    if (impl->journal) impl->journal->scan(vi);
+#endif
     Impl::Access access(*impl, true);
     auto& processor = *impl->processor;
     processor.begin_frame_context();
@@ -192,6 +212,9 @@ std::vector<uint8_t> OriginalGpu::scanout(const std::array<uint32_t, 14>& vi,
     static_assert(sizeof(RDP::RGBA) == 4);
     std::vector<uint8_t> data(pixels.size() * 4);
     if (!data.empty()) std::memcpy(data.data(), pixels.data(), data.size());
+#ifdef N64_CHECKPOINT
+    if (impl->journal) impl->journal->records.back().digest = RdpJournal::hash(data);
+#endif
     return data;
 }
 } // namespace n64

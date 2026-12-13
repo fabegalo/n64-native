@@ -9,6 +9,12 @@
 #include <io.h>
 #endif
 
+#ifdef N64_CHECKPOINT
+#include "checkpoint.hpp"
+static n64::RdpJournal journal;
+static const char* recording;
+static const char* restoring;
+#endif
 #include "program.inc"
 
 int main(int argc, char** argv) {
@@ -37,6 +43,12 @@ int main(int argc, char** argv) {
         return 1;
 #endif
     try {
+#ifdef N64_CHECKPOINT
+        recording = std::getenv("N64_RECORD");
+        restoring = std::getenv("N64_RESTORE");
+        if (play || (recording && restoring)) return 2;
+        if (recording) n64::RdpJournal::recording = &journal;
+#endif
         n64::Machine state;
 #ifdef N64_SDL
         std::unique_ptr<n64::SdlSession> session;
@@ -71,6 +83,12 @@ int main(int argc, char** argv) {
                 std::cout.write(reinterpret_cast<const char*>(data.data()), data.size());
                 return std::cout ? 0 : 1;
             }
+#ifdef N64_CHECKPOINT
+            if (recording && std::string_view(halt.reason) == "unresolved native target") {
+                auto target = halt.detail;
+                n64::offline::transfer(state, target, journal, recording, false);
+            }
+#endif
             state.report(halt);
             if (state.pi.sram_writes)
                 std::cout.write(reinterpret_cast<const char*>(state.sram.data()), state.sram.size());

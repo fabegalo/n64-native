@@ -19,6 +19,7 @@ import aot
 import rsp
 import emit
 import bootstrap_aot
+from checkpoint import Checkpoint
 from bootstrap_aot import LOCK, validate_sources
 
 
@@ -27,6 +28,41 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_checkpoint_requires_exact_machine_and_cold_equivalence(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cp = Checkpoint(Path(folder))
+            args = [Path(folder)/"probe", "--steps", "20"]
+            modes = []
+
+            def execute(command, *, env, **kwargs):
+                import subprocess
+                mode = next((key for key in ("N64_RECORD", "N64_RESTORE") if key in env), "cold")
+                modes.append(mode)
+                if mode == "N64_RECORD":
+                    Path(env[mode]).write_bytes(b"snapshot")
+                return subprocess.CompletedProcess(command, 3, b"state")
+
+            with patch("checkpoint.subprocess.run", side_effect=execute):
+                cp.execute(args, b"inputs", 1, {"compiler": 1}, False)
+                cp.execute(args, b"new save", 1, {"compiler": 1}, False)
+                cp.execute(args, b"inputs", 1, {"compiler": 2}, False)
+                restored = cp.execute(args, b"inputs", 1, {"compiler": 1}, True)
+                cp.confirm(restored)
+                self.assertEqual(modes, ["N64_RECORD", "cold", "cold", "N64_RESTORE", "cold"])
+                changed = cp.execute(args, b"inputs", 1, {"compiler": 1}, True)
+                changed.stdout += b"changed"
+                with self.assertRaisesRegex(ValueError, "differs from full boot"):
+                    cp.confirm(changed)
+                cp.path.write_bytes(b"corrupted")
+                with self.assertRaisesRegex(ValueError, "Changed preparation"):
+                    cp.execute(args, b"inputs", 1, {"compiler": 1}, True)
+
+    def test_checkpoint_is_offline_only(self):
+        for options in (dict(play=True), dict(ipl3=False), dict(original_gpu=False), dict(passes=1)):
+            with self.assertRaisesRegex(ValueError, "offline"):
+                aot.run_passes("run", Path("absent"), checkpoints=True,
+                               **(dict(ipl3=True, passes=2, original_gpu=True) | options))
+
     def test_locked_source_patch_is_idempotent_and_rejects_changes(self):
         # Use Git defaults for this isolated fixture, including under Windows CTest.
         with patch.dict(os.environ, GIT_CONFIG_COUNT="0"), tempfile.TemporaryDirectory(dir=aot.ROOT/".local") as temp:

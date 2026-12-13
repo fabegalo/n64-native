@@ -510,6 +510,15 @@ class Native(unittest.TestCase):
             self.assertEqual(second["execution"]["v0"], code[0])
 
     def test_overlapping_native_overlays(self):
+        self.check_overlays(False)
+
+    @unittest.skipUnless(GPU, "requires the verified Original GPU")
+    def test_checkpoint_across_overlay_discovery(self):
+        self.check_overlays(True)
+
+    def check_overlays(self, restore):
+        from checkpoint import Checkpoint
+        checkpoint = Checkpoint(self.rom.parent) if restore else None
         # The guest installs two different routines at the same address.
         # Each adds to V0 and returns. A third, unprepared image must stop.
         words = [0x3c088000, 0x35082000, 0x24020000, 0x3c0a03e0, 0x354a0008]
@@ -526,12 +535,13 @@ class Native(unittest.TestCase):
             payload += b"Yaz0" + struct.pack(">I8x", len(image_data)) + b"".join(
                 b"\xff" + image_data[i:i+8] for i in range(0, len(image_data), 8))
         self.boot_image(payload.ljust((len(payload)+7) & ~7, bytes(1)))
-        aot.run_passes("run", self.rom, ipl3=True, passes=2)
+        aot.run_passes("run", self.rom, ipl3=True, passes=2, original_gpu=restore)
         path = next(aot.CACHE.glob("*/boot.json"))
         evidence = json.loads(path.read_bytes())
         evidence.update(roots=[0x80002000], modules=records[:2])
         path.write_text(json.dumps(evidence))
-        status, result = aot.probe("run", self.rom, ipl3=True)
+        status, result = aot.probe("run", self.rom, ipl3=True, original_gpu=restore,
+                                   checkpoint=checkpoint, final=False)
         state = result["execution"]
         self.assertEqual(status, 3, state)
         self.assertEqual((state["reason"], state["detail"]), ("unresolved native target", "0x80002000"))
@@ -540,7 +550,9 @@ class Native(unittest.TestCase):
         before = json.loads((aot.CACHE/result["preparation"]/"receipt.json").read_bytes())["objects"]
         evidence["modules"] = records
         path.write_text(json.dumps(evidence))
-        status, again = aot.probe("run", self.rom, ipl3=True)
+        status, again = aot.probe("run", self.rom, ipl3=True, original_gpu=restore, checkpoint=checkpoint)
+        if checkpoint:
+            self.assertEqual(checkpoint.restores, 1)
         self.assertEqual(status, 0, again)
         self.assertEqual(again["execution"]["v0"], 7)
         after = json.loads((aot.CACHE/again["preparation"]/"receipt.json").read_bytes())["objects"]

@@ -20,6 +20,8 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **RDP batching approved on 2026-12-12.** Group commands in order and synchronize before conflicting memory access, completion interrupts and VI readback. Verify equivalent memory, video, audio and guest timing. The initial optimization only leaves register-only commands queued across submissions.
 
+**Preparation checkpoints approved for evaluation on 2026-12-12.** Only offline discovery may restore a local checkpoint in a newly prepared executable. Verify ROM and firmware identity, runtime and compiler versions, input and save state, memory and all device state including the RDP. Require equivalence to a full boot and retain a cold boot for final validation. A live session never changes its dispatch table.
+
 | Boundary | Present scope and proposed contract |
 |---|---|
 | 1. Management launcher | The CLI inspects, imports and lists. Future library UI would use the same functions, expose graphics, audio and controls, show real progress and errors, request preparation and launch sessions. |
