@@ -78,7 +78,6 @@ struct Machine : recomp_context, Memory {
     bool dp_start_valid = false, dp_xbus = false;
 #ifdef N64_ORIGINAL_GPU
     std::unique_ptr<OriginalGpu> gpu;
-    std::vector<uint8_t> before_draw;
     uint32_t dp_commands = 0, dp_syncs = 0, dp_changes = 0;
     unsigned scans = 0, scan_width = 0, scan_height = 0;
     std::vector<uint8_t> scan;
@@ -245,22 +244,13 @@ struct Machine : recomp_context, Memory {
             if (op == 0x29) ++syncs;
         }
         if (words.empty()) return;
-        // This read-only comparison snapshot tracks changes to translated
-        // code and known bytes. Both processors use the same RAM allocation.
-        before_draw.assign(ram.begin(), ram.begin() + ram_size);
         if (!gpu) gpu = std::make_unique<OriginalGpu>(*this);
-        gpu->submit(words);
-        constexpr unsigned page = 4096;
-        static_assert(ram_size % page == 0);
-        for (unsigned start = 0; start < ram_size; start += page) {
-            if (!std::memcmp(ram.data() + start, before_draw.data() + start, page)) continue;
-            for (unsigned i = start; i < start + page; ++i) {
-                if (ram[i] == before_draw[i]) continue;
-                check_store(i);
-                mark_byte(i, present | written);
-                ++dp_changes;
-            }
-        }
+        gpu->submit(words, [](void* opaque, uint32_t at) {
+            auto& machine = *static_cast<Machine*>(opaque);
+            machine.check_store(at);
+            machine.mark_byte(at, present | written);
+            ++machine.dp_changes;
+        }, this);
         dp_current = cursor;
         dp_commands += commands;
         dp_syncs += syncs;

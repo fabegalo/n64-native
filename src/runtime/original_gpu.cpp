@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <bitset>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <tmmintrin.h>
 #if defined(_MSC_VER)
@@ -28,8 +29,12 @@ struct OriginalGpu::Impl {
     Vulkan::Device device;
     std::unique_ptr<RDP::CommandProcessor> processor;
     Memory& memory;
+    static constexpr unsigned page_size = 4096, page_count = Memory::ram_size/page_size;
+    std::bitset<page_count> converted, dirty;
+    std::vector<uint8_t> before;
+    bool track_changes = false, coherent = false;
 
-    explicit Impl(Memory& mem) : memory(mem) {
+    explicit Impl(Memory& mem) : memory(mem), before(mem.ram_size) {
         if (std::getenv("PARALLEL_RDP_DUMP_PATH"))
             throw std::runtime_error("Disable RDP dumping for cartridge diagnostics");
         if (!Vulkan::Context::init_loader(nullptr) ||
@@ -48,12 +53,16 @@ struct OriginalGpu::Impl {
         if (!processor->device_is_supported() || processor->begin_read_rdram() != mem.ram.data())
             throw std::runtime_error("Original GPU requires direct RDRAM import");
         processor->end_write_rdram();
+        coherent = processor->has_coherent_host_rdram();
+        processor->set_rdram_access_callback([](void* opaque, uint32_t address, uint32_t count, bool write) {
+            static_cast<Impl*>(opaque)->access_range(address, count, write);
+        }, this);
     }
+    ~Impl() { processor->set_rdram_access_callback(nullptr, nullptr); }
 
     // The CPU and RSP use big-endian bytes. The shader ABI uses native
     // uint32_t words. Transfer exclusive ownership in place, excluding SP RAM.
-    void swap_words() {
-        auto* p = memory.ram.data();
+    static void swap_words(uint8_t* p, unsigned size) {
 #if defined(_M_X64) || defined(__x86_64__)
         static const bool ssse3 = [] {
 #if defined(_MSC_VER)
@@ -64,10 +73,10 @@ struct OriginalGpu::Impl {
             return bool(__builtin_cpu_supports("ssse3"));
 #endif
         }();
-        if (ssse3) { swap_ssse3(p, memory.ram_size); return; }
+        if (ssse3) { swap_ssse3(p, size); return; }
         // SSE2 is baseline on x64. Reverse bytes within each original word.
         static_assert(Memory::ram_size % 16 == 0);
-        for (unsigned i = 0; i != memory.ram_size; i += 16) {
+        for (unsigned i = 0; i != size; i += 16) {
             auto words = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p+i));
             words = _mm_or_si128(_mm_slli_epi16(words, 8), _mm_srli_epi16(words, 8));
             words = _mm_shufflelo_epi16(words, _MM_SHUFFLE(2, 3, 0, 1));
@@ -75,7 +84,7 @@ struct OriginalGpu::Impl {
             _mm_storeu_si128(reinterpret_cast<__m128i*>(p+i), words);
         }
 #else
-        for (unsigned i = 0; i != memory.ram_size; i += 4) {
+        for (unsigned i = 0; i != size; i += 4) {
             uint32_t word;
             std::memcpy(&word, p+i, 4);
             word = (word >> 24) | ((word >> 8) & 0xff00u) |
@@ -84,16 +93,52 @@ struct OriginalGpu::Impl {
         }
 #endif
     }
+    void access_page(unsigned page, bool write) {
+        const auto at = page*page_size;
+        auto* data = memory.ram.data()+at;
+        if (write && !dirty[page]) {
+            if (track_changes) {
+                std::memcpy(before.data()+at, data, page_size);
+                if (converted[page]) swap_words(before.data()+at, page_size);
+            }
+            dirty.set(page);
+        }
+        if (!converted[page]) {
+            swap_words(data, page_size);
+            converted.set(page);
+        }
+    }
+    void access_range(uint32_t address, uint32_t count, bool write) {
+        if (!count) return;
+        // Include neighbouring words and wrap exactly within imported RDRAM.
+        if (count >= Memory::ram_size-128) {
+            for (unsigned page = 0; page < page_count; ++page) access_page(page, write);
+            return;
+        }
+        const auto first = address & (Memory::ram_size-1);
+        const uint64_t end = uint64_t(first)+count+64;
+        const auto begin = first > 64 ? first-64 : 0;
+        for (unsigned page = begin/page_size; page < std::min<uint64_t>(page_count, (end+page_size-1)/page_size); ++page)
+            access_page(page, write);
+        if (end > Memory::ram_size)
+            for (unsigned page = 0; page < (end-Memory::ram_size+page_size-1)/page_size; ++page)
+                access_page(page, write);
+    }
     struct Access {
         Impl& gpu;
-        explicit Access(Impl& g) : gpu(g) {
-            gpu.swap_words();
+        explicit Access(Impl& g, bool full, bool changes = false) : gpu(g) {
+            gpu.converted.reset();
+            gpu.dirty.reset();
+            gpu.track_changes = changes;
+            if (full || !gpu.coherent) gpu.access_range(0, Memory::ram_size, false);
             gpu.processor->end_write_rdram();
         }
         ~Access() {
             gpu.processor->idle();
             gpu.processor->begin_read_rdram();
-            gpu.swap_words();
+            for (unsigned page = 0; page < page_count; ++page)
+                if (gpu.converted[page]) swap_words(gpu.memory.ram.data()+page*page_size, page_size);
+            gpu.converted.reset();
         }
     };
 };
@@ -101,19 +146,28 @@ struct OriginalGpu::Impl {
 OriginalGpu::OriginalGpu(Memory& mem) : impl(std::make_unique<Impl>(mem)) {}
 OriginalGpu::~OriginalGpu() = default;
 
-void OriginalGpu::submit(std::span<const uint32_t> words) {
-    Impl::Access access(*impl);
-    while (!words.empty()) {
-        unsigned count = command_words((words[0] >> 24) & 63);
-        if (!count || count > words.size()) throw std::runtime_error("Invalid RDP command stream");
-        impl->processor->enqueue_command(count, words.data());
-        words = words.subspan(count);
+void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed, void* opaque) {
+    {
+        Impl::Access access(*impl, false, changed != nullptr);
+        while (!words.empty()) {
+            unsigned count = command_words((words[0] >> 24) & 63);
+            if (!count || count > words.size()) throw std::runtime_error("Invalid RDP command stream");
+            impl->processor->enqueue_command(count, words.data());
+            words = words.subspan(count);
+        }
     }
+    if (changed)
+        for (unsigned page = 0; page < Impl::page_count; ++page) {
+            const auto at = page*Impl::page_size;
+            if (!impl->dirty[page] || !std::memcmp(impl->memory.ram.data()+at, impl->before.data()+at, Impl::page_size)) continue;
+            for (unsigned i = at; i < at+Impl::page_size; ++i)
+                if (impl->memory.ram[i] != impl->before[i]) changed(opaque, i);
+        }
 }
 
 std::vector<uint8_t> OriginalGpu::scanout(const std::array<uint32_t, 14>& vi,
                                           unsigned& width, unsigned& height) {
-    Impl::Access access(*impl);
+    Impl::Access access(*impl, true);
     auto& processor = *impl->processor;
     processor.begin_frame_context();
     for (unsigned i = 0; i < vi.size(); ++i) processor.set_vi_register(RDP::VIRegister(i), vi[i]);

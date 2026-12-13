@@ -21,7 +21,15 @@ int main() {
             0x36000000 | (319 << 14) | (239 << 2), 0,
             0x29000000, 0
         };
-        gpu.submit(fill);
+        std::vector<uint8_t> observed(machine.ram_size);
+        gpu.submit(fill, [](void* opaque, uint32_t at) {
+            auto& mask = *static_cast<std::vector<uint8_t>*>(opaque);
+            if (at >= mask.size() || mask[at]) throw std::runtime_error("Invalid changed-byte callback");
+            mask[at] = 1;
+        }, &observed);
+        for (unsigned i = 0; i < machine.ram_size; ++i)
+            if (observed[i] != uint8_t(machine.ram[i] != expected[i]))
+                throw std::runtime_error("Incomplete RDRAM change tracking at " + std::to_string(i));
         const uint8_t pattern[]{0xf8, 0x01, 0x07, 0xc1};
         for (unsigned i = 0; i < 320 * 240 * 2; ++i)
             if (machine.ram[0x1000 + i] != pattern[i % 4])

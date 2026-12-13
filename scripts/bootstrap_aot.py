@@ -53,6 +53,23 @@ def materialize(spec, destination=None, include=None):
 
     name = project.split("/")[1]
     dest = destination or (SOURCE if name == "N64Recomp" else SOURCE / "lib" / name)
+    patches = spec.get("patches", [])
+    expected = {}
+    for patch in patches:
+        path = (ROOT/patch["path"]).resolve()
+        if not path.is_relative_to(ROOT.resolve()) or sha(path) != patch["sha256"]:
+            raise ValueError("Invalid locked source patch")
+        names = set(re.findall(r'^\+\+\+ b/(.+)$', path.read_text(), re.M))
+        old_names = set(re.findall(r'^--- a/(.+)$', path.read_text(), re.M))
+        if not names or names != set(patch["files"]) or old_names != names:
+            raise ValueError("Patch file manifest mismatch")
+        for filename, hashes in patch["files"].items():
+            parts = PurePosixPath(filename)
+            if (parts.is_absolute() or ".." in parts.parts or filename == spec["license_file"]
+                    or filename in expected or not (dest/filename).resolve().is_relative_to(dest.resolve())
+                    or not all(re.fullmatch("[0-9a-f]{64}", hashes[k]) for k in ("before", "after"))):
+                raise ValueError("Invalid source patch file")
+            expected[filename] = hashes
     with zipfile.ZipFile(archive) as z:
         for item in z.infolist():
             parts = PurePosixPath(item.filename).parts
@@ -66,12 +83,27 @@ def materialize(spec, destination=None, include=None):
             if not path.resolve().is_relative_to(dest.resolve()):
                 raise ValueError(f"Unexpected source link {path}")
             content = z.read(item)
+            hashes = expected.get(PurePosixPath(*parts[1:]).as_posix())
+            if hashes and hashlib.sha256(content).hexdigest() != hashes["before"]:
+                raise ValueError("Patch baseline does not match the locked archive")
             if path.exists():
-                if path.read_bytes() != content:
+                if path.read_bytes() != content and not (hashes and sha(path) == hashes["after"]):
                     raise ValueError(f"Local change in pinned source {path}")
             else:
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_bytes(content)
+    for patch in patches:
+        files = patch["files"]
+        if all(sha(dest/name) == hashes["after"] for name, hashes in files.items()):
+            continue
+        if not all(sha(dest/name) == hashes["before"] for name, hashes in files.items()):
+            raise ValueError("Partially applied source patch")
+        prefix = dest.resolve().relative_to(ROOT.resolve()).as_posix()
+        command = ["git", "apply", "--whitespace=error", "--directory", prefix, str((ROOT/patch["path"]).resolve())]
+        subprocess.run([*command[:2], "--check", *command[2:]], cwd=ROOT, check=True, timeout=30)
+        subprocess.run(command, cwd=ROOT, check=True, timeout=30)
+        if not all(sha(dest/name) == hashes["after"] for name, hashes in files.items()):
+            raise ValueError("Source patch result mismatch")
     if sha(dest / spec["license_file"]) != spec["license_sha256"]:
         raise ValueError(f"License mismatch for {project}")
 

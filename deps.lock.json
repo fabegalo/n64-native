@@ -79,7 +79,27 @@
       "sha256": "cbb921d01edb49e495e6ce7792df016302189d2a50d2bf815534e9d0b3e8704c",
       "license": "MIT",
       "license_file": "LICENSE",
-      "license_sha256": "29e3d9c8af52aa066b05be4ed348b2184052e99b793779c38baca2c6e00240c5"
+      "license_sha256": "29e3d9c8af52aa066b05be4ed348b2184052e99b793779c38baca2c6e00240c5",
+      "patches": [
+        {
+          "path": "patches/parallel-rdp-rdram-access.patch",
+          "sha256": "e2f354a9186adb1e0b33a3d79661c462374b5c1d6ad1a0f487caa95a29373216",
+          "files": {
+            "parallel-rdp/rdp_renderer.hpp": {
+              "before": "67c9099923901b8c79179a88884ffa0408f242a01dd039f5a8e5c9b1be5c740a",
+              "after": "ee1c732db9c4031b526fbee67cc4ecac9cee7f9ce78ab3c5edf6be657da7fb5f"
+            },
+            "parallel-rdp/rdp_renderer.cpp": {
+              "before": "f5f30f4d538dcee0c3cdd1bdc3596d2341d0c2a1cbc4c25cc429aca06b1e9b85",
+              "after": "bb0129dcf1ffcd1fe9a5f485ad12a2f352e5ad52fb070b10ddc220b8b49983b5"
+            },
+            "parallel-rdp/rdp_device.hpp": {
+              "before": "6476fab556ca84c6f02a0edb73b18e74b9eca232e9364de4b6c277452ff1250e",
+              "after": "67e0dfd012bd5479d0f23a71808053cd632be6b1918838db5137b3d7a7e4d444"
+            }
+          }
+        }
+      ]
     },
     {
       "project": "Themaister/Granite",
@@ -87,7 +107,19 @@
       "sha256": "cc27adf3f4661d7f1958b003e9d1279e55ade0edf5734544d1d36c925023d681",
       "license": "MIT",
       "license_file": "LICENSE",
-      "license_sha256": "72f2476225c338233236ae320eb40a30f7f8158ee7673adff70f2db02e3b8209"
+      "license_sha256": "72f2476225c338233236ae320eb40a30f7f8158ee7673adff70f2db02e3b8209",
+      "patches": [
+        {
+          "path": "patches/granite-memory-type.patch",
+          "sha256": "2e5ba27ef496ac03ff4ac430eaef6d51df4c380bfec55c43232fe39050ccefc5",
+          "files": {
+            "vulkan/memory_allocator.hpp": {
+              "before": "a08de43f78fbbb18f798e5f59be66d580d8750e47aab2dbf09278f7e6364eb0e",
+              "after": "4e5d62c5061272836fd378cafd15fd940c345404e363c530cc6c14069b17278e"
+            }
+          }
+        }
+      ]
     },
     {
       "project": "zeux/volk",

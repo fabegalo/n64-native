@@ -21,9 +21,10 @@ class OriginalGpu {
     struct Impl;
     std::unique_ptr<Impl> impl;
 public:
+    using ChangeCallback = void (*)(void*, uint32_t);
     explicit OriginalGpu(Memory&);
     ~OriginalGpu();
-    void submit(std::span<const uint32_t> words);
+    void submit(std::span<const uint32_t> words, ChangeCallback changed = nullptr, void* opaque = nullptr);
     std::vector<uint8_t> scanout(const std::array<uint32_t, 14>& vi, unsigned& width, unsigned& height);
 };
 }

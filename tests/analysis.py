@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+import zipfile
 from unittest.mock import patch
 
 from homebrew.bands import ENTRY, TEXT
@@ -16,6 +17,7 @@ import mips
 import aot
 import rsp
 import emit
+import bootstrap_aot
 from bootstrap_aot import LOCK, validate_sources
 
 
@@ -24,6 +26,39 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_locked_source_patch_is_idempotent_and_rejects_changes(self):
+        with tempfile.TemporaryDirectory(dir=aot.ROOT/".local/aot") as temp:
+            folder = Path(temp)
+            revision = "1"*40
+            downloads = folder/"downloads"
+            downloads.mkdir()
+            archive = downloads/(revision+".zip")
+            license = b"synthetic source fixture\n"
+            with zipfile.ZipFile(archive, "w") as output:
+                output.writestr("fixture-"+revision+"/source.cpp", b"old\n")
+                output.writestr("fixture-"+revision+"/LICENSE", license)
+            patch_file = folder/"source.patch"
+            patch_file.write_text("--- a/source.cpp\n+++ b/source.cpp\n@@ -1 +1 @@\n-old\n+new\n", newline="\n")
+            digest = lambda data: hashlib.sha256(data).hexdigest()
+            spec = dict(project="test/fixture", commit=revision, sha256=digest(archive.read_bytes()),
+                        license_file="LICENSE", license_sha256=digest(license),
+                        patches=[dict(path=patch_file.relative_to(aot.ROOT).as_posix(),
+                                      sha256=digest(patch_file.read_bytes()),
+                                      files={"source.cpp":dict(before=digest(b"old\n"),after=digest(b"new\n"))})])
+            destination = folder/"source"
+            with patch.object(bootstrap_aot, "TOOLS", folder):
+                bootstrap_aot.materialize(spec, destination)
+                bootstrap_aot.materialize(spec, destination)
+                self.assertEqual((destination/"source.cpp").read_bytes(), b"new\n")
+                self.assertEqual((destination/"LICENSE").read_bytes(), license)
+                patch_file.write_text(patch_file.read_text()+"damaged", newline="\n")
+                with self.assertRaisesRegex(ValueError, "Invalid locked source patch"):
+                    bootstrap_aot.materialize(spec, destination)
+                spec["patches"][0]["sha256"] = digest(patch_file.read_bytes())
+                (destination/"source.cpp").write_bytes(b"local edit\n")
+                with self.assertRaisesRegex(ValueError, "Local change in pinned source"):
+                    bootstrap_aot.materialize(spec, destination)
+
     def test_idle_requires_empty_static_self_branch(self):
         for words, expected in (((0x1000ffff, 0), True),
                                 (((2 << 26) | ((ENTRY >> 2) & 0x3ffffff), 0), True),
