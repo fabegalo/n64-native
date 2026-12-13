@@ -722,6 +722,7 @@ struct Machine : recomp_context, Memory {
             if (unknown_asid) pending_bytes = 14;
             return optional_word(latch.hi);
         }
+        if (rd == 11) return optional_word(compare);
         if (rd == 12) return gpr(int32_t(status_reg));
         if (rd == 13) {
             if (!software_interrupts) halt("unknown interrupt state");

@@ -597,6 +597,17 @@ class Native(unittest.TestCase):
         self.assertEqual(before[0], after[0], "Adding an overlay rebuilt the resident CPU unit")
         self.assertTrue(all(obj in after for obj in before))
 
+    def test_cp0_compare_read_preserves_pending_timer(self):
+        # Set Compare to Count + 1. The match occurs on MFC0 Compare.
+        # Observe IP7 before and after an explicit MTC0 Compare.
+        state = self.execute("breakpoint", 0x40806800, 0x3c098000, 0x35280001,
+                             0x40885800, 0x40894800, 0, 0x40025800, 0x40036800,
+                             0x40805800, 0x401d6800, 13)["execution"]
+        self.assertEqual(state["v0"], 0xffffffff80000001)
+        self.assertEqual(state["v1"] & 0x8000, 0x8000)
+        self.assertEqual(state["sp"] & 0x8000, 0)
+        self.assertEqual(state["compare"], 0)
+
     def test_audio_fifo(self):
         # Queue the first four program words as PCM while disabled. The
         # second transfer must raise AI again after the first acknowledgement.

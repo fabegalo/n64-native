@@ -53,7 +53,7 @@ class Insn:
             if self.word in (0x42000001, 0x42000002, 0x42000008):
                 return (), 0
             if not self.word & 0x7ff:
-                if self.rs == 0 and self.rd in (0, 2, 3, 5, 9, 10, 12, 13, 14):
+                if self.rs == 0 and self.rd in (0, 2, 3, 5, 9, 10, 11, 12, 13, 14):
                     return (), self.rt
                 if self.rs == 4 and self.rd in (0, 2, 3, 5, 9, 10, 11, 12, 13, 14, 28, 29):
                     return (self.rt,), 0
