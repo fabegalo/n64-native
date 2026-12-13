@@ -92,6 +92,8 @@ def inputs(meta, original_gpu=False):
     files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "scripts/overlays.py", "scripts/sram.py", "src/runtime/probe.cpp",
              "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/machine.cpp", "src/runtime/host.hpp", "src/runtime/rdram.hpp",
              "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/runtime/memory.hpp", "src/content/sha256.hpp")
+    if original_gpu:
+        files += ("src/runtime/rdp_queue.hpp",)
     tools = [compiler]
     if WIN:
         tools.extend(compiler.parent / p for p in ("c1xx.dll", "c2.dll", "link.exe"))

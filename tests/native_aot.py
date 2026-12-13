@@ -394,6 +394,17 @@ class Native(unittest.TestCase):
         self.assertEqual(result["execution"]["v1"] & 0xffffffff, 0xffff7fff)
 
     @unittest.skipUnless(GPU, "requires --original-gpu and a Vulkan device")
+    def test_texture_dependencies(self):
+        from bootstrap_gpu import LIB
+        exe = self.rom.parent / "dependencies.exe"
+        subprocess.run(["cl.exe", *aot.FLAGS, "/DN64_ORIGINAL_GPU",
+                        "/I"+str(aot.ROOT/"src/runtime"), "/I"+str(aot.ROOT/"src/content"),
+                        "/I"+str(aot.SOURCE/"include"), aot.ROOT/"tests/runtime_variants.cpp",
+                        aot.ROOT/"src/runtime/machine.cpp", aot.CONTENT, LIB, "winmm.lib", f"/Fe{exe}"],
+                       cwd=exe.parent, check=True, timeout=120)
+        subprocess.run([exe], cwd=exe.parent, check=True, timeout=60)
+
+    @unittest.skipUnless(GPU, "requires --original-gpu and a Vulkan device")
     def test_rsp_original_gpu(self):
         # The last 48 bytes of this task are an RDP fill and FullSync.
         task = [0x34010478, 0x40814000, 0x24210030, 0x40814800, 13, 0,

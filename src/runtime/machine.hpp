@@ -6,6 +6,7 @@
 #include "memory.hpp"
 #ifdef N64_ORIGINAL_GPU
 #include "original_gpu.hpp"
+#include "rdp_queue.hpp"
 #endif
 #include "rsp.hpp"
 #include "si.hpp"
@@ -78,6 +79,9 @@ struct Machine : recomp_context, Memory {
     bool dp_start_valid = false, dp_xbus = false;
 #ifdef N64_ORIGINAL_GPU
     std::unique_ptr<OriginalGpu> gpu;
+    RdpQueue dp_queue;
+    void flush_dp();
+    void queue_dp(std::span<const uint32_t>);
     uint32_t dp_commands = 0, dp_syncs = 0, dp_changes = 0;
     unsigned scans = 0, scan_width = 0, scan_height = 0;
     std::vector<uint8_t> scan;
@@ -144,6 +148,9 @@ struct Machine : recomp_context, Memory {
     }
 
     void check_store(uint32_t offset) {
+#ifdef N64_ORIGINAL_GPU
+        if (dp_queue.conflict(offset)) flush_dp();
+#endif
         if (running_variant && 0x80000000u + offset - running_variant->base < running_variant->size)
             halt("write to executing overlay", offset);
         if (flags[offset] & variant_byte)
@@ -245,12 +252,7 @@ struct Machine : recomp_context, Memory {
         }
         if (words.empty()) return;
         if (!gpu) gpu = std::make_unique<OriginalGpu>(*this);
-        gpu->submit(words, [](void* opaque, uint32_t at) {
-            auto& machine = *static_cast<Machine*>(opaque);
-            machine.check_store(at);
-            machine.mark_byte(at, present | written);
-            ++machine.dp_changes;
-        }, this);
+        queue_dp(words);
         dp_current = cursor;
         dp_commands += commands;
         dp_syncs += syncs;
@@ -280,6 +282,7 @@ struct Machine : recomp_context, Memory {
             vi[4] = vi[0] & 0x40 ? vi_fields & 1 : 0;
 #ifdef N64_ORIGINAL_GPU
             if (gpu && (vi_mask & 0x36c7) == 0x36c7) {
+                flush_dp();
                 scan = gpu->scanout(vi, scan_width, scan_height);
                 if (!scan.empty()) {
                     ++scans;
@@ -543,105 +546,7 @@ struct Machine : recomp_context, Memory {
 
     void idle();
 
-    N64_NOINLINE void enter(uint32_t address, uint32_t reads, uint32_t writes) {
-        if (resume_pc && address != resume_pc) halt("invalid block resume", address);
-        resume_pc = 0;
-        if (started) {
-            ++retired;
-            pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;
-            known = pending_bytes == 15 ? known | pending : known & ~pending;
-            if (pending && pending_bytes != 15)
-                partial[std::countr_zero(pending)] = pending_bytes;
-        }
-        started = true;
-        if (address - vector_source >= 16) vector_source = 0;
-        pc = vector_source ? 0x80000180 + (address - vector_source) : address;
-        if (!host && retired == (boot ? boot_steps : max_steps))
-            halt("instruction limit");
-        if (host && !(retired & 4095) && !host->poll(si)) halt("session closed");
-        if (pi.remaining && !--pi.remaining) complete_pi();
-        if (si.remaining && !--si.remaining) complete_si();
-        if (ai.rate || ai.count) ai_tick();
-        if (vi[6]) vi_tick();
-        if (count_write && compare && retired != count_epoch &&
-            !(retired - count_epoch & 1) && uint32_t(*count_write + (retired-count_epoch)/2) == *compare)
-            timer_pending = true;
-        if (!sp.halted || sp.dma.remaining) {
-            sp.phase += 2;
-            if (sp.phase >= 3) {
-                sp.phase -= 3;
-                sp_tick();
-            }
-        }
-        if (app_started && (status_reg & 7) == 1 && (status_reg & pending_ip())) exception(0);
-        if (pc - mapped_start < mapped_size && physical(pc, false) != mapped_physical + (pc - mapped_start))
-            halt("changed code mapping", pc);
-        if (!vector_source && pc - relocated_base < relocated.size()) {
-            const uint32_t at = physical(pc, false);
-            for (unsigned i = 0; i < 4; ++i) {
-                require_byte(at + i);
-                if (ram[at+i] != relocated[pc - relocated_base + i]) halt("changed relocated code", pc);
-                flags[at+i] |= code;
-            }
-        }
-        if (running_variant) {
-            const auto delta = address - running_variant->base;
-            if (delta >= running_variant->size || physical(pc, false) != address - 0x80000000u)
-                halt("invalid overlay fetch", address);
-            for (unsigned i = 0; i < 4; ++i) {
-                const auto at = address - 0x80000000u + i;
-                require_byte(at);
-                if (ram[at] != running_variant->code[delta+i]) halt("changed overlay code", address);
-            }
-        } else if (auto* m = loaded_module(address)) {
-            const auto start = m->base - 0x80000000u;
-            if (m->code.empty()) {
-                if (start >= ram_size || m->size > ram_size - start)
-                    halt("invalid module extent", m->base);
-                for (uint32_t i = 0; i < m->size; ++i) require_byte(start + i);
-                auto bytes = std::span(ram).subspan(start, m->size);
-                Sha256 hash;
-                hash.update(bytes);
-                if (hash.finish() != m->hash) halt("module image mismatch", m->base);
-                m->code.assign(bytes.begin(), bytes.end());
-                if (!module_start) module_start = retired;
-                ++modules_checked;
-            }
-            const auto at = physical(pc, false);
-            for (unsigned i = 0; i < 4; ++i) {
-                require_byte(at + i);
-                if (ram[at+i] != m->code[address - m->base + i]) halt("changed module code", pc);
-                flags[at+i] |= code;
-            }
-        } else if (app_entry && address - app_entry < app_size) {
-            if (!app_started) {
-                if (pc != app_entry || pi.transferred < app_size)
-                    halt("application before initial DMA", pc);
-                app_started = retired;
-            }
-            const auto at = physical(pc, false);
-            for (unsigned i = 0; i < 4; ++i) {
-                require_byte(at + i);
-                if (ram[at+i] != cartridge[dmem_size + address - app_entry + i])
-                    halt("changed application code", pc);
-                flags[at+i] |= code;
-            }
-        }
-        const uint32_t fetch = pc - mapped_start < mapped_size ? mapped_physical + (pc - mapped_start)
-                             : pc >= 0xa4000000 && pc < 0xa4002000 ? ram_size + pc - 0xa4000000
-                             : pc - 0x80000000u;
-        if (fetch < memory_size) {
-            if (!vector_source && (flags[fetch] & stale)) memory_fault("changed prepared word", fetch);
-            flags[fetch] |= executed;
-        }
-        if (vector_source && pc == 0x8000018c) vector_source = 0;
-        if (reads & ~known)
-            halt("unknown initial GPR", std::countr_zero(reads & ~known));
-        pending = writes;
-        pending_pif = store_pif = false;
-        pending_bytes = 15;
-        store_known = true;
-    }
+    N64_NOINLINE void enter(uint32_t address, uint32_t reads, uint32_t writes);
 
     void store_source(unsigned reg) {
         store_known = (known & (1u << reg)) != 0;

@@ -1,4 +1,5 @@
 #include "machine.hpp"
+#include "rdp_queue.hpp"
 #include <chrono>
 
 void n64::Machine::step_rsp() {
@@ -95,8 +96,75 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
             m.ai.pcm.finish()+memory.finish()};
 }
 
+void checked_fetch(bool overlay) {
+    n64::Machine m;
+    constexpr uint32_t base = 0x80001000, at = 0x1000;
+    m.app_started = 1;
+    auto& images = overlay ? m.variants : m.modules;
+    images.push_back({base, 4, {}, std::vector<uint8_t>(4)});
+    if (overlay) m.running_variant = &images.front();
+    std::fill_n(m.flags.begin()+at, 4, n64::Machine::present);
+    m.enter(base, 0, 0);
+    const auto flags = m.flags;
+    m.enter(base, 0, 0);
+    if (m.flags != flags || m.retired != 1) throw std::runtime_error("Repeated fetch changed state");
+    auto reject = [&](std::string_view reason, uint32_t detail) {
+        try { m.enter(base, 0, 0); }
+        catch (const n64::Halt& h) {
+            if (h.reason == reason && h.detail == detail) return;
+        }
+        throw std::runtime_error("Incorrect instruction fetch diagnostic");
+    };
+    for (unsigned i = 0; i < 4; ++i) {
+        m.ram[at+i] = 1;
+        reject(overlay ? "changed overlay code" : "changed module code", base);
+        m.ram[at+i] = 0;
+        m.flags[at+i] &= ~n64::Machine::present;
+        reject("unknown RDRAM byte", at+i);
+        m.flags[at+i] = flags[at+i];
+    }
+    m.flags[at] |= n64::Machine::stale;
+    reject("changed prepared word", at);
+}
+
+void texture_dependencies() {
+    n64::RdpQueue q;
+    constexpr uint32_t upload[]{0x3d10000f, 0x1ff0, 0x34000000, 15u << 14};
+    if (!q.defer(upload) || !q.conflict(0x1000) || !q.conflict(0x2000) || q.conflict(0x3000))
+        throw std::runtime_error("Incorrect tile read dependencies");
+    constexpr uint32_t block[]{0x3d10000f, 0x3ffff8, 0x33000000, 15u << 12};
+    if (!q.defer(block) || !q.conflict(0) || !q.conflict(0x3fffff) ||
+        q.conflict(0x400000) || !q.conflict(0x1000))
+        throw std::runtime_error("Lost wrapped or earlier texture dependencies");
+    constexpr uint32_t palette[]{0x3d1003ff, 0x8000, 0x30000008, (15u << 14) | 8};
+    if (!q.defer(palette) || !q.conflict(0x9000))
+        throw std::runtime_error("Missing palette dependency");
+    constexpr uint32_t narrow[]{0x3d00000f, 0, 0x34000000, 15u << 14};
+    if (!q.defer(narrow) || !q.reads.all()) throw std::runtime_error("Unsafe packed texture");
+    constexpr uint32_t draw[]{0x36000000, 0}, sync[]{0x29000000, 0};
+    if (q.defer(draw) || q.defer(sync)) throw std::runtime_error("Missing DP boundary");
+#ifdef N64_ORIGINAL_GPU
+    n64::Machine m;
+    m.gpu = std::make_unique<n64::OriginalGpu>(m);
+    constexpr uint32_t tile[]{0x35100800, 0};
+    m.queue_dp(tile);
+    m.queue_dp(upload);
+    m.check_store(0x3000);
+    if (m.dp_queue.pending.empty()) throw std::runtime_error("Unexpected texture flush");
+    m.check_store(0x2000);
+    if (!m.dp_queue.pending.empty() || m.dp_queue.reads.any())
+        throw std::runtime_error("Conflicting store passed a texture read");
+    m.queue_dp(upload);
+    m.queue_dp(sync);
+    if (!m.dp_queue.pending.empty()) throw std::runtime_error("FullSync passed a texture read");
+#endif
+}
+
 int main() {
     try {
+        texture_dependencies();
+        checked_fetch(false);
+        checked_fetch(true);
         for (unsigned mode = 0; mode < 13; ++mode)
             if (idle_result(mode, false) != idle_result(mode, true))
                 throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));

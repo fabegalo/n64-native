@@ -66,6 +66,9 @@ int main(int argc, char** argv) {
             execute(state);
             throw std::runtime_error("missing native exit");
         } catch (const n64::Halt& halt) {
+#ifdef N64_ORIGINAL_GPU
+            state.flush_dp();
+#endif
             if (std::string_view(halt.reason).find("result out of range") != std::string_view::npos) {
                 const std::array<fpr*, 32> regs{&state.f0, &state.f1, &state.f2, &state.f3, &state.f4, &state.f5, &state.f6, &state.f7, &state.f8, &state.f9, &state.f10, &state.f11, &state.f12, &state.f13, &state.f14, &state.f15, &state.f16, &state.f17, &state.f18, &state.f19, &state.f20, &state.f21, &state.f22, &state.f23, &state.f24, &state.f25, &state.f26, &state.f27, &state.f28, &state.f29, &state.f30, &state.f31};
                 std::cerr << "Floating operands";

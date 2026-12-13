@@ -10,6 +10,7 @@ namespace n64::offline {
 // temporary file and verifies its digest before starting the second process.
 // Device pointers, allocation metadata and native dispatch tables never travel.
 inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char* path, bool read) {
+    if (!read) m.flush_dp();
     if (m.host || m.f_odd || journal.incomplete)
         throw std::runtime_error("Invalid checkpoint boundary");
     auto& shadow = journal.previous;
@@ -74,6 +75,9 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
     array(m.sram);
     array(m.scan);
     field(next);
+    field(m.dp_queue.texture);
+    field(m.dp_queue.width);
+    field(m.dp_queue.size);
     if (m.flags.size() != m.memory_size)
         throw std::runtime_error("Incorrect flag extent");
     auto& cpu = static_cast<recomp_context&>(m);
