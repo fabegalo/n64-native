@@ -5,7 +5,21 @@
 #include <cstring>
 #include <stdexcept>
 #if defined(_M_X64) || defined(__x86_64__)
-#include <emmintrin.h>
+#include <tmmintrin.h>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
+#if defined(__GNUC__)
+__attribute__((target("ssse3")))
+#endif
+static void swap_ssse3(uint8_t* data, unsigned size) {
+    const auto reverse = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+    for (unsigned i = 0; i < size; i += 16) {
+        auto words = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data+i));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(data+i), _mm_shuffle_epi8(words, reverse));
+    }
+}
 #endif
 
 namespace n64 {
@@ -41,6 +55,16 @@ struct OriginalGpu::Impl {
     void swap_words() {
         auto* p = memory.ram.data();
 #if defined(_M_X64) || defined(__x86_64__)
+        static const bool ssse3 = [] {
+#if defined(_MSC_VER)
+            int cpu[4];
+            __cpuid(cpu, 1);
+            return (cpu[2] & (1 << 9)) != 0;
+#else
+            return bool(__builtin_cpu_supports("ssse3"));
+#endif
+        }();
+        if (ssse3) { swap_ssse3(p, memory.ram_size); return; }
         // SSE2 is baseline on x64. Reverse bytes within each original word.
         static_assert(Memory::ram_size % 16 == 0);
         for (unsigned i = 0; i != memory.ram_size; i += 16) {

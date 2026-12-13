@@ -89,6 +89,22 @@ class Native(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Damaged native unit"):
             aot.probe("run", self.rom)
 
+    @unittest.skipUnless(GPU, "requires the verified Original GPU")
+    def test_gpu_implementation_keeps_cpu_units(self):
+        self.rom.write_bytes(image())
+        compiler, spec = aot.inputs(aot.snapshot(self.rom)[0], True)
+        unit = self.rom.parent/"interface.cpp"
+        unit.write_text('#include "original_gpu.hpp"\nunsigned words(unsigned op) { return n64::command_words(op); }')
+        includes = [("/I" if aot.WIN else "-I") + str(aot.ROOT/"src/runtime")]
+        first = aot.native_unit(compiler, spec, unit, includes, [], 60)
+        changed = json.loads(json.dumps(spec))
+        changed["original_gpu"]["library"] = "0"*64
+        with patch.object(subprocess, "run", side_effect=RuntimeError("compiler invoked")):
+            self.assertEqual(aot.native_unit(compiler, changed, unit, includes, [], 60), first)
+            changed["original_gpu"]["inputs"]["src/runtime/original_gpu.hpp"] = "1"*64
+            with self.assertRaisesRegex(RuntimeError, "compiler invoked"):
+                aot.native_unit(compiler, changed, unit, includes, [], 60)
+
     def test_homebrew(self):
         rom = image()
         self.rom.write_bytes(rom)
@@ -484,7 +500,7 @@ class Native(unittest.TestCase):
         words.extend([13, 0])
         payload = struct.pack(f">{len(words)}I", *words)
         records = []
-        for value in (1, 2):
+        for value in (1, 2, 4):
             text = struct.pack(">3I", 0x24420000 | value, 0x03e00008, 0)
             image_data = text + struct.pack(">6I", 12, 0, 0, 0, 0, 24)
             records.append([0x80002000, len(payload), hashlib.sha256(text).hexdigest(), []])
@@ -494,7 +510,7 @@ class Native(unittest.TestCase):
         aot.run_passes("run", self.rom, ipl3=True, passes=2)
         path = next(aot.CACHE.glob("*/boot.json"))
         evidence = json.loads(path.read_bytes())
-        evidence.update(roots=[0x80002000], modules=records)
+        evidence.update(roots=[0x80002000], modules=records[:2])
         path.write_text(json.dumps(evidence))
         status, result = aot.probe("run", self.rom, ipl3=True)
         state = result["execution"]
@@ -502,6 +518,15 @@ class Native(unittest.TestCase):
         self.assertEqual((state["reason"], state["detail"]), ("unresolved native target", "0x80002000"))
         self.assertEqual(state["v0"], 3)
         self.assertEqual(state["modules_checked"], 2)
+        before = json.loads((aot.CACHE/result["preparation"]/"receipt.json").read_bytes())["objects"]
+        evidence["modules"] = records
+        path.write_text(json.dumps(evidence))
+        status, again = aot.probe("run", self.rom, ipl3=True)
+        self.assertEqual(status, 0, again)
+        self.assertEqual(again["execution"]["v0"], 7)
+        after = json.loads((aot.CACHE/again["preparation"]/"receipt.json").read_bytes())["objects"]
+        self.assertEqual(before[0], after[0], "Adding an overlay rebuilt the resident CPU unit")
+        self.assertTrue(all(obj in after for obj in before))
 
     def test_audio_fifo(self):
         # Queue the first four program words as PCM while disabled. The

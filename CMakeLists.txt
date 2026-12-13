@@ -40,7 +40,7 @@ set_tests_properties(content.cli version.rules distribution.gates aot.discovery 
 
 set(aot "${PROJECT_SOURCE_DIR}/.local/aot")
 if(EXISTS "${aot}/src/include/recomp.h")
-  add_executable(n64-variant-test EXCLUDE_FROM_ALL tests/runtime_variants.cpp)
+  add_executable(n64-variant-test EXCLUDE_FROM_ALL tests/runtime_variants.cpp src/runtime/machine.cpp)
   target_include_directories(n64-variant-test PRIVATE src/runtime src/content "${aot}/src/include")
   target_link_libraries(n64-variant-test PRIVATE content)
 endif()

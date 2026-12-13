@@ -6,7 +6,7 @@ Windows x64 is the local reference. MSVC 19.52, CMake 3.31.6, Ninja 1.13.1 and P
 
 | Target | Local evidence | Interactive console | Distribution-qualified | Gameplay |
 |---|---|---|---|---|
-| Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title and Start only | No | No |
+| Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title, file selection and save creation | No | No |
 | Windows ARM64 | Planned, CI target | No | No | No |
 | Linux x64 / ARM64 | Planned, separate CI targets | No | No | No |
 | macOS Intel / Apple Silicon | Planned, separate CI targets | No | No | No |
@@ -24,7 +24,9 @@ After the first SRAM access the guest replaced a 2,320-byte overlay with a 304-b
 
 At `2b1483b` a headless run and independent cache replay with isolated empty saves matched through 800,000,000 CPU and 67,143,626 RSP instructions, 12 verified CPU modules, 261,683 RDP commands and 476 VI scans. The last scan shows Hyrule Field and the moon. Of 254,666 stereo pairs, 84,133 contained signal. The warm replay took 149.05 seconds for 8.53 seconds of the diagnostic console clock. This is far below real time.
 
-The same runtime displayed the original title and “Press Start” in an SDL window. Enter advanced execution to a newly loaded module at `0x803B3BD4`; its content was recovered for the next offline preparation. Live audio fidelity, file selection and gameplay remain unverified. Real-time execution with unchanged game logic, audio and effects is now an explicit acceptance requirement.
+At `f38b77b` the SDL session displayed the original title, accepted Start, opened file selection and created an empty-slot save through the original name-entry UI. Normal window closure published 32 KiB of SRAM matching the runtime hash. The session reached 14 verified modules and 2,661 VI scans. Gameplay and live audio fidelity remain unverified.
+
+The same 800-million-instruction diagnostic still matched the entire earlier execution report after the first performance fixes. Its warm replay took 53.93 seconds of wall time and 44.55 seconds of process CPU time. Concurrent builds affected host scheduling. Real-time execution with unchanged game logic, audio and effects is an explicit acceptance requirement and remains unmet.
 
 ## Original GPU at `4f875b0`
 
@@ -45,4 +47,4 @@ Each cell gives retired instructions and the first unresolved effect for an inde
 
 ## Next action
 
-Measure and remove the proven RDRAM endian-conversion and CPU dispatch costs, comparing complete guest state, VI and PCM at the same instruction boundary. Continue from Start through file selection into controllable gameplay at real speed. Reset, other cartridge revisions and platforms still need independent validation.
+Validate the next performance changes against the same complete guest state, VI and PCM. Preserve CPU-unit reuse when adding overlays. Continue from the created save into controllable gameplay at real speed. Reset, other cartridge revisions and platforms still need independent validation.

@@ -1,7 +1,12 @@
 #include "machine.hpp"
 #include <chrono>
 
-void n64::Machine::step_rsp() { throw std::runtime_error("Unexpected RSP execution"); }
+void n64::Machine::step_rsp() {
+    ++sp.retired;
+    sp.put(1, uint32_t(sp.retired*37));
+    if (sp.retired == 10) sp.interrupt = true;
+    if (sp.retired == 20) sp.halted = true;
+}
 
 struct IdleHost : n64::Host {
     n64::Machine& machine;
@@ -36,6 +41,29 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
         m.vi[3] = 2; m.vi[6] = 525; m.vi[7] = 3093;
     }
     if (mode == 7) m.host = &host;
+    std::fill_n(m.flags.begin()+0x400, 8, uint8_t(n64::Machine::present | n64::Machine::code));
+    if (mode == 8 || mode == 9 || mode == 12) {
+        m.sp.halted = false;
+        m.mi_mask = 1;
+        if (mode == 9) m.status_reg = 0x401;
+        if (mode == 12) {
+            m.sp.ticks = (1ull << 32) - 10;
+            m.sp.last_load = m.sp.ticks + 9;
+            m.sp.scalar_ready[1] = m.sp.ticks + 15;
+            if (m.sp.scalar_ready[1] != (1ull << 32) + 5)
+                throw std::runtime_error("RSP dependency deadline wrapped");
+        }
+    }
+    if (mode == 10 || mode == 11) {
+        m.sp.dma.local = 0;
+        m.sp.dma.dram = mode == 10 ? 0x1000 : 0x3f8;
+        m.sp.dma.length = m.sp.dma.remaining = 32;
+        m.sp.dma.rows = 1;
+        for (unsigned i = 0; i < 32; ++i) {
+            m.ram[m.ram_size+i] = uint8_t(i*17);
+            m.flags[m.ram_size+i] = n64::Machine::present;
+        }
+    }
     unsigned stop = 0;
     try {
         for (;;) {
@@ -49,27 +77,34 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
     catch (const n64::Halt& halt) {
         if (std::string_view(halt.reason) == "instruction limit") stop = 1;
         else if (std::string_view(halt.reason) == "session closed") stop = 2;
+        else if (std::string_view(halt.reason) == "write to translated code") stop = 4;
         else throw std::runtime_error(halt.reason);
     }
+    n64::Sha256 memory;
+    if (mode == 12 && m.sp.ticks <= (1ull << 32))
+        throw std::runtime_error("RSP session clock wrapped");
+    memory.update(m.ram);
+    memory.update(m.flags);
     return {{stop, m.retired, m.pc, m.in_slot, m.started, m.known, m.pending,
             m.vi_phase, m.vi[4], m.vi_fields, m.vi_interrupt, m.ai.phase,
             m.ai.samples, m.ai.count, m.ai.queue[0].address, m.ai.queue[0].remaining,
             m.ai.carry, m.ai_interrupt, m.timer_pending.value_or(false), m.epc.value_or(0),
-            m.status_reg, m.cause, m.interrupts_taken, host.polls}, m.ai.pcm.finish()};
+            m.status_reg, m.cause, m.interrupts_taken, host.polls, m.sp.retired,
+            m.sp.phase, m.sp.ticks, m.sp.interrupt, m.sp.halted, m.sp.r[1],
+            m.sp.dma.local, m.sp.dma.dram, m.sp.dma.remaining, m.sp.transfers},
+            m.ai.pcm.finish()+memory.finish()};
 }
 
 int main() {
     try {
-        for (unsigned mode = 0; mode < 8; ++mode)
+        for (unsigned mode = 0; mode < 13; ++mode)
             if (idle_result(mode, false) != idle_result(mode, true))
                 throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));
         n64::Machine busy;
         busy.app_started = 1; busy.started = true; busy.retired = 10;
-        for (unsigned mode = 0; mode < 4; ++mode) {
-            busy.sp.halted = mode != 0;
-            busy.sp.dma.remaining = mode == 1 ? 8 : 0;
-            busy.pi.remaining = mode == 2;
-            busy.si.remaining = mode == 3;
+        for (unsigned mode = 0; mode < 2; ++mode) {
+            busy.pi.remaining = mode == 0;
+            busy.si.remaining = mode == 1;
             busy.idle();
             if (busy.retired != 10) throw std::runtime_error("Idle batching skipped a live device");
         }
@@ -94,6 +129,7 @@ int main() {
         machine.select_variant(0x80000400);
         machine.check_store(0x20004);
         machine.ram[0x20004] = 1;
+        machine.mark_byte(0x20004, n64::Machine::present | n64::Machine::written);
         rejected = false;
         try { machine.select_variant(base); }
         catch (const n64::Halt& e) { rejected = std::string_view(e.reason) == "unresolved native target"; }

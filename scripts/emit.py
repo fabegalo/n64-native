@@ -59,10 +59,12 @@ def transfer(block, slot):
         yield "MACHINE.idle();"
 
 
-def native_dispatch(blocks, tag, entry, size, variants):
+def native_dispatch(blocks, tag, entry, size):
     pages = {}
-    for pc in blocks:
-        if any(base <= pc < base + len(text) for base, text, _, _ in variants):
+    missing = []
+    for pc, block in blocks.items():
+        if block.stop == "target outside aligned initial load" and not block.body:
+            missing.append((pc, f"{tag}block_{pc:08x}"))
             continue
         page = pages.setdefault(pc >> 12, ["nullptr"] * 1024)
         page[(pc >> 2) & 1023] = f"{tag}block_{pc:08x}"
@@ -86,9 +88,15 @@ def native_dispatch(blocks, tag, entry, size, variants):
     rows.append('}')
     if tag:
         rows.append(f'if (uint32_t(next - {entry}u) >= {size}u) return next;')
-    elif variants:
-        rows.append('if (' + ' || '.join(f'uint32_t(next - {base}u) < {len(text)}u'
-                                         for base, text, _, _ in variants) + ') return next;')
+    else:
+        rows += ['for (const auto& variant : state.variants)',
+                 '    if (uint32_t(next - variant.base) < variant.size) return next;']
+    if missing:
+        rows += ['static const struct Missing { uint32_t pc; Block block; } missing[] = {',
+                 *(f'{{{pc}u,{name}}},' for pc, name in sorted(missing)), '};',
+                 'auto absent = std::lower_bound(std::begin(missing), std::end(missing), next,',
+                 '    [](const Missing& item, uint32_t pc) { return item.pc < pc; });',
+                 'if (absent != std::end(missing) && absent->pc == next) { next = absent->block(state); continue; }']
     return rows
 
 
@@ -404,7 +412,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                        '    state.resume_pc = next; next = it->start; continue;',
                        '}'])
     resume.append('state.halt("unresolved native target", next);')
-    dispatch = native_dispatch(blocks, tag, entry, len(data)-skip, variants)
+    dispatch = native_dispatch(blocks, tag, entry, len(data)-skip)
     if tag:
         return [f'#include "{tag}/generated/funcs_0.c"', *cases,
                 f'uint32_t {tag}dispatch(n64::Machine& state, uint32_t next) {{',

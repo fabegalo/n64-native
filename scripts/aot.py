@@ -89,7 +89,7 @@ def inputs(meta, original_gpu=False):
         raise ValueError("No native compiler in PATH. Use scripts/devshell.cmd on Windows")
     compiler = Path(compiler).resolve()
     files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "scripts/sram.py", "src/runtime/probe.cpp",
-             "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/host.hpp", "src/runtime/rdram.hpp",
+             "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/machine.cpp", "src/runtime/host.hpp", "src/runtime/rdram.hpp",
              "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/runtime/memory.hpp", "src/content/sha256.hpp")
     tools = [compiler]
     if WIN:
@@ -126,6 +126,10 @@ def native_unit(compiler, spec, unit, includes, defines, timeout):
     # Python orchestration and the executable entry do not affect a CPU unit.
     # Its own sources and every local ABI header remain part of the identity.
     inputs["code"] = {k: v for k, v in inputs["code"].items() if k.endswith((".h", ".hpp", ".inl"))}
+    if inputs["original_gpu"]:
+        # CPU units include the opaque adapter interface. The final executable
+        # additionally binds the complete renderer and shader implementation.
+        inputs["original_gpu"] = {"interface": spec["original_gpu"]["inputs"]["src/runtime/original_gpu.hpp"]}
     key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     folder = CACHE/"units/native"/key
     obj = folder/("unit.obj" if WIN else "unit.o")
@@ -173,7 +177,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         defines = ["/DN64_ORIGINAL_GPU"] if "original_gpu" in spec else []
         timeout = 600 if spec.get("module_words") else 300 if spec.get("extra_words", 0) >= 24576 else 180
         objects = [native_unit(compiler, spec, unit, includes, defines, timeout) for unit in units]
-        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", *objects, CONTENT]
+        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", ROOT / "src/runtime/machine.cpp", *objects, CONTENT]
         if "sram_size" in spec:
             cmd.append(("/D" if WIN else "-D") + f"N64_SRAM_SIZE={spec['sram_size']}")
         if "original_gpu" in spec:
