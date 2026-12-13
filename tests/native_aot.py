@@ -124,6 +124,21 @@ class Native(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Damaged native unit"):
                 aot.checkpoint_unit(compiler, spec, 120)
 
+    @unittest.skipUnless(GPU, "requires the verified Original GPU")
+    def test_checkpoint_gpu_chunks(self):
+        from bootstrap_gpu import LIB
+        from checkpoint import Checkpoint
+        self.rom.write_bytes(image())
+        compiler, spec = aot.inputs(aot.snapshot(self.rom)[0], True)
+        spec["checkpoint"] = Checkpoint.build_inputs()
+        renderer = aot.checkpoint_unit(compiler, spec, 120)
+        exe = self.rom.parent/"replay.exe"
+        subprocess.run([compiler, *aot.FLAGS, "/DN64_CHECKPOINT", "/I"+str(aot.ROOT/"src/runtime"),
+                        "/I"+str(aot.ROOT/"src/content"), aot.ROOT/"tests/original_gpu.cpp",
+                        renderer, aot.CONTENT, LIB, "winmm.lib", "cabinet.lib", f"/Fe{exe}"],
+                       cwd=exe.parent, check=True, timeout=120)
+        subprocess.run([exe], cwd=exe.parent, check=True, timeout=60)
+
     def test_homebrew(self):
         rom = image()
         self.rom.write_bytes(rom)

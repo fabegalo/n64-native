@@ -12,7 +12,6 @@ namespace n64::offline {
 inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char* path, bool read) {
     if (m.host || m.f_odd || journal.incomplete)
         throw std::runtime_error("Invalid checkpoint boundary");
-    auto& records = journal.records;
     auto& shadow = journal.previous;
     std::fstream file;
     file.exceptions(std::ios::badbit | std::ios::failbit);
@@ -48,24 +47,18 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
     digest(m.relocated);
     bool has_gpu = bool(m.gpu);
     field(has_gpu);
-    uint32_t n = uint32_t(records.size());
+    if (!read) journal.pack();
+    uint32_t n = uint32_t(journal.chunks.size());
     field(n);
-    if (n > 500000)
-        throw std::runtime_error("journal size");
-    if (read) {
-        journal.account(size_t(n) * sizeof(RdpJournal::Record));
-        records.resize(n);
-    }
-    for (auto& r : records) {
-        field(r.reads);
-        field(r.writes);
-        array(r.commands);
-        array(r.changes);
-        field(r.vi);
-        array(r.digest);
-        if (read)
-            journal.account(r.changes.size() * sizeof(RdpJournal::Line) + r.commands.size() * 4 +
-                            r.digest.size());
+    if (n > 1024 || (!has_gpu && n)) throw std::runtime_error("Invalid journal count");
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t size = read ? 0 : uint32_t(journal.chunks[i].size());
+        field(size);
+        if (read) {
+            journal.reserve_chunk(size);
+            journal.chunks.emplace_back(size);
+        }
+        data(journal.chunks[i].data(), size);
     }
     data(shadow.data(), shadow.size());
     if (read && has_gpu) {
@@ -73,10 +66,8 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
             throw std::runtime_error("Expected a fresh renderer");
         m.gpu = std::make_unique<OriginalGpu>(m);
         const auto batches = journal.replay(m, *m.gpu);
-        std::cerr << "Replayed " << n << " RDP/VI records in " << batches << " command batches"
+        std::cerr << "Replayed " << n << " RDP/VI chunks in " << batches << " command batches"
                   << std::endl;
-        records.clear();
-        records.shrink_to_fit();
     }
     data(m.ram.data(), m.ram.size());
     array(m.flags);

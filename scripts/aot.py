@@ -203,7 +203,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             from bootstrap_gpu import LIB
             cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
         if "checkpoint" in spec:
-            cmd.append("/DN64_CHECKPOINT")
+            cmd.extend(["/DN64_CHECKPOINT", "cabinet.lib"])
         if "session" in spec:
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
             cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]

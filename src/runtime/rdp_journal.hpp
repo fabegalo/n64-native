@@ -4,6 +4,12 @@
 #include "original_gpu.hpp"
 #include "sha256.hpp"
 
+// Only built by the Windows offline Original GPU probe.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <compressapi.h>
 #include <bitset>
 #include <cstring>
 #include <stdexcept>
@@ -32,7 +38,11 @@ struct RdpJournal {
     std::vector<Record> records;
     // Comparison data only. The renderer always imports the machine's RAM.
     std::vector<uint8_t> previous = std::vector<uint8_t>(Memory::ram_size);
-    size_t remaining = 384u << 20;
+    static constexpr size_t window = 24u << 20;
+    static constexpr size_t max_bytes = 608u << 20;
+    size_t remaining = window;
+    size_t packed_bytes = 0;
+    std::vector<std::vector<uint8_t>> chunks;
     bool incomplete = false;
 
     void account(size_t size) {
@@ -40,14 +50,92 @@ struct RdpJournal {
         remaining -= size;
     }
 
+    // A chunk contains complete records. Only the owner thread may close it.
+    // Leave room for a command list and a full RDRAM import on the next call.
+    void begin(size_t extra) {
+        if (remaining < (10u << 20)) pack();
+        account(sizeof(Record) + extra);
+    }
+
+    // Same ABI as the rest of the private checkpoint. Never persist a vector
+    // or string object. Validate lengths before allocating on restore.
+    size_t transfer(std::span<uint8_t> bytes, bool read) {
+        const size_t capacity = bytes.size();
+        remaining = window;
+        auto copy = [&](void* data, size_t size) {
+            if (size > bytes.size()) throw std::runtime_error("Invalid journal record length");
+            if (!size) return;
+            if (read) std::memcpy(data, bytes.data(), size);
+            else std::memcpy(bytes.data(), data, size);
+            bytes = bytes.subspan(size);
+        };
+        auto array = [&](auto& items) {
+            uint32_t n = uint32_t(items.size());
+            copy(&n, sizeof(n));
+            account(size_t(n) * sizeof(items[0]));
+            if (read) items.resize(n);
+            copy(items.data(), size_t(n) * sizeof(items[0]));
+        };
+        uint32_t count = uint32_t(records.size());
+        copy(&count, sizeof(count));
+        account(size_t(count) * sizeof(Record));
+        if (read) records.resize(count);
+        for (auto& record : records) {
+            copy(&record.reads, sizeof(Pages));
+            copy(&record.writes, sizeof(Pages));
+            copy(&record.vi, sizeof(record.vi));
+            array(record.commands);
+            array(record.changes);
+            array(record.digest);
+        }
+        if (read && (!bytes.empty() || !count)) throw std::runtime_error("Invalid journal chunk");
+        return capacity - bytes.size();
+    }
+
+    void reserve_chunk(size_t size) {
+        if (!size || size > window + 65536 || size > max_bytes - packed_bytes || chunks.size() >= 1024)
+            throw std::runtime_error("Invalid compressed journal extent");
+        packed_bytes += size;
+    }
+
+    void pack() {
+        if (records.empty()) return;
+        std::vector<uint8_t> raw(window);
+        size_t written = 0;
+        const auto size = transfer(raw, false);
+        std::vector<uint8_t> packed(size + 65536);
+        COMPRESSOR_HANDLE compressor{};
+        if (!CreateCompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &compressor))
+            throw std::runtime_error("Cannot create journal compressor");
+        const bool ok = Compress(compressor, raw.data(), size, packed.data(), packed.size(), &written);
+        CloseCompressor(compressor);
+        if (!ok) throw std::runtime_error("Cannot compress RDP journal");
+        reserve_chunk(written);
+        chunks.emplace_back(packed.begin(), packed.begin() + written);
+        records.clear();
+        remaining = window;
+    }
+
+    void unpack(std::span<uint8_t> packed) {
+        std::vector<uint8_t> raw(window);
+        size_t size = 0;
+        DECOMPRESSOR_HANDLE decoder{};
+        if (!CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &decoder))
+            throw std::runtime_error("Cannot create journal decompressor");
+        const bool ok = Decompress(decoder, packed.data(), packed.size(), raw.data(), raw.size(), &size);
+        CloseDecompressor(decoder);
+        if (!ok) throw std::runtime_error("Cannot decompress RDP journal");
+        transfer(std::span(raw).first(size), true);
+    }
+
     void submit(std::span<const uint32_t> words) {
         if (words.empty()) throw std::runtime_error("Empty RDP submission");
-        account(sizeof(Record) + words.size_bytes());
+        begin(words.size_bytes());
         records.emplace_back().commands.assign(words.begin(), words.end());
     }
 
     void scan(const std::array<uint32_t, 14>& vi) {
-        account(sizeof(Record) + 64);
+        begin(64);
         records.emplace_back().vi = vi;
     }
 
@@ -88,7 +176,7 @@ struct RdpJournal {
 
     // Replay has the complete access history. Never infer future live GPU
     // accesses from an earlier run, even when the command words match.
-    size_t replay(Memory& memory, OriginalGpu& gpu) const {
+    size_t replay_chunk(Memory& memory, OriginalGpu& gpu) const {
         if (incomplete) throw std::runtime_error("Incomplete RDP journal");
         Pages reads, writes;
         std::vector<uint32_t> batch;
@@ -136,6 +224,18 @@ struct RdpJournal {
             }
         }
         flush();
+        return groups;
+    }
+
+    size_t replay(Memory& memory, OriginalGpu& gpu) {
+        if (incomplete || !records.empty()) throw std::runtime_error("Unsealed RDP journal");
+        size_t groups = 0;
+        for (auto& chunk : chunks) {
+            unpack(chunk);
+            groups += replay_chunk(memory, gpu);
+            records.clear();
+        }
+        chunks.clear();
         if (std::memcmp(previous.data(), memory.ram.data(), Memory::ram_size))
             throw std::runtime_error("RDP replay memory mismatch");
         return groups;

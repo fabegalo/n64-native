@@ -1,5 +1,8 @@
 #include "memory.hpp"
 #include "original_gpu.hpp"
+#ifdef N64_CHECKPOINT
+#include "rdp_journal.hpp"
+#endif
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -12,7 +15,14 @@ int main() {
         machine.ram[0xfff] = 0x53;
         machine.ram[machine.ram_size] = 0xa7;
         auto expected = std::vector<uint8_t>(machine.ram.begin(), machine.ram.end());
+#ifdef N64_CHECKPOINT
+        n64::RdpJournal journal;
+        n64::RdpJournal::recording = &journal;
+#endif
         n64::OriginalGpu gpu(machine);
+#ifdef N64_CHECKPOINT
+        n64::RdpJournal::recording = nullptr;
+#endif
         constexpr uint32_t fill[]{
             0x3f10013f, 0x1000,                           // 320-wide RGBA16
             0x2d000000, (320 << 14) | (240 << 2),
@@ -36,6 +46,9 @@ int main() {
             if (at >= mask.size() || mask[at]) throw std::runtime_error("Invalid changed-byte callback");
             mask[at] = 1;
         }, &observed);
+#ifdef N64_CHECKPOINT
+        journal.pack(); // Keep the draw and its FullSync in different chunks.
+#endif
         gpu.submit(std::span(fill).last(2));
         for (unsigned i = 0; i < machine.ram_size; ++i)
             if (observed[i] != uint8_t(machine.ram[i] != expected[i]))
@@ -58,6 +71,9 @@ int main() {
                     machine.ram[0x1001 + i] = 0x3f;
                 }
             }
+#ifdef N64_CHECKPOINT
+            journal.pack();
+#endif
             auto frame = gpu.scanout(vi, width, height);
             if (!width || !height || frame.size() != width * height * 4)
                 throw std::runtime_error("Missing VI readback");
@@ -68,6 +84,19 @@ int main() {
                      : (pixel[2] || pixel[0] + pixel[1] < 248))
                 throw std::runtime_error("Unexpected VI pixel");
         }
+#ifdef N64_CHECKPOINT
+        journal.pack();
+        if (journal.chunks.size() != 4) throw std::runtime_error("Missing journal chunks");
+        auto truncated = journal.chunks.back();
+        truncated.resize(truncated.size()/2);
+        n64::Memory restored;
+        n64::OriginalGpu fresh(restored);
+        if (!journal.replay(restored, fresh)) throw std::runtime_error("Missing replay batches");
+        bool rejected = false;
+        try { journal.unpack(truncated); }
+        catch (const std::runtime_error&) { rejected = true; }
+        if (!rejected) throw std::runtime_error("Accepted truncated journal");
+#endif
         std::cout << "Verified 76800 RDP pixels and two VI scans\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
