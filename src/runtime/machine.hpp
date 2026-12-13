@@ -295,14 +295,17 @@ struct Machine : recomp_context, Memory {
         if ((vi[4] >> 1) == (vi[3] >> 1)) vi_interrupt = true;
     }
 
+    uint32_t checked_word(uint32_t index) const {
+        uint32_t state;
+        std::memcpy(&state, flags.data()+index, 4);
+        if ((state & 0x01010101u) != 0x01010101u)
+            for (unsigned i = 0; i < 4; ++i) require_byte(index+i);
+        const auto* p = ram.data()+index;
+        return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3];
+    }
+
     uint32_t sp_fetch(uint32_t address) const {
-        uint32_t word = 0;
-        for (unsigned i = 0; i < 4; ++i) {
-            const auto index = ram_size + dmem_size + address + i;
-            require_byte(index);
-            word = (word << 8) | ram[index];
-        }
-        return word;
+        return checked_word(ram_size + dmem_size + address);
     }
 
     bool match_task(unsigned id, unsigned start, std::initializer_list<uint32_t> words) {
@@ -436,15 +439,8 @@ struct Machine : recomp_context, Memory {
                     sp.image_end[i] = uint16_t(dma.load_start + dma.length);
                 }
             }
-            for (unsigned i = 0; i < 8; ++i) {
-                const auto mem = ram_size + dma.local + i;
-                const auto dram = dma.dram + i;
-                const auto dest = dma.to_ram ? dram : mem;
-                const auto src = dma.to_ram ? mem : dram;
-                check_store(dest);
-                ram[dest] = ram[src];
-                mark_byte(dest, flags[src] & present ? present | written : invalidated);
-            }
+            const auto mem = ram_size + dma.local;
+            copy_sp_beat(dma.to_ram ? dma.dram : mem, dma.to_ram ? mem : dma.dram);
             dma.local = (dma.local & 4096) | ((dma.local + 8) & 4095);
             dma.dram += 8;
             dma.remaining -= 8;
@@ -464,6 +460,8 @@ struct Machine : recomp_context, Memory {
             else step_rsp();
         }
     }
+
+    void copy_sp_beat(uint32_t dest, uint32_t src);
 
     uint32_t pending_ip() const {
         return software_interrupts.value_or(0) | ((interrupts() & mi_mask) ? 0x400u : 0u)
@@ -1119,6 +1117,10 @@ struct Machine : recomp_context, Memory {
 
     template<class T> T read(gpr address) {
         auto pa = translate(address, sizeof(T), false);
+        if constexpr (sizeof(T) == 4) {
+            if (pa < ram_size && !rdram.configuring && (flags[pa] & (present | pif_token)) == present)
+                return T(checked_word(pa));
+        }
         if (pa == absent) {
             ++absent_reads;
             return 0;

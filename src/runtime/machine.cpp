@@ -21,6 +21,32 @@ void n64::Machine::queue_dp(std::span<const uint32_t> words) {
 }
 #endif
 
+void n64::Machine::copy_sp_beat(uint32_t dest, uint32_t src) {
+    // The DMA registers align both ends to eight bytes. An aligned beat
+    // cannot straddle a texture page, and SP memory never aliases RDRAM.
+    constexpr uint64_t bytes = 0x0101010101010101ull;
+    uint64_t state;
+    std::memcpy(&state, flags.data()+dest, 8);
+    bool ordered = running_variant || (state & (bytes * (code | variant_byte)));
+#ifdef N64_ORIGINAL_GPU
+    ordered |= dp_queue.conflict(dest);
+#endif
+    if (ordered) {
+        for (unsigned i = 0; i < 8; ++i) {
+            check_store(dest+i);
+            ram[dest+i] = ram[src+i];
+            mark_byte(dest+i, flags[src+i] & present ? present | written : invalidated);
+        }
+        return;
+    }
+    uint64_t valid;
+    std::memcpy(&valid, flags.data()+src, 8);
+    valid &= bytes * present;
+    state = (state & (bytes * stale)) | (valid * (present | written)) | ((bytes ^ valid) * invalidated);
+    std::memcpy(ram.data()+dest, ram.data()+src, 8);
+    std::memcpy(flags.data()+dest, &state, 8);
+}
+
 void n64::Machine::idle() {
     // Called only after a verified self-branch with an empty delay slot.
     // Every active RSP/DMA step retains its clock and precise exception PC.
@@ -62,6 +88,9 @@ void n64::Machine::idle() {
     if (slot < 0x80000004u || slot >= 0x80000000u + ram_size ||
         slot - relocated_base < relocated.size() || slot - 4 - relocated_base < relocated.size()) return;
     // Only the RSP can raise an interrupt inside the bounded interval.
+    // Count, AI and VI were bounded above. SP can signal MI directly or
+    // through a DP FullSync, but cannot change the CPU or MI masks.
+    const auto mask = (status_reg & 0x407) == 0x401 ? mi_mask : 0u;
     while (ticks) {
         if (sp.halted && !sp.dma.remaining) {
             advance(ticks);
@@ -79,7 +108,7 @@ void n64::Machine::idle() {
         pc = in_slot ? slot : slot-4;
         sp.phase = sp.phase + 2*distance - 3;
         sp_tick();
-        if ((status_reg & 7) == 1 && (status_reg & pending_ip())) exception(0);
+        if ((sp.interrupt && (mask & 1)) || (dp_interrupt && (mask & 32))) exception(0);
     }
     pc = slot;
     in_slot = false;
@@ -156,10 +185,12 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
     resume_pc = 0;
     if (started) {
         ++retired;
-        pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;
-        known = pending_bytes == 15 ? known | pending : known & ~pending;
-        if (pending && pending_bytes != 15)
-            partial[std::countr_zero(pending)] = pending_bytes;
+        if (pending) {
+            pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;
+            known = pending_bytes == 15 ? known | pending : known & ~pending;
+            if (pending_bytes != 15)
+                partial[std::countr_zero(pending)] = pending_bytes;
+        }
     }
     started = true;
     if (address - vector_source >= 16) vector_source = 0;
@@ -187,15 +218,24 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
     const auto at = address - 0x80000000u;
     const auto* m = running_variant ? running_variant : loaded_module(address);
     const auto checked = [&] {
-        if (!m || vector_source || at > ram_size-4 || address - mapped_start < mapped_size ||
-            address - relocated_base < relocated.size() || m->code.size() < 4 ||
-            address - m->base > m->code.size()-4)
+        if (vector_source || at > ram_size-4 || address - mapped_start < mapped_size ||
+            address - relocated_base < relocated.size())
             return false;
+        const uint8_t* expected;
+        if (m) {
+            if (m->code.size() < 4 || address - m->base > m->code.size()-4) return false;
+            expected = m->code.data()+(address-m->base);
+        } else {
+            const auto offset = address - app_entry;
+            if (!app_started || !app_entry || app_size < 4 || offset > app_size-4 ||
+                cartridge.size() < dmem_size+4ull+offset) return false;
+            expected = cartridge.data()+dmem_size+offset;
+        }
         uint32_t bits;
         std::memcpy(&bits, flags.data()+at, 4);
         const uint32_t mask = (running_variant ? present : present | code) * 0x01010101u;
         return (bits & mask) == mask && (flags[at] & (executed | stale)) == executed &&
-               !std::memcmp(ram.data()+at, m->code.data()+(address-m->base), 4);
+               !std::memcmp(ram.data()+at, expected, 4);
     };
     if (!checked()) verify_fetch(*this, address);
     if (reads & ~known)

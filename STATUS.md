@@ -28,7 +28,7 @@ At `f38b77b` the SDL session displayed the original title, accepted Start, opene
 
 The same 800-million-instruction diagnostic matched the entire earlier execution report after GPU page tracking and smaller RSP dispatch functions. Warm wall time including preparation checks and native process CPU time were respectively 32.15/24.88 seconds at `dc8b5f3`, 22.65/18.84 at `c35b5e7` and 19.90/14.20 at `1a07bcc`. Host scheduling varies. This measures startup and title playback. Real-time interactive gameplay with unchanged logic, audio and effects remains unproven.
 
-On CZLE revision 2, isolated controller input from the created save reached the castle sequence and the transition at VI scan 5,802. Offline preparation observed 25 CPU mappings, including the same overlay relocated to multiple bases. No controllable gameplay has been confirmed.
+On CZLE revision 2, scripted controller input from the created save passed the castle transition at VI scan 5,802 and reached Link's house. A Windows x64 Vulkan replay with virtual SDL devices matched the previous execution report through 19,800 VI scans and 31,081,283,584 CPU instructions, including final scan, PCM and SRAM hashes. The run took 1,056.95 seconds for 331.53 seconds of console time. Interactive real-time gameplay remains unverified. Offline preparation observed 25 CPU mappings, including the same overlay relocated to multiple bases.
 
 An offline recovery test withheld one verified overlay from a temporary catalog. At CPU instruction 550,062,750 the first executable stopped. The next executable replayed 9,780 RDP/VI records in 942 batches and completed 800 million instructions. The native report, SRAM output and VI bytes matched a full boot. Batching draws and texture loads here uses recorded dependencies. Live execution still fences memory commands.
 
@@ -51,4 +51,4 @@ Each cell gives retired instructions and the first unresolved effect for an inde
 
 ## Next action
 
-Validate the next performance changes against the same complete guest state, VI and PCM. Preserve CPU-unit reuse when adding overlays. Continue from the created save into controllable gameplay at real speed. Reset, other cartridge revisions and platforms still need independent validation.
+Compare performance through gameplay against the 19,800-scan route as well as the short boot test. Preserve CPU-unit reuse, memory coherence, guest timing, VI and PCM. Validate real-time control and audio on physical devices. Reset, other cartridge revisions and platforms still need independent validation.

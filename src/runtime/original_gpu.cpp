@@ -4,6 +4,7 @@
 #include "rdp_journal.hpp"
 #endif
 #include "rdp_device.hpp"
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -192,9 +193,23 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
     if (changed)
         for (unsigned page = 0; page < Impl::page_count; ++page) {
             const auto at = page*Impl::page_size;
-            if (!impl->dirty[page] || !std::memcmp(impl->memory.ram.data()+at, impl->before.data()+at, Impl::page_size)) continue;
+            if (!impl->dirty[page]) continue;
+#if defined(_M_X64) || defined(__x86_64__)
+            static_assert(Impl::page_size % 16 == 0);
+            for (unsigned i = at; i < at+Impl::page_size; i += 16) {
+                const auto old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(impl->before.data()+i));
+                const auto now = _mm_loadu_si128(reinterpret_cast<const __m128i*>(impl->memory.ram.data()+i));
+                unsigned mask = 0xffffu ^ _mm_movemask_epi8(_mm_cmpeq_epi8(old, now));
+                while (mask) {
+                    changed(opaque, i+std::countr_zero(mask));
+                    mask &= mask-1;
+                }
+            }
+#else
+            if (!std::memcmp(impl->memory.ram.data()+at, impl->before.data()+at, Impl::page_size)) continue;
             for (unsigned i = at; i < at+Impl::page_size; ++i)
                 if (impl->memory.ram[i] != impl->before[i]) changed(opaque, i);
+#endif
         }
 }
 

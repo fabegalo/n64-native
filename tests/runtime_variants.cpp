@@ -40,6 +40,7 @@ void n64::Machine::step_rsp() {
     ++sp.retired;
     sp.put(1, uint32_t(sp.retired*37));
     if (sp.retired == 10) sp.interrupt = true;
+    if (sp.retired == 13) dp_interrupt = true;
     if (sp.retired == 20) sp.halted = true;
 }
 
@@ -78,10 +79,14 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
     }
     if (mode == 7) m.host = &host;
     std::fill_n(m.flags.begin()+0x400, 8, uint8_t(n64::Machine::present | n64::Machine::code));
-    if (mode == 8 || mode == 9 || mode == 12) {
+    if (mode == 8 || mode == 9 || mode == 12 || mode == 13) {
         m.sp.halted = false;
         m.mi_mask = 1;
         if (mode == 9) m.status_reg = 0x401;
+        if (mode == 13) {
+            m.mi_mask = 32;
+            m.status_reg = 0x401;
+        }
         if (mode == 12) {
             m.sp.ticks = (1ull << 32) - 10;
             m.sp.last_load = m.sp.ticks + 9;
@@ -126,17 +131,21 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
             m.ai.samples, m.ai.count, m.ai.queue[0].address, m.ai.queue[0].remaining,
             m.ai.carry, m.ai_interrupt, m.timer_pending.value_or(false), m.epc.value_or(0),
             m.status_reg, m.cause, m.interrupts_taken, host.polls, m.sp.retired,
-            m.sp.phase, m.sp.ticks, m.sp.interrupt, m.sp.halted, m.sp.r[1],
+            m.sp.phase, m.sp.ticks, m.sp.interrupt, m.dp_interrupt, m.sp.halted, m.sp.r[1],
             m.sp.dma.local, m.sp.dma.dram, m.sp.dma.remaining, m.sp.transfers},
             m.ai.pcm.finish()+memory.finish()};
 }
 
-void checked_fetch(bool overlay) {
+void checked_fetch(bool overlay, bool resident = false) {
     n64::Machine m;
     constexpr uint32_t base = 0x80001000, at = 0x1000;
     m.app_started = 1;
     auto& images = overlay ? m.variants : m.modules;
-    images.push_back({base, 4, {}, std::vector<uint8_t>(4)});
+    if (resident) {
+        m.app_entry = base;
+        m.app_size = 4;
+        m.cartridge.resize(m.dmem_size+4);
+    } else images.push_back({base, 4, {}, std::vector<uint8_t>(4)});
     if (overlay) m.running_variant = &images.front();
     std::fill_n(m.flags.begin()+at, 4, n64::Machine::present);
     m.enter(base, 0, 0);
@@ -152,7 +161,7 @@ void checked_fetch(bool overlay) {
     };
     for (unsigned i = 0; i < 4; ++i) {
         m.ram[at+i] = 1;
-        reject(overlay ? "changed overlay code" : "changed module code", base);
+        reject(resident ? "changed application code" : overlay ? "changed overlay code" : "changed module code", base);
         m.ram[at+i] = 0;
         m.flags[at+i] &= ~n64::Machine::present;
         reject("unknown RDRAM byte", at+i);
@@ -160,6 +169,37 @@ void checked_fetch(bool overlay) {
     }
     m.flags[at] |= n64::Machine::stale;
     reject("changed prepared word", at);
+}
+
+void sp_memory() {
+    n64::Machine m;
+    constexpr auto imem = m.ram_size + m.dmem_size;
+    for (unsigned i = 0; i < 8; ++i) m.ram[imem+i] = uint8_t(0x81+i);
+    for (unsigned mask = 0; mask < 256; ++mask) {
+        for (unsigned i = 0; i < 8; ++i) {
+            m.flags[imem+i] = uint8_t(m.written | ((mask >> i) & 1));
+            m.flags[0xff8+i] = uint8_t(m.present | m.stale);
+        }
+        m.copy_sp_beat(0xff8, imem);
+        for (unsigned i = 0; i < 8; ++i) {
+            const auto expected = m.stale | ((mask >> i) & 1 ? m.present | m.written : m.invalidated);
+            if (m.ram[0xff8+i] != m.ram[imem+i] || m.flags[0xff8+i] != expected)
+                throw std::runtime_error("SP DMA lost per-byte state");
+        }
+        try {
+            if (m.sp_fetch(0) != 0x81828384u || (mask & 15) != 15)
+                throw std::runtime_error("Incorrect IMEM word");
+        } catch (const n64::Halt& h) {
+            if ((mask & 15) == 15 || h.detail != m.sp_base+m.dmem_size+std::countr_one(mask))
+                throw std::runtime_error("Incorrect IMEM fault order");
+        }
+    }
+    m.flags[0xffb] &= ~m.present;
+    try { m.read<uint32_t>(0xffffffff80000ff8ull); }
+    catch (const n64::Halt& h) {
+        if (h.detail == 0xffb && std::string_view(h.reason) == "unknown RDRAM byte") return;
+    }
+    throw std::runtime_error("Missing RDRAM fault");
 }
 
 void texture_dependencies() {
@@ -199,9 +239,11 @@ int main() {
     try {
         verify_multiply(std::index_sequence<4, 5, 6, 7, 12, 13, 14, 15>{});
         texture_dependencies();
+        sp_memory();
         checked_fetch(false);
         checked_fetch(true);
-        for (unsigned mode = 0; mode < 13; ++mode)
+        checked_fetch(false, true);
+        for (unsigned mode = 0; mode < 14; ++mode)
             for (unsigned phase = 0; phase < (mode >= 8 ? 3u : 1u); ++phase)
                 if (idle_result(mode, false, phase) != idle_result(mode, true, phase))
                     throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));
