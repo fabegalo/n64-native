@@ -317,6 +317,17 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 0, state)
         self.assertEqual((state["task_instructions"], state["v1"]), (67, 42))
 
+    def test_rsp_transpose(self):
+        # DMEM 0x40..0x4f contains 01..10. LTV starts at byte 2 and
+        # STV stores the same diagonal at 0x21, wrapping byte 02 to 0x20.
+        code = []
+        for n in range(4):
+            code.extend([0x3c020102 + n*0x404, 0x34420304 + n*0x404, 0xac020040 + 4*n])
+        code.extend([0x24030021, 0xc8135904, 0xe8705900, 13])
+        status, result = self.run_task(code)
+        self.assertEqual(status, 0, result["execution"])
+        self.assertEqual(result["execution"]["v1"], 0x02030405)
+
     def test_rsp_load_right(self):
         # Fill v1 with FF. LRV at 0x56 - 16 with element 4 takes just
         # two bytes from 0x40. Aligned and empty loads preserve the result.

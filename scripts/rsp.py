@@ -52,6 +52,20 @@ def instruction(i):
         return put(f"{typ}(sp_load({rs} + uint32_t({signed(i.imm)}), sizeof({typ})))")
     if i.op in (40, 41, 43):
         return f"sp_store({rs} + uint32_t({signed(i.imm)}), {rt}, {i.op-39});"
+    if i.op in (50, 58) and i.rd == 11:
+        # LTV/STV select a diagonal in a bank of eight vectors. DMEM
+        # wraps inside a 16-byte window starting on an 8-byte boundary.
+        offset = ((i.word & 127) ^ 64) - 64
+        element = i.word >> 7 & 15
+        start = f"(addr & 8) + {element}" if i.op == 50 else "(addr & 7)"
+        transfer = ("lane = uint16_t((sp_load(hi, 1) << 8) | sp_load(lo, 1));" if i.op == 50 else
+                    "sp_store(hi, lane >> 8, 1); sp_store(lo, lane & 255, 1);")
+        return (f"{{ const auto addr = {rs} + uint32_t({offset*16}); "
+                f"for (unsigned n = 0; n < 8; ++n) {{ "
+                f"auto& lane = sp.v[{i.rt & ~7} + ((n + {element//2}) & 7)][n]; "
+                f"const auto pos = {start} + 2*n; "
+                "const auto hi = (addr & ~7u) + (pos & 15), lo = (addr & ~7u) + ((pos+1) & 15); "
+                + transfer + " } }")
     if i.op in (50, 58) and i.rd <= 4:
         offset = ((i.word & 127) ^ 64) - 64
         size = 1 << i.rd
@@ -132,13 +146,20 @@ def generate_rsp(words, tasks=()):
         if i.op == 18 and i.rs == 4:
             rows.append(f"sp.vector_ready[{i.rd}] = sp.ticks + 3;")
         if i.op == 58:
-            rows.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) return;")
+            if i.rd == 11:
+                rows.append(f"for (unsigned n = {i.rt & ~7}; n < {(i.rt & ~7)+8}; ++n) "
+                            "if (sp.vector_ready[n] > sp.ticks) return;")
+            else:
+                rows.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) return;")
         if i.op == 16:
             rows.append("if (sp.ticks == sp.last_load + 2) return;")
         if i.op in (32, 33, 35, 36, 37, 16, 50):
             rows.append("sp.last_load = sp.ticks;")
         if i.op == 50:
-            rows.append(f"sp.vector_ready[{i.rt}] = sp.ticks + 4;")
+            if i.rd == 11:
+                rows.append(f"std::fill_n(sp.vector_ready.begin()+{i.rt & ~7}, 8, sp.ticks+4);")
+            else:
+                rows.append(f"sp.vector_ready[{i.rt}] = sp.ticks + 4;")
         if i.op in (32, 33, 35, 36, 37) or i.op == 16 and i.rs == 0:
             rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
         rows += ["sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
