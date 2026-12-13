@@ -99,12 +99,25 @@ def generate_rsp(words, tasks=()):
         values = ",".join(f"{word}u" for word in code)
         rows.append(f"if (!sp.variant[address/4]) match_task({index}, {start}, {{{values}}});")
     rows += ['if (!sp.variant[address/4]) halt("unprepared RSP task", address);', "}",
-             "switch (sp.variant[address/4]*4096 + address) {"]
+             "switch (sp.variant[address/4]*16 + address/256) {"]
+    # Keep each native function small enough for MSVC to optimize. A stall
+    # returns from the selected page before any retirement bookkeeping.
+    page = None
+    finish = ['default: halt("unprepared RSP code", address);',
+              "} ++sp.retired; if (app_started) ++sp.task_instructions; if (sp.single) sp.halted = true;",
+              "}(address, fetched);"]
     for index, pc, word in cases:
         if type(pc) is not int or pc & 3 or not 0 <= pc < 4096 or type(word) is not int or not 0 <= word < 2**32:
             raise ValueError("Invalid RSP code map")
         i = Insn(pc, word)
-        rows += [f"case {index*4096+pc}:", f'if (fetched != {word}u) halt("changed RSP code", address);']
+        key = index*16 + pc//256
+        if key != page:
+            if page is not None:
+                rows.extend(finish)
+            page = key
+            rows += [f"case {key}: return [this](uint32_t address, uint32_t fetched) {{",
+                     "switch (address & 255) {"]
+        rows += [f"case {pc%256}:", f'if (fetched != {word}u) halt("changed RSP code", address);']
         sources = {i.rs} if i.op not in (2, 3, 15, 16, 18) else set()
         if i.op in (0, 4, 5, 40, 41, 43) or i.op in (16, 18) and i.rs == 4:
             sources.add(i.rt)
@@ -130,6 +143,7 @@ def generate_rsp(words, tasks=()):
             rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
         rows += ["sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
                  "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i), "break;"]
-    rows += ['default: halt("unprepared RSP code", address);',
-             "} ++sp.retired; if (app_started) ++sp.task_instructions; if (sp.single) sp.halted = true; }"]
+    if page is not None:
+        rows.extend(finish)
+    rows += ['default: halt("unprepared RSP code", address);', "} }"]
     return rows

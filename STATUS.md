@@ -26,7 +26,7 @@ At `2b1483b` a headless run and independent cache replay with isolated empty sav
 
 At `f38b77b` the SDL session displayed the original title, accepted Start, opened file selection and created an empty-slot save through the original name-entry UI. Normal window closure published 32 KiB of SRAM matching the runtime hash. The session reached 14 verified modules and 2,661 VI scans. Gameplay and live audio fidelity remain unverified.
 
-The same 800-million-instruction diagnostic still matched the entire earlier execution report after the first performance fixes. Its warm replay took 53.93 seconds of wall time and 44.55 seconds of process CPU time. Concurrent builds affected host scheduling. Real-time execution with unchanged game logic, audio and effects is an explicit acceptance requirement and remains unmet.
+The same 800-million-instruction diagnostic matched the entire earlier execution report after GPU page tracking at `c35b5e7`. Warm replay took 22.65 seconds of wall time including preparation checks and 18.84 seconds of native process CPU time, down from 32.15 and 24.88 at `dc8b5f3`. Host scheduling varies. This measures startup and title playback. Real-time interactive gameplay with unchanged logic, audio and effects remains unproven.
 
 ## Original GPU at `4f875b0`
 

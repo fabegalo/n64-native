@@ -309,6 +309,14 @@ class Native(unittest.TestCase):
         self.assertEqual((state["sp_dma"], state["rsp_retired"]), (1, 11))
         self.assertEqual(state["v1"], 2**64-1)
 
+    def test_rsp_delay_slot_crosses_dispatch_page(self):
+        # Branch at 0xfc. Its delay slot and target are on the next page.
+        code = [0]*63 + [0x10000002, 0x2402002a, 0x24020001, 0xac020020, 13]
+        status, result = self.run_task(code)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["task_instructions"], state["v1"]), (67, 42))
+
     def test_rsp_load_right(self):
         # Fill v1 with FF. LRV at 0x56 - 16 with element 4 takes just
         # two bytes from 0x40. Aligned and empty loads preserve the result.
