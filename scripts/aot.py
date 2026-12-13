@@ -403,7 +403,9 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
                     return False
                 offset = cart.find(b"Yaz0", offset+4, end)
         for offset in sorted(offsets):
-            if any(item[1] == offset for item in observed.get("modules", [])):
+            # A later allocation can relocate the same cartridge image.
+            # Only indirect recovery verifies the complete relocated text.
+            if not indirect and any(item[1] == offset for item in observed.get("modules", [])):
                 continue
             try:
                 image = decode_yaz0(cart, offset)

@@ -418,6 +418,17 @@ class Discovery(unittest.TestCase):
         self.assertTrue(aot.boot_evidence(inner.copy(), header, other, True, len(compressed), compressed))
         self.assertEqual(other["modules"], evidence["modules"])
         self.assertEqual(other["roots"], [base+16])
+        # The same DMA source can be relocated again at a different base.
+        second = base + 0x1000
+        relocated = live[:68] + struct.pack(">I", 0x25085500) + live[72:]
+        move = dict(stop, detail=hex(second), observed_start=second, observed_text=relocated.hex())
+        corrupt = dict(move, observed_text=(relocated[:-1] + b"\x01").hex())
+        self.assertFalse(aot.boot_evidence(corrupt, header, evidence, True, 0, compressed))
+        self.assertTrue(aot.boot_evidence(move.copy(), header, evidence, True, 0, compressed))
+        self.assertFalse(aot.boot_evidence(move.copy(), header, evidence, True, 0, compressed))
+        self.assertEqual(evidence["roots"], [base, second])
+        self.assertEqual([m[:2] for m in evidence["modules"]], [[base, 0], [second, 0]])
+        self.assertNotEqual(evidence["modules"][0][2], evidence["modules"][1][2])
         self.assertFalse(aot.boot_evidence(dict(inner, code_sha256="0"*64), header, {}, True,
                                            len(compressed), compressed))
         for offset in (0, 64, 68, 72):
