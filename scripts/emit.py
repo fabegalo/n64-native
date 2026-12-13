@@ -56,6 +56,39 @@ def transfer(block, slot):
             yield f"next = 0x{block.target:08x}u;"
 
 
+def native_dispatch(blocks, tag, entry, size, variants):
+    pages = {}
+    for pc in blocks:
+        if any(base <= pc < base + len(text) for base, text, _, _ in variants):
+            continue
+        page = pages.setdefault(pc >> 12, ["nullptr"] * 1024)
+        page[(pc >> 2) & 1023] = f"{tag}block_{pc:08x}"
+    rows = ['using Block = uint32_t(*)(n64::Machine&);']
+    for page, functions in sorted(pages.items()):
+        rows.append(f'static const Block page_{page:x}[1024] = {{' + ','.join(functions) + '};')
+    # Two-level lookup avoids a giant sparse switch for every guest branch.
+    regions = {}
+    for page in pages:
+        regions.setdefault(page >> 16, []).append(page)
+    for region, numbers in sorted(regions.items()):
+        first, last = min(numbers), max(numbers)
+        names = [f'page_{p:x}' if p in pages else 'nullptr' for p in range(first, last+1)]
+        rows.append(f'static const Block* const region_{region:x}[] = {{' + ','.join(names) + '};')
+    rows += ['for (;;) {', 'if (!(next & 3)) {']
+    for region, numbers in sorted(regions.items()):
+        first, last = min(numbers), max(numbers)
+        rows += [f'if (next >= {first << 12}u && uint64_t(next) < {(last+1) << 12}ull) {{',
+                 f'auto page = region_{region:x}[(next - {first << 12}u) >> 12];',
+                 'if (page) if (auto block = page[(next >> 2) & 1023]) { next = block(state); continue; }', '}']
+    rows.append('}')
+    if tag:
+        rows.append(f'if (uint32_t(next - {entry}u) >= {size}u) return next;')
+    elif variants:
+        rows.append('if (' + ' || '.join(f'uint32_t(next - {base}u) < {len(text)}u'
+                                         for base, text, _, _ in variants) + ') return next;')
+    return rows
+
+
 def merge_blocks(boot, application):
     outside = "target outside aligned initial load"
     result = {**boot, **application}
@@ -300,11 +333,9 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             parts.append("}")
         return " ".join(parts)
 
-    dispatch = []
     ranges = []
     for block in blocks.values():
         name = f"{tag}block_{block.start:08x}"
-        dispatch.append(f"case 0x{block.start:08x}u: next = {name}(state); break;")
         cases.append(f"static N64_NOINLINE uint32_t {name}(n64::Machine& state) {{")
         cases.append("recomp_context* ctx = &state; uint32_t next;")
         if block.body:
@@ -360,7 +391,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     (work / "image.bin").write_bytes(payload_image)
     generated_code(work, files, payload_image, len(hooks), cache)
     payload = data + imem
-    resume = ['default: {']
+    resume = []
     if ranges:
         resume.extend(['static constexpr struct Range { uint32_t start, end; } ranges[] = {',
                        *(f"{{{first}u, {last}u}}," for first, last in sorted(ranges)), '};',
@@ -369,16 +400,17 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                        'if (!(next & 3) && it != std::begin(ranges) && next <= (--it)->end) {',
                        '    state.resume_pc = next; next = it->start; continue;',
                        '}'])
-    resume.append('state.halt("unresolved native target", next); }')
+    resume.append('state.halt("unresolved native target", next);')
+    dispatch = native_dispatch(blocks, tag, entry, len(data)-skip, variants)
     if tag:
         return [f'#include "{tag}/generated/funcs_0.c"', *cases,
                 f'uint32_t {tag}dispatch(n64::Machine& state, uint32_t next) {{',
-                'for (;;) { switch (next) {', *dispatch, *resume, '} return next; } }']
+                *dispatch, *resume, '} }']
 
     core = work/"cpu.cpp"
     core.write_text("\n".join(['#include "machine.hpp"', '#include "generated/funcs_0.c"', *cases,
                     'uint32_t cpu_dispatch(n64::Machine& state, uint32_t next) {',
-                    'for (;;) { switch (next) {', *dispatch, *resume, '} return next; } }']), encoding="ascii")
+                    *dispatch, *resume, '} }']), encoding="ascii")
     units = [core]
     declarations = ['uint32_t cpu_dispatch(n64::Machine&, uint32_t);']
     select = []

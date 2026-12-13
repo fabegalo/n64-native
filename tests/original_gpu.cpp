@@ -7,8 +7,11 @@
 int main() {
     try {
         n64::Memory machine;
+        for (unsigned i = 0; i < machine.ram.size(); ++i)
+            machine.ram[i] = uint8_t(i*37 + i/257);
         machine.ram[0xfff] = 0x53;
         machine.ram[machine.ram_size] = 0xa7;
+        auto expected = std::vector<uint8_t>(machine.ram.begin(), machine.ram.end());
         n64::OriginalGpu gpu(machine);
         constexpr uint32_t fill[]{
             0x3f10013f, 0x1000,                           // 320-wide RGBA16
@@ -23,8 +26,8 @@ int main() {
         for (unsigned i = 0; i < 320 * 240 * 2; ++i)
             if (machine.ram[0x1000 + i] != pattern[i % 4])
                 throw std::runtime_error("RDP fill or byte order mismatch at " + std::to_string(i));
-        if (machine.ram[0xfff] != 0x53 || machine.ram[0x1000 + 320 * 240 * 2] ||
-            machine.ram[machine.ram_size] != 0xa7)
+        for (unsigned i = 0; i < 320 * 240 * 2; ++i) expected[0x1000+i] = pattern[i%4];
+        if (!std::equal(machine.ram.begin(), machine.ram.end(), expected.begin()))
             throw std::runtime_error("RDP write beyond target");
         unsigned width = 0, height = 0;
         std::array<uint32_t, 14> vi{0x302, 0x1000, 320, 2, 0, 0, 525, 3093, 0,

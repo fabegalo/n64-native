@@ -4,6 +4,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
 
 namespace n64 {
 struct OriginalGpu::Impl {
@@ -37,10 +40,25 @@ struct OriginalGpu::Impl {
     // uint32_t words. Transfer exclusive ownership in place, excluding SP RAM.
     void swap_words() {
         auto* p = memory.ram.data();
-        for (unsigned i = 0; i != memory.ram_size; i += 4) {
-            std::swap(p[i], p[i + 3]);
-            std::swap(p[i + 1], p[i + 2]);
+#if defined(_M_X64) || defined(__x86_64__)
+        // SSE2 is baseline on x64. Reverse bytes within each original word.
+        static_assert(Memory::ram_size % 16 == 0);
+        for (unsigned i = 0; i != memory.ram_size; i += 16) {
+            auto words = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p+i));
+            words = _mm_or_si128(_mm_slli_epi16(words, 8), _mm_srli_epi16(words, 8));
+            words = _mm_shufflelo_epi16(words, _MM_SHUFFLE(2, 3, 0, 1));
+            words = _mm_shufflehi_epi16(words, _MM_SHUFFLE(2, 3, 0, 1));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(p+i), words);
         }
+#else
+        for (unsigned i = 0; i != memory.ram_size; i += 4) {
+            uint32_t word;
+            std::memcpy(&word, p+i, 4);
+            word = (word >> 24) | ((word >> 8) & 0xff00u) |
+                   ((word << 8) & 0xff0000u) | (word << 24);
+            std::memcpy(p+i, &word, 4);
+        }
+#endif
     }
     struct Access {
         Impl& gpu;

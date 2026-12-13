@@ -6,7 +6,7 @@ Windows x64 is the local reference. MSVC 19.52, CMake 3.31.6, Ninja 1.13.1 and P
 
 | Target | Local evidence | Interactive console | Distribution-qualified | Gameplay |
 |---|---|---|---|---|
-| Windows x64 | CLI, headless CPU/RSP AOT and Vulkan RDP/VI diagnostics tested | No | No | No |
+| Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title and Start only | No | No |
 | Windows ARM64 | Planned, CI target | No | No | No |
 | Linux x64 / ARM64 | Planned, separate CI targets | No | No | No |
 | macOS Intel / Apple Silicon | Planned, separate CI targets | No | No | No |
@@ -22,7 +22,9 @@ At `660ddec` and `5591d5a` the Nintendo 64 logo was visible on VI scan 83 at 185
 
 After the first SRAM access the guest replaced a 2,320-byte overlay with a 304-byte one. The CPU executed the second variant inside the 176-byte overlap. A later 135,616-byte text section matched after 3,090 declared fixups.
 
-At `5591d5a` execution and cache replay with separate empty save directories agreed through 453,214,658 CPU and 16,969,060 RSP instructions. The game reached seven verified modules, one SRAM read and one write, 255 idle controller polls, 74,460 RDP commands, 231 FullSyncs and 254 VI scans. A third run stopped at the same instruction count and matched the VI, PCM and SRAM hashes. The final scan contained only RGB values 0 and 1. All 136,272 stereo pairs were silent. These headless diagnostics use an instruction clock. Title screen, live input, audio playback and gameplay are unverified.
+At `2b1483b` a headless run and independent cache replay with isolated empty saves matched through 800,000,000 CPU and 67,143,626 RSP instructions, 12 verified CPU modules, 261,683 RDP commands and 476 VI scans. The last scan shows Hyrule Field and the moon. Of 254,666 stereo pairs, 84,133 contained signal. The warm replay took 149.05 seconds for 8.53 seconds of the diagnostic console clock. This is far below real time.
+
+The same runtime displayed the original title and “Press Start” in an SDL window. Enter advanced execution to a newly loaded module at `0x803B3BD4`; its content was recovered for the next offline preparation. Live audio fidelity, file selection and gameplay remain unverified. Real-time execution with unchanged game logic, audio and effects is now an explicit acceptance requirement.
 
 ## Original GPU at `4f875b0`
 
@@ -43,4 +45,4 @@ Each cell gives retired instructions and the first unresolved effect for an inde
 
 ## Next action
 
-Prepare the newly observed indirect call from `0x8008C304` to `0x8008C550` offline and verify execution through the next graphics submission. Validate the next scene, audio, input response and frame timing. Reset, session supervision, other cartridge revisions and platforms still need independent validation.
+Measure and remove the proven RDRAM endian-conversion and CPU dispatch costs, comparing complete guest state, VI and PCM at the same instruction boundary. Continue from Start through file selection into controllable gameplay at real speed. Reset, other cartridge revisions and platforms still need independent validation.
