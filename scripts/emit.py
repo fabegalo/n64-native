@@ -2,8 +2,10 @@
 import hashlib
 import json
 import shutil
+import struct
 import subprocess
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from bootstrap_aot import GENERATOR, sha
@@ -13,6 +15,22 @@ from rsp import generate_rsp
 
 def mask(regs):
     return sum(1 << reg for reg in set(regs) if reg)
+
+
+def search_anchors(plans):
+    # Common function prologues can exhaust the bounded full-text search.
+    # Count each native image once, regardless of observed allocation count.
+    unique = {p[-1]: p for p in plans.values()}
+    counts = Counter(word for _, text, *_ in unique.values()
+                     for word, in struct.iter_unpack(">I", text))
+    result = {}
+    for key, (base, text, _, reloc, _, _) in unique.items():
+        candidates = ((counts[word], i*4, word) for i, (word,) in enumerate(struct.iter_unpack(">I", text))
+                      if word and base+i*4 not in reloc)
+        best = min(candidates, default=None)
+        if best:
+            result[key] = best[1:]
+    return result
 
 
 def guest(pc, origin):
@@ -476,13 +494,18 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     units = [core, rsp]
     declarations = ['uint32_t cpu_dispatch(n64::Machine&, uint32_t);']
     select, catalog, recover = [], [], []
-    if variants:
+    if variants or plans:
+        anchors = search_anchors(plans or {})
         select.append('switch (state.select_variant(next)) {')
         compiled = set()
-        for i, (base, text, digest, graph) in enumerate(variants, 1):
-            name = f"overlay_{base:08x}_{digest}_"
-            protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
+        entries = [(base, digest) for base, _, digest, _ in variants]
+        entries.extend(k for k in plans or () if k[0] is None)
+        for i, (base, digest) in enumerate(entries, 1):
             reloc = None
+            if base is not None:
+                _, text, _, graph = variants[i-1]
+                name = f"overlay_{base:08x}_{digest}_"
+                protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
             if plans and (base, digest) in plans:
                 base, text, graph, reloc, checks, key = plans[base, digest]
                 name = f"linked_{key}_"
@@ -490,17 +513,12 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             if name in compiled:
                 continue
             compiled.add(name)
-            if reloc is not None:
-                # An unchanged instruction is only a search hint. Never bind
-                # by a signature or a guessed entry point alone.
-                anchor = next((a for a in range(0, len(text), 4)
-                               if base+a not in reloc and any(text[a:a+4])), None)
-                if anchor is not None:
-                    word = int.from_bytes(text[anchor:anchor+4], "big")
-                    declarations.append(f'static constexpr std::array<n64::LinkedText::Fixup, {len(checks)}> fixes_{i} = {{{{')
-                    declarations.extend(f'{{{at}u,{raw}u,{kind}u,{offset}u}},' for at, raw, kind, offset in checks)
-                    declarations.append('}};')
-                    catalog.append(f'{{{i}u,{len(text)}u,{anchor}u,{word}u,"{hashlib.sha256(text).hexdigest()}",fixes_{i}}},')
+            if reloc is not None and key in anchors:
+                anchor, word = anchors[key]
+                declarations.append(f'static constexpr std::array<n64::LinkedText::Fixup, {len(checks)}> fixes_{i} = {{{{')
+                declarations.extend(f'{{{at}u,{raw}u,{kind}u,{offset}u}},' for at, raw, kind, offset in checks)
+                declarations.append('}};')
+                catalog.append(f'{{{i}u,{len(text)}u,{anchor}u,{word}u,"{hashlib.sha256(text).hexdigest()}",fixes_{i}}},')
             folder = work / name
             folder.mkdir()
             translated = generate(folder, base, text, graph, tag=name, cache=cache, relocations=reloc)

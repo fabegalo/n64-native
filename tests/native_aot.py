@@ -609,6 +609,16 @@ class Native(unittest.TestCase):
             self.assertEqual(known["execution"][key], result["execution"][key])
         second = json.loads((aot.CACHE/known["preparation"]/"receipt.json").read_bytes())
         self.assertEqual(second["objects"], receipt["objects"])
+        evidence.update(roots=[], modules=[])
+        aot.write_boot(path, evidence)
+        code, unseen = aot.probe("run", self.rom, ipl3=True, precompile_overlays=True)
+        self.assertEqual(code, 0, unseen["execution"])
+        self.assertEqual((unseen["linked_loads"], unseen["inventory_images"]), (0, 1))
+        self.assertEqual(unseen["execution"]["retired"], known["execution"]["retired"])
+        self.assertEqual(unseen["execution"]["v0"], known["execution"]["v0"])
+        self.assertEqual(unseen["execution"]["v1"], known["execution"]["v1"])
+        third = json.loads((aot.CACHE/unseen["preparation"]/"receipt.json").read_bytes())
+        self.assertEqual(third["objects"], receipt["objects"])
 
     @unittest.skipUnless(GPU, "requires the verified Original GPU")
     def test_checkpoint_across_overlay_discovery(self):

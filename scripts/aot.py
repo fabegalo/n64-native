@@ -217,6 +217,18 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
         work = Path(temp)
+        # Expand unplaced images only on a cache miss. They never count as
+        # observed allocations and carry no guessed RDRAM address.
+        if spec.get("inventory"):
+            plans = dict(plans or {})
+            prepared = {plan[-1] for plan in plans.values()}
+            for item in spec["inventory"]:
+                source = item["rom"] - DMEM_SIZE
+                raw = decode_yaz0(cart, source)
+                key = hashlib.sha256(struct.pack(">I", item["link"])+raw).hexdigest()
+                if key not in prepared:
+                    plans[None, key] = linked_image(raw, item, key)
+                    prepared.add(key)
         units = generate(work, entry, data, blocks, mapping, imem,
                  {int(k): v for k, v in spec.get("rsp", {}).items()}, cart, spec.get("boot_flag"), application,
                  spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []), variants,
@@ -228,12 +240,27 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
                     for folder in (work, SOURCE / "include", ROOT / "src/content", ROOT/"src/runtime")]
         defines = ["/DN64_ORIGINAL_GPU"] if "original_gpu" in spec else []
         timeout = 600 if spec.get("module_words") else 300 if spec.get("extra_words", 0) >= 24576 else 180
-        objects = [native_unit(compiler, spec, unit, includes, defines, timeout) for unit in units]
+        def compile_unit(unit):
+            return native_unit(compiler, spec, unit, includes, defines, timeout)
+
+        if spec.get("inventory"):
+            from concurrent.futures import ThreadPoolExecutor
+            # Keep the large resident graph out of the parallel overlay build.
+            objects = [compile_unit(units[0])]
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                objects.extend(pool.map(compile_unit, units[1:]))
+        else:
+            objects = list(map(compile_unit, units))
         objects.append(native_unit(compiler, spec, ROOT/"src/runtime/machine.cpp", includes, defines, timeout))
         if "checkpoint" in spec:
             # Link the instrumented adapter in place of its archive member.
             objects.append(checkpoint_unit(compiler, spec, timeout))
-        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", *objects, CONTENT]
+        link_inputs = objects
+        if WIN and spec.get("inventory"):
+            # A complete inventory can exceed CreateProcess's command limit.
+            (work/"objects.rsp").write_text("\n".join(f'"{obj}"' for obj in objects), encoding="utf-16")
+            link_inputs = ["@objects.rsp"]
+        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", *link_inputs, CONTENT]
         if "sram_size" in spec:
             cmd.append(("/D" if WIN else "-D") + f"N64_SRAM_SIZE={spec['sram_size']}")
         if "original_gpu" in spec:
@@ -363,6 +390,19 @@ def cartridge_index(meta, data, cart):
     return read_boot(path)["entries"]
 
 
+def linked_image(image, item, key):
+    link = item["link"]
+    text = image[:item["text"]]
+    fixups, checks = {}, []
+    if (hashlib.sha256(text).hexdigest() != item["sha256"] or
+            overlays.relocate(image, link, link, fixups, checks) != text):
+        raise ValueError("Linked text identity mismatch")
+    graph = discover(link, text, linked=True, overlay_targets=text_entries(link, text),
+                     extra_words=min(EXTRA_LIMIT, max(0, len(text)//4 - WORD_LIMIT)))
+    local = {pc: block for pc, block in graph.items() if link <= pc < link+len(text)}
+    return link, text, local, fixups, checks, key
+
+
 def linked_plans(cart, records, variants, inventory):
     by_source = {r["rom"]-DMEM_SIZE: r for r in inventory}
     plans, compiled = {}, {}
@@ -373,19 +413,11 @@ def linked_plans(cart, records, variants, inventory):
         item = by_source[source]
         link = item["link"]
         image = decode_yaz0(cart, source)
-        fixups = {}
-        checks = []
-        if overlays.relocate(image, link, base, fixups, checks) != actual:
+        if overlays.relocate(image, link, base) != actual:
             continue
         if source not in compiled:
-            text = image[:len(actual)]
-            if hashlib.sha256(text).hexdigest() != item["sha256"]:
-                raise ValueError("Linked text identity mismatch")
-            graph = discover(link, text, linked=True, overlay_targets=text_entries(link, text),
-                             extra_words=min(EXTRA_LIMIT, max(0, len(text)//4 - WORD_LIMIT)))
-            local = {pc: block for pc, block in graph.items() if link <= pc < link+len(text)}
             key = hashlib.sha256(struct.pack(">I", link)+image).hexdigest()
-            compiled[source] = link, text, local, fixups, checks, key
+            compiled[source] = linked_image(image, item, key)
         plans[base, digest] = compiled[source]
     return plans
 
@@ -610,7 +642,9 @@ def save_scanout(state, rgba):
 
 
 def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False,
-          checkpoint=None, final=True):
+          checkpoint=None, final=True, precompile_overlays=False):
+    if precompile_overlays and (not ipl3 or action == "analyze"):
+        raise ValueError("--precompile-overlays requires prepare or run with --ipl3")
     if play and (not original_gpu or not ipl3 or steps is not None or save_scan or action == "analyze"):
         raise ValueError("--play requires --original-gpu --ipl3 and no diagnostic capture or step limit")
     if pif and not ipl3:
@@ -664,9 +698,14 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             spec["roots"] = observed.get("roots", [])
             image, modules, variants, roots, linked = variant_images(
                 app, cart, observed.get("modules", []), spec["roots"])
-            if variants:
+            if variants or precompile_overlays:
                 inventory = cartridge_index(meta, data, cart)
-                plans = linked_plans(cart, observed["modules"], variants, inventory)
+                if precompile_overlays:
+                    if len(inventory) > 1024 or sum(item["text"] for item in inventory) > RAM_SIZE:
+                        raise ValueError("Overlay inventory exceeds offline compilation budget")
+                    spec["inventory"] = inventory
+                    result["inventory_images"] = len(inventory)
+                plans = linked_plans(cart, observed.get("modules", []), variants, inventory)
                 result["linked_loads"] = len(plans)
                 result["linked_units"] = len({p[-1] for p in plans.values()})
             spec["modules"] = modules
@@ -774,7 +813,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
 
 
 def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False, steps=None, save_scan=False,
-               play=False, checkpoints=False):
+               play=False, checkpoints=False, precompile_overlays=False):
     if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
         raise ValueError("Use --passes 1..64 with run only")
     if checkpoints and (play or not ipl3 or not original_gpu or passes < 2):
@@ -788,7 +827,7 @@ def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=Fal
         for count in range(1, passes + 1):
             status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
                                    steps=steps, save_scan=save_scan, play=play,
-                                   checkpoint=checkpoint, final=count == passes)
+                                   checkpoint=checkpoint, final=count == passes, precompile_overlays=precompile_overlays)
             if not result.get("new_mapping_for_next_preparation"):
                 break
         if checkpoint:
@@ -810,11 +849,13 @@ def main():
     parser.add_argument("--save-scan", action="store_true", help="save the last verified VI scan under .local/aot")
     parser.add_argument("--checkpoints", action="store_true", help="test offline overlay restoration and compare against full boot")
     parser.add_argument("--play", action="store_true", help="open the approved SDL session until window close")
+    parser.add_argument("--precompile-overlays", action="store_true", help="compile supported inventory images before their first guest load")
     args = parser.parse_args()
     try:
         status, result = run_passes(
             args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes, original_gpu=args.original_gpu,
-            steps=args.steps, save_scan=args.save_scan, play=args.play, checkpoints=args.checkpoints)
+            steps=args.steps, save_scan=args.save_scan, play=args.play, checkpoints=args.checkpoints,
+            precompile_overlays=args.precompile_overlays)
         print(json.dumps(result, sort_keys=True))
         return status
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

@@ -368,7 +368,16 @@ class Discovery(unittest.TestCase):
         self.assertEqual(obs["rsp"], {"0": 13})
         self.assertEqual(obs["tasks"], [[0, [1, 13]]])
 
+    def test_overlay_anchor_avoids_common_and_relocated_words(self):
+        first = (0x8000, struct.pack(">4I", 1, 2, 3, 0), {}, {0x8004: (5, 0)}, [], "a")
+        other = (0x9000, struct.pack(">2I", 1, 4), {}, {}, [], "b")
+        self.assertEqual(emit.search_anchors({1: first, 2: other, 3: first}),
+                         {"a": (8, 3), "b": (4, 4)})
+
     def test_pass_bounds(self):
+        for action, boot in (("analyze", True), ("prepare", False), ("run", False)):
+            with self.assertRaisesRegex(ValueError, "precompile-overlays"):
+                aot.probe(action, None, ipl3=boot, precompile_overlays=True)
         for steps in (0, 800_000_001, True):
             with self.assertRaisesRegex(ValueError, "steps"):
                 aot.probe("run", None, ipl3=True, steps=steps)

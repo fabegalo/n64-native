@@ -87,6 +87,8 @@ IPL3 observations survive host rebuilds for the same cartridge, PIF handoff and 
 
 `python scripts/aot.py analyze game.z64 --ipl3` reports the offline `overlay_inventory` for supported compressed file tables. The `rom` field is a physical cartridge offset and `link` is the original link address. Neither proves a guest load. After verified loads, compare `linked_loads` with `linked_units` to see how many allocations share a native translation.
 
+Add `--precompile-overlays` to both `prepare` and `run` with `--ipl3` to build the supported inventory once the application mapping is known. This increases initial build time and disk use. The offline build accepts up to 1,024 descriptors and 4 MiB of text. `inventory_images` counts candidates. Each new allocation still requires a full text and relocation check in guest memory. A missing or ambiguous match stops at an explicit boundary.
+
 On Windows x64, add `--checkpoints` to an offline `run --ipl3 --original-gpu --passes 2` or longer discovery run to test restoring a verified CPU overlay boundary. This option keeps one temporary, same-build checkpoint and replays GPU commands with recorded memory dependencies. A restored final pass must match a full boot byte for byte. The Windows Compression API packs complete records in chunks of up to 24 MiB, with a 608 MiB limit on the compressed journal. The option is unavailable with `--play`.
 
 ### Optional Original GPU diagnostic
