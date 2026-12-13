@@ -105,6 +105,25 @@ class Native(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "compiler invoked"):
                 aot.native_unit(compiler, changed, unit, includes, [], 60)
 
+    @unittest.skipUnless(GPU, "requires the verified Original GPU")
+    def test_checkpoint_renderer_cache(self):
+        from checkpoint import Checkpoint
+        self.rom.write_bytes(image())
+        compiler, spec = aot.inputs(aot.snapshot(self.rom)[0], True)
+        spec["checkpoint"] = Checkpoint.build_inputs()
+        first = aot.checkpoint_unit(compiler, spec, 120)
+        with patch.object(subprocess, "run", side_effect=RuntimeError("compiler invoked")):
+            spec["roots"] = [0x80004000]
+            self.assertEqual(aot.checkpoint_unit(compiler, spec, 120), first)
+            for group, key in (("checkpoint", "rdp_journal.hpp"), ("original_gpu", "shaders")):
+                changed = json.loads(json.dumps(spec))
+                changed[group][key] = "0"*64
+                with self.assertRaisesRegex(RuntimeError, "compiler invoked"):
+                    aot.checkpoint_unit(compiler, changed, 120)
+            first.write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "Damaged native unit"):
+                aot.checkpoint_unit(compiler, spec, 120)
+
     def test_homebrew(self):
         rom = image()
         self.rom.write_bytes(rom)
@@ -556,6 +575,10 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 0, again)
         self.assertEqual(again["execution"]["v0"], 7)
         after = json.loads((aot.CACHE/again["preparation"]/"receipt.json").read_bytes())["objects"]
+        # The core, RSP, two overlays, idle loop and optional journal adapter
+        # must all survive the addition of a third CPU overlay.
+        self.assertEqual(len(before), 5 + int(restore))
+        self.assertEqual(len(after), len(before) + 1)
         self.assertEqual(before[0], after[0], "Adding an overlay rebuilt the resident CPU unit")
         self.assertTrue(all(obj in after for obj in before))
 

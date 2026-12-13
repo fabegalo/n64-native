@@ -422,7 +422,11 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     core.write_text("\n".join(['#include "machine.hpp"', '#include "generated/funcs_0.c"', *cases,
                     'uint32_t cpu_dispatch(n64::Machine& state, uint32_t next) {',
                     *dispatch, *resume, '} }']), encoding="ascii")
-    units = [core]
+    # A newly observed CPU overlay does not change the RSP program.
+    rsp = work/"rsp.cpp"
+    rsp.write_text("\n".join(['#include "machine.hpp"', *generate_rsp(rsp_words or {}, tasks)]),
+                   encoding="ascii")
+    units = [core, rsp]
     declarations = ['uint32_t cpu_dispatch(n64::Machine&, uint32_t);']
     select = []
     if variants:
@@ -439,7 +443,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
             select.append(f'case {i}: next = {name}dispatch(state, next); continue;')
         select.append('}')
-    program = [*declarations, *generate_rsp(rsp_words or {}, tasks),
+    program = [*declarations,
                'static void execute(n64::Machine& state) {',
                f'state.load(0x{entry:08x}u, {len(payload)}, {len(cart)}, "{hashlib.sha256(payload+cart).hexdigest()}");',
                *([f"state.r22 = {boot_flag}; state.known |= 1u << 22;"] if boot_flag is not None else []),

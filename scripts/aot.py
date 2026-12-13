@@ -116,7 +116,7 @@ def cache_path(spec):
     return CACHE / hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
-def native_unit(compiler, spec, unit, includes, defines, timeout):
+def native_unit(compiler, spec, unit, includes, defines, timeout, *, renderer=False):
     sources = [sha(unit)]
     for name in re.findall(r'^#include "([^"]+\.c)"', unit.read_text(), re.M):
         sources.append(sha(unit.parent/name))
@@ -126,7 +126,11 @@ def native_unit(compiler, spec, unit, includes, defines, timeout):
     # Python orchestration and the executable entry do not affect a CPU unit.
     # Its own sources and every local ABI header remain part of the identity.
     inputs["code"] = {k: v for k, v in inputs["code"].items() if k.endswith((".h", ".hpp", ".inl"))}
-    if inputs["original_gpu"]:
+    if renderer:
+        # The offline renderer also consumes the pinned implementation, shaders
+        # and journal. Its identity is independent of the generated CPU graph.
+        inputs["journal"] = spec["checkpoint"]["rdp_journal.hpp"]
+    elif inputs["original_gpu"]:
         # CPU units include the opaque adapter interface. The final executable
         # additionally binds the complete renderer and shader implementation.
         inputs["original_gpu"] = {"interface": spec["original_gpu"]["inputs"]["src/runtime/original_gpu.hpp"]}
@@ -153,6 +157,17 @@ def native_unit(compiler, spec, unit, includes, defines, timeout):
     return obj
 
 
+def checkpoint_unit(compiler, spec, timeout):
+    from bootstrap_gpu import GPU
+    includes = ["/I" + str(ROOT / "src/content")]
+    includes += ["/I" + str(GPU/sub) for sub in ("", "parallel-rdp/parallel-rdp", "volk",
+                 "Granite/vulkan", "Granite/util", "Vulkan-Headers/include", "SPIRV-Cross")]
+    defines = ["/DN64_ORIGINAL_GPU", "/DN64_CHECKPOINT", "/DGRANITE_VULKAN_SPIRV_CROSS",
+               "/DNOMINMAX", "/DVK_USE_PLATFORM_WIN32_KHR", "/Zc:preprocessor"]
+    return native_unit(compiler, spec, ROOT/"src/runtime/original_gpu.cpp", includes, defines, timeout,
+                       renderer=True)
+
+
 def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants=()):
     output = cache_path(spec)
     path = output / BINARY
@@ -177,21 +192,18 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         defines = ["/DN64_ORIGINAL_GPU"] if "original_gpu" in spec else []
         timeout = 600 if spec.get("module_words") else 300 if spec.get("extra_words", 0) >= 24576 else 180
         objects = [native_unit(compiler, spec, unit, includes, defines, timeout) for unit in units]
-        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", ROOT / "src/runtime/machine.cpp", *objects, CONTENT]
+        objects.append(native_unit(compiler, spec, ROOT/"src/runtime/machine.cpp", includes, defines, timeout))
+        if "checkpoint" in spec:
+            # Link the instrumented adapter in place of its archive member.
+            objects.append(checkpoint_unit(compiler, spec, timeout))
+        cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", *objects, CONTENT]
         if "sram_size" in spec:
             cmd.append(("/D" if WIN else "-D") + f"N64_SRAM_SIZE={spec['sram_size']}")
         if "original_gpu" in spec:
             from bootstrap_gpu import LIB
             cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
         if "checkpoint" in spec:
-            # Link the instrumented adapter in place of its archive member.
-            # No instrumentation or checkpoint I/O enters the CPU units or SDL.
-            from bootstrap_gpu import GPU
-            cmd += [ROOT/"src/runtime/original_gpu.cpp", "/DN64_CHECKPOINT",
-                    "/DGRANITE_VULKAN_SPIRV_CROSS", "/DNOMINMAX", "/DVK_USE_PLATFORM_WIN32_KHR",
-                    "/Zc:preprocessor"]
-            cmd += ["/I" + str(GPU/sub) for sub in ("", "parallel-rdp/parallel-rdp", "volk",
-                    "Granite/vulkan", "Granite/util", "Vulkan-Headers/include", "SPIRV-Cross")]
+            cmd.append("/DN64_CHECKPOINT")
         if "session" in spec:
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
             cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
