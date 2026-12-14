@@ -106,13 +106,13 @@ Windows x64 currently requires the locked `glslc` from Vulkan SDK 1.4.363.0 and 
 
 Use `--steps` with `run --ipl3` to set a diagnostic limit of 1 to 800,000,000 instructions. The default is 80,000,000. Add `--save-scan` with `--original-gpu` to verify the last VI readback and save its unscaled RGB pixels as a private PNG under `.local/aot/`. A scanout can be blank. Reaching the instruction limit still exits 3.
 
-Verified 32 KiB SRAM boards use raw files under `.local/saves/<normalized-sha256>.sra`. A new board starts zeroed. The diagnostic publishes completed guest writes atomically after a terminal run. Offline discovery retries leave the file untouched. Unknown boards stop explicitly.
+Verified 32 KiB SRAM boards use raw files under `.local/saves/<normalized-sha256>.sra`. A new board starts zeroed. Verified 4 Kbit EEPROM boards use 512-byte `.eep` files that start erased to `0xff`. The diagnostic publishes completed guest writes atomically after a terminal run. Offline discovery retries leave the file untouched. Unknown boards stop explicitly.
 
 ### Interactive session
 
 After both offline compiler and Original GPU setup, build the pinned SDL adapter with `scripts/devshell.cmd python scripts/bootstrap_session.py`. Then use `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path/to/pif.bin" --original-gpu --play`. The current Original GPU integration supports Windows x64. A session stops explicitly on unprepared code or unsupported hardware.
 
-The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM writes.
+The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM and EEPROM writes.
 
 ## Contributing and license
 

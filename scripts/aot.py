@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 import sram
 import overlays
@@ -109,6 +110,8 @@ def inputs(meta, original_gpu=False):
                 version=subprocess.check_output([CLI, "--version"], text=True).strip())
     if meta["sha256"] in sram.BOARDS:
         spec["sram_size"] = sram.SIZE
+    elif meta["sha256"] in sram.EEPROM_BOARDS:
+        spec["eeprom_size"] = sram.EEPROM_SIZE
     if original_gpu:
         from bootstrap_gpu import RECEIPT as gpu_receipt, identity
         if not WIN or not gpu_receipt.is_file() or json.loads(gpu_receipt.read_bytes()) != identity():
@@ -126,7 +129,8 @@ def boot_path(spec):
     # state, executable or compiler object uses this narrower identity.
     return cache_path(dict(schema="boot-observations-v1", image=spec["image"], pif=spec["pif"],
                            handoff=spec["handoff"], boot_flag=spec.get("boot_flag"),
-                           sram_size=spec.get("sram_size"))) / "boot.json"
+                           sram_size=spec.get("sram_size"),
+                           **({"eeprom_size": spec["eeprom_size"]} if "eeprom_size" in spec else {}))) / "boot.json"
 
 
 def boot_record(path, observed):
@@ -156,6 +160,18 @@ def write_boot(path, observed):
         staged.replace(path)
 
 
+def publish_directory(stage, target):
+    """Atomically rename a staged directory. On Windows a scanner or indexer
+    can briefly hold a new file and deny the rename. Retry only that case."""
+    for attempt in range(8):
+        try:
+            return stage.rename(target)
+        except PermissionError:
+            if attempt == 7 or target.exists():
+                raise
+            time.sleep(0.05 * 2**attempt)
+
+
 def native_unit(compiler, spec, unit, includes, defines, timeout, *, renderer=False):
     sources = [sha(unit)]
     if unit.name == "rsp.cpp":
@@ -179,11 +195,14 @@ def native_unit(compiler, spec, unit, includes, defines, timeout, *, renderer=Fa
     key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     folder = CACHE/"units/native"/key
     obj = folder/("unit.obj" if WIN else "unit.o")
-    if folder.exists():
-        if folder.is_symlink() or obj.is_symlink() or json.loads((folder/"receipt.json").read_bytes()) != dict(
+    def verified_object():
+        if folder.is_symlink() or (folder/"receipt.json").is_symlink() or obj.is_symlink() or json.loads((folder/"receipt.json").read_bytes()) != dict(
                 inputs=inputs, sha256=sha(obj)):
             raise ValueError("Damaged native unit cache")
         return obj
+
+    if folder.exists():
+        return verified_object()
     folder.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
         stage = Path(temp)/"output"
@@ -195,7 +214,13 @@ def native_unit(compiler, spec, unit, includes, defines, timeout, *, renderer=Fa
         if result.returncode:
             raise ValueError("Native unit compilation failed\n"+result.stdout[:3000].decode(errors="replace"))
         (stage/"receipt.json").write_text(json.dumps(dict(inputs=inputs, sha256=sha(result_obj)), sort_keys=True))
-        stage.rename(folder)
+        try:
+            publish_directory(stage, folder)
+        except OSError:
+            # Concurrent preparations may publish the same immutable unit.
+            if not folder.is_dir():
+                raise
+            return verified_object()
     return obj
 
 
@@ -237,7 +262,9 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         units = generate(work, entry, data, blocks, mapping, imem,
                  {int(k): v for k, v in spec.get("rsp", {}).items()}, cart, spec.get("boot_flag"), application,
                  spec.get("vectors", []), image, spec.get("modules", []), spec.get("tasks", []), variants,
-                 cache=CACHE/"units", plans=plans)
+                 cache=CACHE/"units", plans=plans, app_mapping=spec.get("app_mapping"),
+                 pi_pages=spec.get("pi_pages", ()),
+                 raw_images={(r[0], r[4]) for r in spec.get("cart_loads", ())})
         stage = work / "output"
         stage.mkdir()
         exe = stage / BINARY
@@ -268,6 +295,8 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         cmd = [compiler, *FLAGS, *includes, ROOT / "src/runtime/probe.cpp", *link_inputs, CONTENT]
         if "sram_size" in spec:
             cmd.append(("/D" if WIN else "-D") + f"N64_SRAM_SIZE={spec['sram_size']}")
+        if "eeprom_size" in spec:
+            cmd.append(("/D" if WIN else "-D") + f"N64_EEPROM_SIZE={spec['eeprom_size']}")
         if "original_gpu" in spec:
             from bootstrap_gpu import LIB
             cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
@@ -283,7 +312,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         receipt = dict(inputs=spec, sha256=sha(exe), analysis=summary(blocks),
                        objects=[dict(key=obj.parent.name, sha256=sha(obj)) for obj in objects])
         (stage / "receipt.json").write_text(json.dumps(receipt, sort_keys=True, indent=2), encoding="utf-8")
-        stage.rename(output)
+        publish_directory(stage, output)
     return path, False
 
 
@@ -364,22 +393,90 @@ def overlay_text(image, live=None, fields=()):
     return code, changed
 
 
-def module_image(entry, cart, modules):
+def decode_mio0(cart, source, end):
+    """Decode only within the observed PI transfer, with independent stream bounds."""
+    if not 0 <= source <= end-16 <= len(cart)-16 or cart[source:source+4] != b"MIO0":
+        raise ValueError("Invalid MIO0 header")
+    size, pairs, literals = struct.unpack_from(">III", cart, source+4)
+    if not 0 < size <= RAM_SIZE or not 16 < pairs <= literals <= end-source:
+        raise ValueError("Invalid MIO0 extent")
+    control = source + 16
+    pair_limit, literal_limit = source+pairs, source+literals
+    pair, literal = pair_limit, literal_limit
+    result = bytearray()
+    while len(result) < size:
+        if control >= pair_limit:
+            raise ValueError("Truncated MIO0 controls")
+        bits = cart[control]
+        control += 1
+        for shift in range(7, -1, -1):
+            if bits & (1 << shift):
+                if literal >= end:
+                    raise ValueError("Truncated MIO0 literal")
+                result.append(cart[literal])
+                literal += 1
+            else:
+                if pair+2 > literal_limit:
+                    raise ValueError("Truncated MIO0 pair")
+                token, = struct.unpack_from(">H", cart, pair)
+                pair += 2
+                distance, length = (token & 4095)+1, (token >> 12)+3
+                if distance > len(result) or len(result)+length > size:
+                    raise ValueError("Invalid MIO0 backreference")
+                for _ in range(length):
+                    result.append(result[-distance])
+            if len(result) == size:
+                break
+    return bytes(result)
+
+
+def cartridge_variants(entry, window, cart, records):
+    """Rebuild independently placed PI images. Verify full live identity at dispatch."""
+    if len(records) > 64:
+        raise ValueError("Too many PI images")
+    variants = []
+    for base, start, end, compressed, digest in records:
+        if not 0 <= start < end <= len(cart) or end-start > WINDOW:
+            raise ValueError("Invalid PI image source")
+        text = decode_mio0(cart, start, end) if compressed else cart[start:end]
+        if ((base | len(text)) & 3 or not 4 <= len(text) <= WINDOW or
+                not 0x80000000 <= base <= 0x80000000 + RAM_SIZE-len(text) or
+                not (base+len(text) <= entry or base >= entry+window) or
+                hashlib.sha256(text).hexdigest() != digest):
+            raise ValueError("Invalid PI image identity")
+        graph = discover(base, text, overlay_targets=text_entries(base, text),
+                         extra_words=max(0, len(text)//4 - WORD_LIMIT))
+        variants.append((base, text, digest, {pc: b for pc, b in graph.items() if base <= pc < base+len(text)}))
+    return variants
+
+
+def module_image(entry, cart, modules, raw=()):
     image = bytearray(cart[:WINDOW])
     ranges = []
-    if len(modules) > 64:
+    if len(modules) + len(raw) > 64:
         raise ValueError("Too many observed modules")
-    for start, offset, digest, *relocations in modules:
+    if any(a[0] >= b[0] for a, b in zip(modules, modules[1:])):
+        raise ValueError("Invalid module mapping")
+    for record in sorted([*modules, *raw], key=lambda item: item[0]):
+        start, offset, digest, *relocations = record
         if type(start) is not int or start & 3 or start < entry or (ranges and start < entry + len(image)):
             raise ValueError("Invalid module mapping")
-        decoded = decode_yaz0(cart, offset)
-        if relocations:
+        if record in raw:
+            length, = relocations
+            if (type(length) is not int or type(offset) is not int or length & 3 or
+                    not 4 <= length <= WINDOW or not 0 <= offset <= len(cart)-length or
+                    len(cart) < WINDOW or start < entry+len(image)):
+                raise ValueError("Invalid raw DMA extent")
+            decoded = cart[offset:offset+length]
+        else:
+            decoded = decode_yaz0(cart, offset)
+        if relocations and record not in raw:
             fields, = relocations
             decoded, _ = overlay_text(decoded, fields=fields)
         if start + len(decoded) > 0x80000000 + RAM_SIZE or hashlib.sha256(decoded).hexdigest() != digest:
             raise ValueError("Invalid module identity")
         if start > entry + len(image):
-            if not ranges:
+            if not ranges and record not in raw:
                 raise ValueError("Unmapped initial module gap")
             image.extend(bytes(start - entry - len(image)))
         image[start-entry:] = decoded
@@ -427,12 +524,12 @@ def linked_plans(cart, records, variants, inventory):
     return plans
 
 
-def variant_images(entry, cart, records, roots):
+def variant_images(entry, cart, records, roots, raw=()):
     if len(roots) > ROOT_LIMIT:
         raise ValueError("Too many observed application targets")
     if len(records) > 64:
         raise ValueError("Too many observed modules")
-    image, modules = module_image(entry, cart, [m for m in records if len(m) != 4])
+    image, modules = module_image(entry, cart, [m for m in records if len(m) != 4], raw)
     variants = []
     external = set()
     for record in records:
@@ -485,7 +582,7 @@ def overlay_offsets(image, live, target):
 
 def resident_entries(entry, image, modules):
     # Gaps have no cartridge backing and must never become prepared code.
-    ranges = ([(entry, modules[0][0]-entry)] if modules else [(entry, len(image))])
+    ranges = ([(entry, min(WINDOW, modules[0][0]-entry))] if modules else [(entry, len(image))])
     ranges += [(base, length) for base, length, _ in modules]
     words = sum(length//4 for _, length in ranges)
     if words > WORD_LIMIT + EXTRA_LIMIT:
@@ -497,6 +594,88 @@ def resident_entries(entry, image, modules):
 
 
 def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", variants=()):
+    if (stop["reason"] == "unprepared physical code" and "pi_page" in stop and
+            stop.get("application_start") and application and observed.get("app_page")):
+        va, pa, size = stop["fetch_page"]
+        source, digest = stop["pi_page"]
+        pc, physical = int(stop["pc"], 16), int(stop["detail"], 16)
+        alias, _, extent = mapped_window(int.from_bytes(data[8:12], "big"), min(window, WINDOW),
+                                        observed["app_page"])
+        pages = observed.get("pi_pages", [])
+        if (size == 4096 and not (va | pa) & 4095 and not pc & 3 and
+                0 <= va <= pc < va+size <= 0x80000000 and 0 <= pa <= RAM_SIZE-size and
+                pc-va == physical-pa and (va+size <= alias or va >= alias+extent) and
+                0 <= source <= len(cart)-size and hashlib.sha256(cart[source:source+size]).hexdigest() == digest
+                and len(pages) < ROOT_LIMIT and not any(record[0] == va for record in pages)):
+            observed.setdefault("pi_pages", []).append([va, source, digest])
+            return True
+        return False
+    if (application and stop.get("application_start") and "dma_sources" in stop and
+            stop["reason"] in ("unresolved native target", "unprepared physical code") and
+            len(observed.get("cart_loads", [])) < 64):
+        entry = int.from_bytes(data[8:12], "big")
+        pc = int(stop["detail"] if stop["reason"] == "unresolved native target" else stop["pc"], 16)
+        candidates = []
+        if "raw_load" in stop:
+            base, start, length, digest = stop["raw_load"]
+            if (0x80000000 <= base <= pc < base+length <= entry and not (base | pc | length) & 3 and
+                    0 <= start <= len(cart)-length and 4 <= length <= WINDOW and
+                    [start, start+length] in stop["dma_sources"] and
+                    hashlib.sha256(cart[start:start+length]).hexdigest() == digest):
+                candidates.append([base, start, start+length, False, digest])
+        # MIO0 is decoded offline for identification only. The guest still
+        # performs decompression. No bytes are injected into the machine.
+        if 0x80000000 <= pc < 0x80000000+RAM_SIZE and not pc & 3 and not candidates:
+            for start, end in stop["dma_sources"]:
+                if cart[start:start+4] != b"MIO0" or end-start > WINDOW:
+                    continue
+                try:
+                    text = decode_mio0(cart, start, end)
+                except ValueError:
+                    continue
+                if not 64 <= len(text) <= WINDOW or len(text) & 3:
+                    continue
+                if hashlib.sha256(text[:64]).hexdigest() != stop.get("code_sha256"):
+                    continue
+                if pc+len(text) <= 0x80000000+RAM_SIZE and (pc+len(text) <= entry or pc >= entry+window):
+                    candidates.append([pc, start, end, True, hashlib.sha256(text).hexdigest()])
+        if len(candidates) == 1 and candidates[0] not in observed.get("cart_loads", []):
+            observed.setdefault("cart_loads", []).append(candidates[0])
+            stop.pop("observed_text", None)
+            stop.pop("observed_start", None)
+            return True
+    if ("raw_load" in stop and application and stop.get("application_start") and len(cart) >= WINDOW
+            and stop["reason"] in ("unresolved native target", "unprepared physical code")):
+        base, source, length, digest = stop["raw_load"]
+        pc = int(stop["detail"] if stop["reason"] == "unresolved native target" else stop["pc"], 16)
+        entry = int.from_bytes(data[8:12], "big")
+        if (entry+window <= base <= pc < base+length <= 0x80000000+RAM_SIZE and
+                not (base | length | pc) & 3 and 4 <= length <= WINDOW and
+                0 <= source <= len(cart)-length and [source, source+length] in stop["dma_sources"] and
+                hashlib.sha256(cart[source:source+length]).hexdigest() == digest and
+                len(observed.get("raw_modules", [])) + len(observed.get("modules", [])) < 64):
+            stop.pop("observed_text", None)
+            stop.pop("observed_start", None)
+            observed.setdefault("raw_modules", []).append([base, source, digest, length])
+            return True
+    if stop["reason"] == "unprepared physical code" and stop.get("fetch_page") and stop.get("application_start"):
+        # A virtual code page is independent of the earlier IPL3 relocation.
+        # Admit only a live, aligned instruction backed by the initial PI load.
+        entry = int.from_bytes(data[8:12], "big")
+        pc, pa = int(stop["pc"], 16), int(stop["detail"], 16)
+        length = stop.get("copy_bytes", 0)
+        offset = pa - (entry - 0x80000000)
+        page = stop["fetch_page"]
+        if (observed.get("app_page") or (pc | pa) & 3 or length < 4 or
+                not 0 <= offset <= min(window, WINDOW, len(cart))-4):
+            return False
+        start, source, size = mapped_window(entry, min(window, WINDOW), page)
+        if (not start <= pc < start+size or pc-start+source != offset or
+                hashlib.sha256(cart[offset:offset+length]).hexdigest() != stop.get("copy_sha256")):
+            return False
+        observed["app_page"] = page
+        observed["mapped_roots"] = [pc]
+        return True
     if stop["reason"] == "static discovery limit" and application and stop.get("application_start"):
         pc = int(stop["pc"], 16)
         extra = observed.get("extra_words", 0)
@@ -586,8 +765,19 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
     if (stop["reason"] == "unresolved native target" and application and stop.get("application_start")):
         pc = int(stop["detail"], 16)
         entry = int.from_bytes(data[8:12], "big")
+        if observed.get("app_page"):
+            start, _, size = mapped_window(entry, min(window, WINDOW), observed["app_page"])
+            if start <= pc < start+size and not pc & 3:
+                targets = observed["mapped_roots"]
+                if pc in targets or len(targets) >= ROOT_LIMIT:
+                    return False
+                targets.append(pc)
+                return True
         roots = observed.setdefault("roots", [])
-        mapped = entry <= pc < entry + window or any(
+        resident = entry <= pc < entry + window
+        if observed.get("raw_modules") and pc >= entry + WINDOW:
+            resident = any(base <= pc < base + size for base, _, _, size in observed["raw_modules"])
+        mapped = resident or any(
             base <= pc < base + len(text) and base >= begin and
             live[base-begin:base-begin+len(text)] == text for base, text, _, _ in variants)
         if mapped and not pc & 3 and pc not in roots and len(roots) < ROOT_LIMIT:
@@ -702,7 +892,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
                 raise ValueError("Overlapping application transfer")
             spec["roots"] = observed.get("roots", [])
             image, modules, variants, roots, linked = variant_images(
-                app, cart, observed.get("modules", []), spec["roots"])
+                app, cart, observed.get("modules", []), spec["roots"], observed.get("raw_modules", []))
             if variants or precompile_overlays:
                 inventory = cartridge_index(meta, data, cart)
                 if precompile_overlays:
@@ -713,13 +903,20 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
                 plans = linked_plans(cart, observed.get("modules", []), variants, inventory)
                 result["linked_loads"] = len(plans)
                 result["linked_units"] = len({p[-1] for p in plans.values()})
+            if observed.get("cart_loads"):
+                spec["cart_loads"] = observed["cart_loads"]
+                variants.extend(cartridge_variants(app, len(image), cart, spec["cart_loads"]))
             spec["modules"] = modules
             spec["variants"] = [[a, len(t), h, summary(g), plans[a, h][-1] if (a, h) in plans else None]
                                 for a, t, h, g in variants]
             result["modules"] = [hex(m[0]) for m in modules + spec["variants"]]
-            spec["vectors"] = vector_stubs(app, image[:modules[0][0]-app] if modules else image)
+            spec["vectors"] = vector_stubs(app, image[:min(WINDOW, modules[0][0]-app)] if modules else image)
             spec["extra_words"] = observed.get("extra_words", 0)
-            if modules:
+            # Repeated indirect dispatch (including ERET to another thread)
+            # can expose many independent entry points in the initial DMA.
+            # Reuse the resident run inventory without marking any byte as
+            # executed or bypassing the first live instruction check.
+            if modules or (len(roots) >= 4 and not observed.get("app_page")):
                 complete, words = resident_entries(app, image, modules)
                 spec["module_words"] = words
                 spec["extra_words"] = max(0, words-WORD_LIMIT)
@@ -727,7 +924,23 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
                 # newly observed callback must not reshape unchanged units.
                 roots = []
                 linked = sorted(set(complete))
-            application = discover(app, image, roots=roots + spec["vectors"], modules=modules,
+            app_mapping = None
+            if observed.get("app_page"):
+                app_mapping = mapped_window(app, min(WINDOW, len(image)), observed["app_page"])
+                spec["app_mapping"] = list(app_mapping)
+                spec["mapped_roots"] = observed["mapped_roots"]
+                if len(spec["mapped_roots"]) >= 4 and not modules:
+                    # Enumerate the same resident runs at the verified virtual
+                    # alias. Ordinary KSEG boot and vector roots remain live.
+                    va, source, size = app_mapping
+                    linked = sorted(set(linked).union(text_entries(va, image[source:source+size])))
+                    spec["module_words"] = size//4
+                    spec["extra_words"] = EXTRA_LIMIT
+                else:
+                    roots = roots + spec["mapped_roots"]
+                if observed.get("pi_pages"):
+                    spec["pi_pages"] = observed["pi_pages"]
+            application = discover(app, image, app_mapping, roots=roots + spec["vectors"], modules=modules,
                                    extra_words=spec["extra_words"], overlay_targets=linked)
             spec["application"] = summary(application)
             result["application_words"] = spec["application"]["mapped_words"] + sum(
@@ -769,10 +982,12 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         args.append("--vi-scan")
     timeout = (60 if original_gpu else 20) + (steps or 0) // 4_000_000
     media = b""
-    if "sram_size" in spec:
-        save = sram.SAVES / (meta["sha256"] + ".sra")
-        original = sram.read(save)
-        media = original if original is not None else bytes(sram.SIZE)
+    if "sram_size" in spec or "eeprom_size" in spec:
+        kind, suffix, fill = ("eeprom", ".eep", 255) if "eeprom_size" in spec else ("sram", ".sra", 0)
+        size = spec[kind+"_size"]
+        save = sram.SAVES / (meta["sha256"] + suffix)
+        original = sram.read(save, size)
+        media = original if original is not None else bytes([fill])*size
     payload = media + data + imem + cart
     if checkpoint:
         identity = {k: v for k, v in spec.items() if k not in ("variants", "roots", "application")}
@@ -786,10 +1001,10 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     stop = result["execution"] = json.loads(report)
     if media:
         updated = media
-        if stop["sram_writes"]:
-            updated, pixels = pixels[:sram.SIZE], pixels[sram.SIZE:]
-        if len(updated) != sram.SIZE or hashlib.sha256(updated).hexdigest() != stop["sram_sha256"]:
-            raise ValueError("SRAM transfer verification failed")
+        if stop[kind+"_writes"]:
+            updated, pixels = pixels[:size], pixels[size:]
+        if len(updated) != size or hashlib.sha256(updated).hexdigest() != stop[kind+"_sha256"]:
+            raise ValueError(f"{kind.upper()} transfer verification failed")
     if pixels and not save_scan:
         raise ValueError("Unexpected native output")
     # A stopped process can supply evidence for a later offline build. Never
@@ -812,8 +1027,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         result["scanout"] = save_scanout(stop, pixels)
     # Diagnostic discovery passes leave personal saves alone. Interactive
     # sessions preserve completed guest writes even at an unsupported boundary.
-    if media and stop["sram_writes"] and (play or not result.get("new_mapping_for_next_preparation")):
-        sram.save(save, original, updated)
+    if media and stop[kind+"_writes"] and (play or not result.get("new_mapping_for_next_preparation")):
+        sram.save(save, original, updated, size)
     return native.returncode, result
 
 

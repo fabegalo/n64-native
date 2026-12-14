@@ -53,7 +53,7 @@ class Insn:
             if self.word in (0x42000001, 0x42000002, 0x42000008):
                 return (), 0
             if not self.word & 0x7ff:
-                if self.rs == 0 and self.rd in (0, 2, 3, 5, 9, 10, 11, 12, 13, 14):
+                if self.rs == 0 and self.rd in (0, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14):
                     return (), self.rt
                 if self.rs == 4 and self.rd in (0, 2, 3, 5, 9, 10, 11, 12, 13, 14, 28, 29):
                     return (self.rt,), 0
@@ -76,13 +76,13 @@ class Insn:
                 return (), self.rd
             if self.fn in (0x11, 0x13) and not self.word & 0x1fffc0:
                 return (self.rs,), 0
-            if self.fn in (0x18, 0x19, 0x1a, 0x1b, 0x1d, 0x1f) and not self.word & 0xffc0:
+            if self.fn in (0x18, 0x19, 0x1a, 0x1b, 0x1d, 0x1e, 0x1f) and not self.word & 0xffc0:
                 return (self.rs, self.rt), 0
             if self.fn in (4, 6, 7) and not self.word & 0x7c0:
                 return (self.rs, self.rt), self.rd
             if self.fn in (0, 2, 3, 0x38, 0x3a, 0x3b, 0x3c, 0x3e, 0x3f) and not self.rs:
                 return (self.rt,), self.rd
-            if self.fn in (0x20, 0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2a, 0x2b, 0x2d, 0x2f) and not self.word & 0x7c0:
+            if self.fn in (0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2a, 0x2b, 0x2d, 0x2f) and not self.word & 0x7c0:
                 return (self.rs, self.rt), self.rd
         if self.op == 15 and not self.rs:
             return (), self.rt
@@ -275,7 +275,7 @@ def text_entries(base, text):
 
 
 def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0,
-             include_entry=True, overlay_targets=(), linked=False):
+             include_entry=True, overlay_targets=(), linked=False, virtual_page=False):
     if type(extra_words) is not int or not 0 <= extra_words <= EXTRA_LIMIT:
         raise ValueError("Invalid extended analysis budget")
     limit = WORD_LIMIT + extra_words
@@ -287,6 +287,10 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
             if ((va | offset | size) & 3 or not 0x80000000 <= va <= 0x80000000 + RAM_SIZE - DMEM_SIZE
                     or offset < 0 or size < 4 or offset + size > len(data)):
                 raise ValueError("Invalid observed IPL3 relocation")
+    elif virtual_page:
+        if (mapping or modules or linked or entry & 4095 or len(data) != 4096 or
+                not 0 <= entry < 0x80000000):
+            raise ValueError("Invalid virtual instruction page")
     elif linked:
         # The original link address labels symbols only. Machine::enter
         # still checks the physical guest allocation on every instruction.
@@ -302,7 +306,10 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
     if len(roots) > ROOT_LIMIT + 8 or len(overlay_targets) > limit:
         raise ValueError("Invalid observed application targets")
     targets = [*roots, *overlay_targets]
-    if any(type(pc) is not int or pc & 3 or not entry <= pc < entry + len(data) for pc in targets):
+    def backed(pc):
+        return (entry <= pc < entry + len(data) or
+                (mapping and not ipl3 and mapping[0] <= pc < mapping[0]+mapping[2]))
+    if any(type(pc) is not int or pc & 3 or not backed(pc) for pc in targets):
         raise ValueError("Invalid application target address")
     pending = deque([entry, *targets] if include_entry else targets)
     blocks, covered, slots = {}, set(), set()
@@ -310,7 +317,7 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
 
     def read(pc):
         if not pc & 3 and entry <= pc < entry + len(data):
-            if modules and pc >= modules[0][0] and not any(a <= pc < a+n for a, n, _ in modules):
+            if modules and pc >= min(entry+WINDOW, modules[0][0]) and not any(a <= pc < a+n for a, n, _ in modules):
                 return None
             return Insn(pc, struct.unpack_from(">I", data, pc - entry)[0])
         if mapping and not pc & 3 and mapping[0] <= pc < mapping[0] + mapping[2]:

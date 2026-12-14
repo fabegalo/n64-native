@@ -352,6 +352,74 @@ class Discovery(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mips.mapped_window(ENTRY, 12, bad)
 
+    def test_concurrent_native_publication(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(aot, "CACHE", Path(tmp)):
+            source = Path(tmp)/"unit.cpp"
+            source.write_text("void f() {}")
+            rename = Path.rename
+
+            def publish(stage, folder):
+                rename(stage, folder)
+                raise FileExistsError()
+
+            def compile_object(cmd, **kwargs):
+                path = Path(cmd[-1][3:] if aot.WIN else cmd[-1])
+                path.write_bytes(b"native")
+                return aot.subprocess.CompletedProcess(cmd, 0)
+
+            with patch.object(Path, "rename", publish), patch.object(aot.subprocess, "run", compile_object):
+                args = ("cc", {"code": {}}, source, [], [], 1)
+                obj = aot.native_unit(*args)
+                self.assertEqual(obj.read_bytes(), b"native")
+                obj.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "Damaged native unit"):
+                    aot.native_unit(*args)
+
+    def test_raw_pi_transfer_identity_and_gap(self):
+        code = struct.pack(">2I", 0x2402002a, 13)
+        cart = struct.pack(">I", 13).ljust(mips.WINDOW, bytes(1)) + code
+        base = ENTRY + mips.WINDOW + 256
+        digest = hashlib.sha256(code).hexdigest()
+        stop = dict(reason="unprepared physical code", application_start=1, pc=hex(base),
+                    raw_load=[base, mips.WINDOW, len(code), digest],
+                    dma_sources=[[mips.WINDOW, len(cart)]])
+        data = bytes(8) + struct.pack(">I", ENTRY)
+        for bad in (dict(dma_sources=[]), dict(pc=hex(base-4))):
+            self.assertFalse(aot.boot_evidence({**stop, **bad}, data, {}, True, mips.WINDOW, cart))
+        observed = {}
+        self.assertTrue(aot.boot_evidence(stop, data, observed, True, mips.WINDOW, cart))
+        image, modules = aot.module_image(ENTRY, cart, [], observed["raw_modules"])
+        blocks = mips.discover(ENTRY, image, modules=modules, roots=[base])
+        self.assertIn(base, blocks)
+        self.assertNotIn(base-4, blocks)
+        with self.assertRaisesRegex(ValueError, "module identity"):
+            aot.module_image(ENTRY, cart[:-1]+bytes(1), [], observed["raw_modules"])
+
+    def test_pi_page_requires_complete_identity(self):
+        cart = bytes(4096)
+        data = bytes(8)+struct.pack(">I", ENTRY)
+        stop = dict(reason="unprepared physical code", pc="0x6004", detail="0x4004",
+                    application_start=1, fetch_page=[0x6000, 0x4000, 4096],
+                    pi_page=[0, hashlib.sha256(cart).hexdigest()])
+        observed = dict(app_page=[0x2000, 0, 4096])
+        for bad in (dict(pc="0x6008"), dict(pi_page=[0, "f"*64]), dict(detail="0x4008")):
+            self.assertFalse(aot.boot_evidence({**stop, **bad}, data, observed, True, len(cart), cart))
+        self.assertTrue(aot.boot_evidence(stop, data, observed, True, len(cart), cart))
+        self.assertFalse(aot.boot_evidence(stop, data, observed, True, len(cart), cart))
+
+    def test_boot_alias_requires_matching_live_bytes_and_address(self):
+        cart = struct.pack(">4I", 0, 13, 0, 0)
+        data = bytes(8) + struct.pack(">I", ENTRY)
+        stop = dict(reason="unprepared physical code", application_start=1, pc="0x2404",
+                    detail="0x404", fetch_page=[0x2000, 0, 4096], copy_bytes=12,
+                    copy_sha256=hashlib.sha256(cart[4:]).hexdigest())
+        for bad in (dict(pc="0x2408"), dict(copy_sha256="0"*64), dict(detail="0x408")):
+            self.assertFalse(aot.boot_evidence({**stop, **bad}, data, {}, True, len(cart), cart))
+        observed = {}
+        self.assertTrue(aot.boot_evidence(stop, data, observed, True, len(cart), cart))
+        self.assertEqual(observed, dict(app_page=[0x2000, 0, 4096], mapped_roots=[0x2404]))
+        self.assertFalse(aot.boot_evidence(stop, data, observed, True, len(cart), cart))
+
     def test_extend_only_an_executed_boundary(self):
         data = struct.pack(">4I", 0, 0x10000001, 0, 13)
         with patch.object(mips, "WORD_LIMIT", 2):

@@ -98,6 +98,10 @@ struct Machine : recomp_context, Memory {
         std::vector<uint8_t> code;
         bool identity_valid = false;
         std::optional<uint32_t> first_word;
+        // A raw PI image has no known text boundary and may hold its own
+        // data. Only its fetched words bind; enter() compares every fetch.
+        // A text overlay binds every byte of its verified text.
+        bool retained = false, holds_data = false;
     };
     std::vector<Module> modules;
     std::vector<Module> variants;
@@ -113,7 +117,7 @@ struct Machine : recomp_context, Memory {
     bool enter_span(uint32_t address, unsigned count, uint32_t reads, uint32_t completed, uint32_t last);
     uint64_t module_start = 0;
     uint32_t modules_checked = 0;
-    struct Source { uint32_t begin, end; };
+    struct Source { uint32_t begin, end, destination; };
     std::array<Source, 16> dma_sources{};
     uint32_t source_count = 0;
     std::array<uint32_t, 14> vi{};
@@ -138,7 +142,8 @@ struct Machine : recomp_context, Memory {
     Entry latch;
     bool unknown_asid = false;
     Field index_register, count_write, compare, software_interrupts;
-    Field fcsr, epc;
+    Field fcsr, epc, bad_vaddr;
+    uint32_t vector_base = 0x80000180;
     uint32_t vector_source = 0, cause = 0, fp_faults = 0, interrupts_taken = 0, returns = 0;
     bool in_slot = false;
     uint64_t fp_known = 0;
@@ -174,12 +179,16 @@ struct Machine : recomp_context, Memory {
 #ifdef N64_ORIGINAL_GPU
         if (dp_queue.conflict(offset)) flush_dp();
 #endif
-        if (running_variant && 0x80000000u + offset - running_variant->base < running_variant->size)
+        const bool fetched = flags[offset & ~3u] & executed;
+        if (running_variant && 0x80000000u + offset - running_variant->base < running_variant->size &&
+            (fetched || !running_variant->holds_data))
             halt("write to executing overlay", offset);
         if (flags[offset] & variant_byte)
             for (auto& variant : variants)
-                if (0x80000000u + offset - variant.base < variant.size)
-                    variant.identity_valid = false;
+                if (0x80000000u + offset - variant.base < variant.size) {
+                    if (fetched || !variant.holds_data) variant.identity_valid = false;
+                    else variant.retained |= variant.identity_valid;
+                }
         if (!(flags[offset] & code)) return;
         if (offset < ram_size) ++generations[offset/code_page];
         const uint32_t word = offset & ~3u;
@@ -344,12 +353,19 @@ struct Machine : recomp_context, Memory {
     bool match_task(unsigned id, unsigned start, std::initializer_list<uint32_t> words) {
         if (sp.image_base[sp.pc/4] != start || sp.image_end[sp.pc/4] != start + 4*words.size())
             return false;
+        // A DMA can include mutable data after the microcode. Bind only
+        // identical words from this transfer. A changed word stays unbound
+        // until its own fetch finds an exact offline translation.
+        if (sp.pc < start || sp.pc >= start + 4*words.size() ||
+            sp_fetch(sp.pc) != words.begin()[(sp.pc-start)/4]) return false;
         auto address = start;
         for (auto word : words) {
-            if (sp_fetch(address) != word) return false;
+            const auto i = address/4;
+            if (!sp.variant[i] && sp.image_base[i] == start &&
+                sp.image_end[i] == start + 4*words.size() && sp_fetch(address) == word)
+                sp.variant[i] = uint8_t(id);
             address += 4;
         }
-        std::fill_n(sp.variant.begin() + start/4, words.size(), uint8_t(id));
         ++sp.image_matches;
         return true;
     }
@@ -473,7 +489,9 @@ struct Machine : recomp_context, Memory {
             if (dp_current != dp_end) submit_dp();
             break;
         case 11:
-            if (value & ~0x243u) halt("unsupported DP control", value);
+            // CMD and PIPE counter clears are idempotent in the synchronous
+            // command consumer. Counter reads still require a timing model.
+            if (value & ~0x3c3u) halt("unsupported DP control", value);
             if (value & 1) dp_xbus = false;
             if (value & 2) dp_xbus = true;
             if (value & 0x40) dp_tmem_busy = 0;
@@ -525,14 +543,16 @@ struct Machine : recomp_context, Memory {
              | (timer_pending.value_or(false) ? 0x8000u : 0u);
     }
 
-    [[noreturn]] void exception(uint32_t reason) {
+    [[noreturn]] void exception(uint32_t reason, bool refill = false) {
         if (!app_started || (status_reg & 0x400006)) halt("unsupported exception state", status_reg);
         epc = pc - (in_slot ? 4 : 0);
         cause = reason | (in_slot ? 0x80000000u : 0u);
         status_reg |= 2;
         started = in_slot = false; // The interrupted instruction did not retire.
-        if (reason) ++fp_faults;
-        else ++interrupts_taken;
+        if (!reason) ++interrupts_taken;
+        else if ((reason & 0x7c) == (11u << 2)) ++fp_faults;
+        pending = 0;
+        vector_base = refill ? 0x80000000 : 0x80000180;
         throw ExceptionVector{};
     }
 
@@ -543,25 +563,33 @@ struct Machine : recomp_context, Memory {
     uint32_t select_vector(std::initializer_list<uint32_t> candidates) {
         // Only reuse a position-independent, non-linking 16-byte trampoline
         // when the guest has actually installed those exact instructions.
-        observe(0x180, 16);
-        for (unsigned i = 0; i < 16; ++i) require_byte(0x180 + i);
+        const auto at = vector_base - 0x80000000u;
+        observe(at, 16);
+        for (unsigned i = 0; i < 16; ++i) require_byte(at + i);
         for (auto candidate : candidates) {
             const auto source = cartridge.begin() + dmem_size + (candidate - app_entry);
-            if (matches_bytes(0x180, &*source, 16))
+            if (matches_bytes(at, &*source, 16))
                 return vector_source = candidate;
         }
-        halt("unprepared exception vector", 0x80000180);
+        halt("unprepared exception vector", vector_base);
     }
 
     unsigned select_variant(uint32_t address) {
         running_variant = nullptr;
         if (!app_started) return 0;
-        unsigned selected = 0;
+        unsigned selected = 0, kept = 0;
         bool covered = false;
         for (unsigned i = 0; i < variants.size(); ++i) {
             auto& m = variants[i];
             if (address - m.base >= m.size) continue;
             covered = true;
+            if (m.identity_valid && m.retained) {
+                // Its unfetched bytes changed. A complete match below is
+                // stronger evidence; otherwise only the fetched code binds.
+                if (kept) halt("ambiguous overlay identity", address);
+                kept = i+1;
+                continue;
+            }
             if (m.identity_valid) {
                 if (selected) halt("ambiguous overlay identity", address);
                 running_variant = &m;
@@ -595,7 +623,16 @@ struct Machine : recomp_context, Memory {
             }
             running_variant = &m;
             m.identity_valid = true;
+            m.retained = false;
             selected = i+1;
+        }
+        if (kept) {
+            if (selected) {
+                variants[kept-1].identity_valid = variants[kept-1].retained = false;
+            } else {
+                running_variant = &variants[kept-1];
+                selected = kept;
+            }
         }
         if (covered && !selected) halt("unresolved native target", address);
         return selected;
@@ -686,6 +723,7 @@ struct Machine : recomp_context, Memory {
         if (rd == 2) return optional_word(latch.even);
         if (rd == 3) return optional_word(latch.odd);
         if (rd == 5) return optional_word(latch.mask);
+        if (rd == 8) return optional_word(bad_vaddr);
         if (rd == 9 && count_write) return gpr(int32_t(*count_write + (retired-count_epoch)/2));
         if (rd == 10) {
             if (unknown_asid) pending_bytes = 14;
@@ -913,7 +951,9 @@ struct Machine : recomp_context, Memory {
         Field found;
         for (uint32_t i = 0; i < tlb.size(); ++i) {
             const auto& item = tlb[i];
-            if (!item.hi) halt("unknown TLB probe entry", i);
+            // Cold boot has no installed translations. A TLBWI with V=0
+            // still installs a tag and must remain visible to TLBP.
+            if (!item.hi) continue;
             if (!matches(item, *latch.hi)) continue;
             if (found) halt("ambiguous TLB probe", *latch.hi);
             found = i;
@@ -921,25 +961,34 @@ struct Machine : recomp_context, Memory {
         index_register = found.value_or(0x80000000u);
     }
 
-    uint32_t physical(uint32_t va, bool store, uint32_t* page_size = nullptr) const {
+    [[noreturn]] void tlb_fault(uint32_t va, unsigned code, bool refill, const char* diagnostic) {
+        // Only the 32-bit, non-nested cartridge exception path is implemented.
+        if (!app_started || (status_reg & 0x4000e6)) halt(diagnostic, va);
+        bad_vaddr = va;
+        unknown_asid |= !latch.hi;
+        latch.hi = (va & 0xffffe000u) | (latch.hi.value_or(0) & 255);
+        exception(code << 2, refill);
+    }
+
+    uint32_t physical(uint32_t va, bool store, uint32_t* page_size = nullptr) {
         if (va >= 0x80000000u && va < 0xc0000000u)
             return va & 0x1fffffffu;
         Field result;
         for (const auto& item : tlb) {
             if (!item.hi) continue;
-            const auto pair = *item.mask | 0x1fffu;
             if (!matches(item, va)) continue;
+            const auto pair = *item.mask | 0x1fffu;
             const auto size = (pair + 1) / 2;
             if (!std::has_single_bit(size) || std::countr_zero(size) % 2)
                 halt("unsupported PageMask", *item.mask);
             const auto lo = va & size ? *item.odd : *item.even;
-            if (!(lo & 2)) halt("invalid TLB entry", va);
-            if (store && !(lo & 4)) halt("TLB modification", va);
+            if (!(lo & 2)) tlb_fault(va, store ? 3 : 2, false, "invalid TLB entry");
+            if (store && !(lo & 4)) tlb_fault(va, 1, false, "TLB modification");
             if (result) halt("ambiguous TLB translation", va);
             result = ((lo >> 6 << 12) & ~(size - 1)) | (va & (size - 1));
             if (page_size) *page_size = size;
         }
-        if (!result) halt("unresolved TLB address", va);
+        if (!result) tlb_fault(va, store ? 3 : 2, true, "unresolved TLB address");
         return *result;
     }
 
@@ -948,7 +997,7 @@ struct Machine : recomp_context, Memory {
         halt("unprepared physical code", pa);
     }
 
-    gpr check_add(gpr left, int32_t right) const {
+    gpr check_add(gpr left, int64_t right) const {
         const int64_t result = int64_t(int32_t(left)) + right;
         if (result > INT32_MAX || result < INT32_MIN)
             halt("integer overflow");
@@ -958,6 +1007,9 @@ struct Machine : recomp_context, Memory {
     void load(uint32_t entry, uint32_t size, uint32_t extra, const char* expected) {
         const bool ipl3 = entry == 0xa4000040;
         boot = ipl3;
+        // Memory's allocation is zero-initialized. Only cold boot supplies
+        // initial data for installed RAM. No byte is code or DMA output yet.
+        if (ipl3) std::fill_n(flags.begin(), ram_size, present);
         const auto start = ipl3 ? ram_size : entry - 0x80000000u;
         if (ipl3 ? (size != dmem_size && size != dmem_size + 0x648 && size != dmem_size + 0x64c)
                  : (start >= ram_size || size > ram_size - start))
@@ -1026,7 +1078,7 @@ struct Machine : recomp_context, Memory {
 
     void complete_si() {
         if (si.reading) {
-            if (const auto* error = si.commands(true)) halt(error, si.dram);
+            if (const auto* error = si.commands(true, retired)) halt(error, si.dram);
             for (unsigned i = 0; i < si.pif.size(); ++i) check_store(si.dram + i);
             write_bytes(si.dram, si.pif);
             for (unsigned i = 0; i < si.pif.size(); ++i) mark_byte(si.dram + i, present | written);
@@ -1075,8 +1127,9 @@ struct Machine : recomp_context, Memory {
         if (!pi.media && app_started && offset >= dmem_size) {
             const auto pos = offset - dmem_size;
             auto& last = dma_sources[(source_count-1) % dma_sources.size()];
-            if (source_count && last.end == pos) last.end += pi.length;
-            else dma_sources[source_count++ % dma_sources.size()] = {pos, pos + pi.length};
+            if (source_count && last.end == pos && last.destination + pos-last.begin == pi.dram)
+                last.end += pi.length;
+            else dma_sources[source_count++ % dma_sources.size()] = {pos, pos + pi.length, pi.dram};
         }
         if (pi.to_cart) {
             observe(pi.dram, pi.length);
@@ -1138,7 +1191,7 @@ struct Machine : recomp_context, Memory {
         relocated.assign(first, first + size);
     }
 
-    uint32_t translate(gpr address, unsigned width, bool store) const {
+    uint32_t translate(gpr address, unsigned width, bool store) {
         const uint32_t va = uint32_t(address);
         if (address != gpr(int32_t(va)))
             halt("unsupported 64-bit address", va);
@@ -1149,6 +1202,7 @@ struct Machine : recomp_context, Memory {
             return pa;
         if (pa >= sp_base && pa < sp_base + 2 * dmem_size)
             return ram_size + (pa - sp_base);
+        if (width == 4 && pa >= 0x04100000 && pa <= 0x0410001c) return pa;
         if (width == 4 && ((pa >= 0x04040000 && pa <= 0x0404001c) || pa == 0x04080000)) return pa;
         // With the 4 MiB board profile no RDRAM chip selects this bank. Keep
         // the bus result distinct from both uninitialised RAM and SP storage.
@@ -1158,6 +1212,7 @@ struct Machine : recomp_context, Memory {
         if (width == 4 && pa >= 0x04600000 && pa <= 0x04600030) return pa;
         if (!store && width == 4 && pa >= 0x06000000 && pa < 0x08000000) return pa;
         if (!store && width == 4 && pa >= 0x10000000 && pa < 0x1fc00000) return pa;
+        if (!store && width == 4 && pa >= 0x1fd00000 && pa < 0x20000000) return pa;
         if (width == 4 && (pa == 0x04800018 || pa == 0x04800000 ||
                            (store && (pa == 0x04800004 || pa == 0x04800010)))) return pa;
         if (width == 4 && pa == 0x1fc007fc) return pa;
@@ -1210,6 +1265,9 @@ struct Machine : recomp_context, Memory {
             pending_bytes = 0;
             return 0;
         }
+        // PI domain 1, address 3. On this cartridge-only board no device
+        // drives either halfword after the address phase.
+        if (pa >= 0x1fd00000 && pa < 0x20000000) return T((pa & 0xffffu) * 0x10001u);
         if (pa >= 0x10000000) {
             const uint32_t i = pa - 0x10000000;
             if (i + 4 > cartridge.size()) halt("outside cartridge window", pa);
@@ -1219,6 +1277,7 @@ struct Machine : recomp_context, Memory {
         if (pa == 0x04800000) return T(si.dram);
         if (pa == 0x04800018) return T(si.status());
         if (pa >= 0x04600000 && pa <= 0x04600030) return T(pi_read(pa));
+        if (pa >= 0x04100000 && pa <= 0x0410001c) return T(sp_read(8 + (pa - 0x04100000) / 4));
         if (pa == 0x04080000) return T(sp.pc);
         if (pa >= 0x04040000 && pa <= 0x0404001c) return T(sp_read((pa - 0x04040000) / 4));
         if (pa >= 0x03f00000 && pa < 0x03f80000) {
@@ -1332,6 +1391,10 @@ struct Machine : recomp_context, Memory {
             }
             if (pa >= 0x04500000 && pa <= 0x04500014) {
                 ai_write(pa, uint32_t(value));
+                return;
+            }
+            if (pa >= 0x04100000 && pa <= 0x0410001c) {
+                sp_write(8 + (pa - 0x04100000) / 4, uint32_t(value));
                 return;
             }
             if (pa == 0x04080000) {
@@ -1458,6 +1521,12 @@ struct Machine : recomp_context, Memory {
         std::cout << ",\"absent_reads\":" << absent_reads << ",\"absent_writes\":" << absent_writes
                   << ",\"opaque_loads\":" << opaque_loads << ",\"cp0_status\":" << status_reg;
         if (fcsr) std::cout << ",\"fcsr\":" << *fcsr;
+        if (si.eeprom.installed) {
+            Sha256 hash;
+            hash.update(si.eeprom.bytes);
+            std::cout << ",\"eeprom_reads\":" << si.eeprom.reads << ",\"eeprom_writes\":" << si.eeprom.writes
+                      << ",\"eeprom_sha256\":\"" << hash.finish() << '"';
+        }
         if (!sram.empty()) {
             Sha256 hash;
             hash.update(sram);
@@ -1513,6 +1582,22 @@ struct Machine : recomp_context, Memory {
                 std::cout << '[' << dma_sources[i].begin << ',' << dma_sources[i].end << ']';
             }
             std::cout << ']';
+            // Only expose an extent when an entire PI transfer still
+            // matches the original cartridge, including the observed fetch.
+            for (unsigned i = 0; i < std::min<size_t>(source_count, dma_sources.size()); ++i) {
+                const auto& src = dma_sources[(source_count-1-i) % dma_sources.size()];
+                const auto length = src.end-src.begin;
+                if (target-src.destination >= length) continue;
+                if (length <= 1024*1024 && src.destination <= ram_size-length &&
+                    uint64_t(dmem_size)+src.end <= cartridge.size() &&
+                    matches_bytes(src.destination, cartridge.data()+dmem_size+src.begin, length)) {
+                    Sha256 raw;
+                    raw.update(std::span(cartridge).subspan(dmem_size+src.begin, length));
+                    std::cout << ",\"raw_load\":[" << 0x80000000u+src.destination << ',' << src.begin
+                              << ',' << length << ",\"" << raw.finish() << "\"]";
+                }
+                break;
+            }
             if (indirect) {
                 // Private, bounded observation for recovering relocation fields.
                 // Never expose it in diagnostic JSON or install bytes into RAM.
@@ -1534,7 +1619,9 @@ struct Machine : recomp_context, Memory {
                   << ",\"rsp_pc\":" << sp.pc << ",\"rsp_break\":" << (sp.broken ? "true" : "false");
         if (app_started) std::cout << ",\"task_instructions\":" << sp.task_instructions
                                    << ",\"task_loads\":" << sp.image_matches;
-        if (std::string_view(stop.reason) == "unprepared RSP task" && !sp.dma.remaining) {
+        // An in-flight DMEM transfer cannot change the fetched IMEM task.
+        if (std::string_view(stop.reason) == "unprepared RSP task" &&
+            (!sp.dma.remaining || sp.dma.to_ram || sp.dma.local < dmem_size)) {
             const auto begin = sp.image_base[sp.pc/4], end = sp.image_end[sp.pc/4];
             const auto imem = flags.begin() + ram_size + dmem_size;
             if (std::all_of(imem + begin, imem + end, [](auto f) { return f & present; })) {
@@ -1559,6 +1646,24 @@ struct Machine : recomp_context, Memory {
             std::cout << ']';
         }
         if (std::string_view(stop.reason) == "unprepared physical code" && stop.detail < ram_size) {
+            // A refill can map a separate PI load, outside the initial
+            // cartridge window. Require a complete, still-identical page.
+            if (fetch_size == code_page && pc < 0x80000000u) {
+                const auto base = stop.detail & ~(code_page-1);
+                for (unsigned i = 0; i < std::min<size_t>(source_count, dma_sources.size()); ++i) {
+                    const auto& src = dma_sources[(source_count-1-i) % dma_sources.size()];
+                    if (src.destination >= base+code_page || src.destination+src.end-src.begin <= base) continue;
+                    const auto source = src.begin + base-src.destination;
+                    if (src.destination <= base && source+code_page <= src.end &&
+                        dmem_size+src.end <= cartridge.size() &&
+                        matches_bytes(base, cartridge.data()+dmem_size+source, code_page)) {
+                        Sha256 digest;
+                        digest.update(std::span(cartridge).subspan(dmem_size+source, code_page));
+                        std::cout << ",\"pi_page\":[" << source << ",\"" << digest.finish() << "\"]";
+                    }
+                    break;
+                }
+            }
             uint32_t end = stop.detail;
             while (end < ram_size && end - stop.detail < dmem_size && flags[end] & written) ++end;
             if (end > stop.detail) {

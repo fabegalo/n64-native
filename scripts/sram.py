@@ -1,4 +1,4 @@
-"""Raw PI cartridge media. No guest path or title string selects a host file."""
+"""Atomic raw cartridge saves selected by verified board identity."""
 import os
 from pathlib import Path
 import tempfile
@@ -9,23 +9,29 @@ SAVES = ROOT / ".local/saves"
 SIZE = 32768
 # Hardware identity evidence in docs/architecture.md. No implicit save type.
 BOARDS = {"49acd3885f13b0730119b78fb970911cc8aba614fe383368015c21565983368d"}
+EEPROM_SIZE = 512
+EEPROM_BOARDS = {
+    "17ce077343c6133f8c9f2d6d6d9a4ab62c8cd2aa57c40aea1f490b4c8bb21d91",
+    "385bcf1901ed12fb1152f3c227d1968cc54ae41e8566da66695df71af40a573f",
+}
 
 
-def read(path):
-    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size != SIZE)):
-        raise ValueError("Invalid SRAM file")
+def read(path, size=SIZE):
+    kind = "EEPROM" if size == EEPROM_SIZE else "SRAM"
+    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_size != size)):
+        raise ValueError(f"Invalid {kind} file")
     if not path.exists():
         return None
     with path.open("rb") as stream:
-        data = stream.read(SIZE+1)
-    if len(data) != SIZE:
-        raise ValueError("Invalid SRAM extent")
+        data = stream.read(size+1)
+    if len(data) != size:
+        raise ValueError(f"Invalid {kind} extent")
     return data
 
 
-def save(path: Path, original, data):
-    if len(data) != SIZE:
-        raise ValueError("Incomplete SRAM transfer")
+def save(path: Path, original, data, size=SIZE):
+    if size not in (SIZE, EEPROM_SIZE) or len(data) != size:
+        raise ValueError("Incomplete cartridge save transfer")
     if original == data:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,8 +45,8 @@ def save(path: Path, original, data):
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if read(path) != original:
-                raise ValueError("SRAM changed during execution")
+            if read(path, size) != original:
+                raise ValueError("Cartridge save changed during execution")
             staged.replace(path)
     finally:
         lock.unlink()

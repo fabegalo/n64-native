@@ -246,7 +246,7 @@ def generated_code(work, files, image, hooks, cache):
 
 def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,
              application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag="", cache=None,
-             plans=None, relocations=None):
+             plans=None, relocations=None, app_mapping=None, pi_pages=(), raw_images=()):
     origin = entry if relocations is not None else None
     fixups = relocations or {}
     resume_pc = ("MACHINE.resume_pc" if origin is None else
@@ -259,7 +259,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             return f"int16_t(RELOC_LO16(0, {fixups[ins.pc][1]-entry}u))"
         return signed(ins.imm)
     skip = HEADER_SIZE if entry == IPL3_ENTRY else 0
-    funcs, hooks, cases, protection = [[], [], []], [], [], []
+    funcs, hooks, cases, protection = [[], [], [], []], [], [], []
     app = None
     if application:
         app = int.from_bytes(data[8:12], "big")
@@ -280,6 +280,14 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     def mapped(pc):
         return bool(mapping and va <= pc < va + length)
 
+    if app_mapping:
+        alias, source, extent = app_mapping
+        protection.append(f"state.mapped_start = {alias}u; state.mapped_size = {extent}u; "
+                          f"state.mapped_physical = {app - 0x80000000 + source}u;")
+
+    def aliased(pc):
+        return app_mapping and alias <= pc < alias + app_mapping[2]
+
     def in_app(pc):
         return app is not None and app <= pc < app + len(image)
 
@@ -291,7 +299,8 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 raise ValueError("Unexpected overlapping scalar span")
             return f"{name}(state.ram.data(), ctx);"
         emitted.add(start)
-        funcs[2 if in_app(start) else mapped(start)].append(f'{{name="{name}",vram={start},size={len(instructions)*4}}}')
+        section_index = 3 if aliased(start) else 2 if in_app(start) else mapped(start)
+        funcs[section_index].append(f'{{name="{name}",vram={start},size={len(instructions)*4}}}')
         groups = register_spans(instructions) if not tag and len(instructions) >= 3 else {}
         for ins in instructions:
             guard = enter(ins.pc, *ins.operands())
@@ -305,7 +314,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 guard = enter(ins.pc, (), ins.rt) + f" MACHINE.mask_source({ins.rs}, {ins.imm});"
             if ins.op == 0 and ins.fn == 0x25 and ins.rs and ins.rt:
                 guard = enter(ins.pc, (), ins.rd) + f" MACHINE.or_sources({ins.rs}, {ins.rt});"
-            if ins.op == 0 and ins.fn == 0x25 and not (ins.rs and ins.rt):
+            if ins.op == 0 and ins.fn in (0x21, 0x25, 0x2d) and not (ins.rs and ins.rt):
                 guard = enter(ins.pc, (), ins.rd) + f" MACHINE.move_source({ins.rs or ins.rt});"
             if ins.pc in groups:
                 guard = groups[ins.pc] + "if (!grouped) { " + guard + " }"
@@ -336,10 +345,10 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 parts.append(f"if ({resume_pc} <= {last}u) {{")
         for ins in instructions:
             reads, dest = ins.operands()
-            add = ins.op == 0 and ins.fn == 0x20
+            add = ins.op == 0 and ins.fn in (0x20, 0x22)
             # Upstream stack analysis assumes a nonnegative, word-aligned frame offset.
             stack = ins.rs == 29 and ins.op in (35, 43) and (signed(ins.imm) < 0 or ins.imm % 4)
-            hilo = ins.op == 0 and ins.fn in (0x10, 0x11, 0x12, 0x13, 0x18, 0x19, 0x1a, 0x1b, 0x1d, 0x1f)
+            hilo = ins.op == 0 and ins.fn in (0x10, 0x11, 0x12, 0x13, 0x18, 0x19, 0x1a, 0x1b, 0x1d, 0x1e, 0x1f)
             if (not add and not stack and not hilo and ins.op not in (16, 17, 34, 38, 42, 46, 47, 49, 53, 55, 57, 61, 63)
                     and (dest or not ins.word or ins.op in (40, 41, 43))):
                 run.append(ins)
@@ -367,6 +376,11 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                     typ = "int32_t" if ins.fn == 0x18 else "uint32_t"
                     parts.append(f"{{ gpr p = gpr({typ}(ctx->r{ins.rs})) * {typ}(ctx->r{ins.rt}); "
                                  "ctx->hi = gpr(int32_t(p >> 32)); ctx->lo = gpr(int32_t(p)); }")
+                elif ins.fn == 0x1e:
+                    # INT64_MIN / -1 leaves LO = INT64_MIN and HI = 0.
+                    parts.append(f'if (!ctx->r{ins.rt}) MACHINE.halt("zero divisor");')
+                    parts.append(f"{{ int64_t q, r; DDIV(int64_t(ctx->r{ins.rs}), int64_t(ctx->r{ins.rt}), &q, &r); "
+                                 "ctx->lo = gpr(q); ctx->hi = gpr(r); }")
                 else:
                     op = "DMULTU" if ins.fn == 0x1d else "DDIVU"
                     if op == "DDIVU":
@@ -390,7 +404,10 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             if add:
                 parts.append(enter(ins.pc, reads, dest))
                 assign = f"ctx->r{dest} = " if dest else ""
-                parts.append(f"{assign}MACHINE.check_add(ctx->r{ins.rs}, int32_t(ctx->r{ins.rt}));")
+                right = f"int32_t(ctx->r{ins.rt})"
+                if ins.fn == 0x22:
+                    right = f"-int64_t({right})"
+                parts.append(f"{assign}MACHINE.check_add(ctx->r{ins.rs}, {right});")
                 continue
             if ins.op == 16:
                 parts.append(enter(ins.pc, (), dest))
@@ -484,6 +501,11 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         elif block.control:
             extent += 8
             cases.extend(transfer(block, span([block.slot]), origin, fixups))
+        elif (tag and entry < 0x80000000 and block.stop == "target outside aligned initial load"
+              and block.end == entry + len(data)):
+            # A sequential fallthrough can enter another prepared page.
+            # Return before entering it so its fetch retires only once.
+            cases.append(f"return {block.end}u;")
         elif block.stop:
             if not block.end & 3 and (entry <= block.end < entry + len(data) - skip or mapped(block.end)):
                 extent += 4
@@ -494,7 +516,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 cases.append(f'MACHINE.halt("{block.stop}");')
         else:
             cases.append(f"next = {guest(block.end, origin)};")
-        if extent and not in_app(block.start) and not (skip and mapped(block.start)):
+        if extent and not in_app(block.start) and not aliased(block.start) and not (skip and mapped(block.start)):
             address = entry + offset + block.start - va if mapped(block.start) else block.start
             protection.append(f"state.protect(0x{address:08x}u, {extent});")
         cases.append("}" if block.stop else "return next; }")
@@ -516,6 +538,8 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         symbols += section("mapped", va, offset + skip, length, funcs[1])
     if funcs[2]:
         symbols += section("application", app, len(data), len(image), funcs[2])
+    if funcs[3]:
+        symbols += section("application_alias", alias, len(data)+source, app_mapping[2], funcs[3])
     # The generator opens its next file as soon as it reaches the count.
     # Keep every scalar span of this image in the checked translation unit.
     per_file = sum(map(len, funcs)) + 1
@@ -546,9 +570,22 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                        'if (!(next & 3) && it != std::begin(ranges) && next <= (--it)->end) {',
                        f'    state.resume_pc = {loaded("next")}; next = {loaded("it->start")}; continue;',
                        '}'])
+    if app and app > 0x80000400:
+        # A title may DMA a separate executable below the initial image.
+        # Fetch it through the normal bus and expose its verified PI source.
+        resume.append(f"if (state.app_started && next >= 0x80000400u && next < {app}u && !(next & 3)) "
+                      "{ state.enter(next, 0, 0); state.unprepared(); }")
     resume.append(f'state.halt("unresolved native target", {loaded("next")});')
     lower = (app + len(image) + 3) & ~3 if plans else None
     dispatch = native_dispatch(blocks, tag, entry, len(data)-skip, origin is not None, lower)
+    if app_mapping:
+        # Leave the resident dispatcher before executing a refill page.
+        # An unobserved address still takes a real instruction fetch and
+        # can raise a guest TLB exception before offline discovery.
+        dispatch.insert(dispatch.index("for (;;) {")+1,
+                        f"if (state.app_started && next < 0x80000000u && next - {alias}u >= {app_mapping[2]}u) {{ "
+                        "if (state.loaded_module(next)) return next; "
+                        "state.enter(next, 0, 0); state.unprepared(); }")
     if tag:
         macros = []
         if origin is not None:
@@ -569,6 +606,31 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     units = [core, rsp]
     declarations = ['uint32_t cpu_dispatch(n64::Machine&, uint32_t);']
     select, catalog, recover = [], [], []
+    if pi_pages:
+        from mips import discover, text_entries, ROOT_LIMIT
+        if len(pi_pages) > ROOT_LIMIT or not app_mapping:
+            raise ValueError("Invalid PI page inventory")
+        registered = set()
+        for base, source, digest in sorted(pi_pages, reverse=True):
+            text = cart[source:source+4096]
+            if (source < 0 or base in registered or not (base+4096 <= alias or base >= alias+app_mapping[2])
+                    or hashlib.sha256(text).hexdigest() != digest):
+                raise ValueError("Invalid PI page identity")
+            graph = discover(base, text, virtual_page=True, overlay_targets=text_entries(base, text))
+            registered.add(base)
+            name = f"page_{base:08x}_"
+            folder = work/name
+            folder.mkdir()
+            translated = generate(folder, base, text, graph, tag=name, cache=cache)
+            unit = work/(name+".cpp")
+            unit.write_text("\n".join(['#include "machine.hpp"', *translated]), encoding="ascii")
+            units.append(unit)
+            declarations.append(f'uint32_t {name}dispatch(n64::Machine&, uint32_t);')
+            protection.append(f'{{ auto first = state.cartridge.begin()+state.dmem_size+{source}u; '
+                              f'state.modules.insert(state.modules.begin(), n64::Machine::Module{{{base}u, '
+                              f'4096u, "{digest}", std::vector<uint8_t>(first, first+4096)}}); }}')
+            select.append(f'if (state.app_started && next - {base}u < 4096u) {{ '
+                          f'next = {name}dispatch(state, next); continue; }}')
     if variants or plans:
         anchors = search_anchors(plans or {})
         select.append('switch (state.select_variant(next)) {')
@@ -581,7 +643,10 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 _, text, _, graph = variants[i-1]
                 name = f"overlay_{base:08x}_{digest}_"
                 prefix = int.from_bytes(text[:4], "big")
-                protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}", {{}}, false, {prefix}u}});')
+                # A whole raw PI image may include data after its code.
+                data = "true" if (base, digest) in raw_images else "false"
+                protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}", {{}}, false, '
+                                  f'{prefix}u, false, {data}}});')
             if plans and (base, digest) in plans:
                 base, text, graph, reloc, checks, key = plans[base, digest]
                 name = f"linked_{key}_"

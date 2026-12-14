@@ -14,6 +14,12 @@ struct Serial {
     };
     std::array<Port, 4> ports{{{true}, {}, {}, {}}};
     std::array<uint8_t, 64> pif{};
+    struct Eeprom {
+        std::array<uint8_t, 512> bytes{};
+        bool installed = false;
+        uint64_t ready = 0;
+        uint32_t reads = 0, writes = 0;
+    } eeprom;
     bool configured = false, reading = false, interrupt = false;
     uint32_t dram = 0, remaining = 0, transfers = 0, polls = 0, identities = 0;
 
@@ -27,7 +33,7 @@ struct Serial {
 
     // Validate the whole command list before updating any reply. Byte 63
     // holds the PIF control flags and cannot belong to a packet.
-    const char* commands(bool reply) {
+    const char* commands(bool reply, uint64_t now = 0) {
         unsigned port = 0, pos = 0;
         unsigned clocks = transfer_clocks;
         while (pos < 63) {
@@ -36,6 +42,42 @@ struct Serial {
             if (tx == 0xff) continue;
             if (tx == 0) {
                 ++port;
+                continue;
+            }
+            if (port == ports.size() && eeprom.installed) {
+                if (pos + 2 > 63) return "truncated EEPROM command";
+                const auto rx = pif[pos] & 63;
+                const auto op = pif[pos+1];
+                const bool identify = op == 0 || op == 255;
+                if (!(identify && tx == 1 && rx == 3) && !(op == 4 && tx == 2 && rx == 8) &&
+                    !(op == 5 && tx == 10 && rx == 1)) return "unsupported EEPROM command";
+                if (pos + 1 + tx + rx > 63) return "truncated EEPROM transfer";
+                const auto offset = identify ? 0u : unsigned(pif[pos+2])*8;
+                if (offset >= eeprom.bytes.size()) return "EEPROM block outside cartridge";
+                clocks += (2 + 8*(tx+rx)) * 375;
+                if (reply) {
+                    const bool busy = now < eeprom.ready;
+                    auto* out = pif.data()+pos+1+tx;
+                    pif[pos] = uint8_t(rx);
+                    if (identify) {
+                        out[0] = 0;
+                        out[1] = 0x80;
+                        out[2] = busy ? 0x80 : 0;
+                    } else if (op == 4) {
+                        for (unsigned i = 0; i < 8; ++i)
+                            out[i] = busy ? 0xff : eeprom.bytes[offset+i];
+                        ++eeprom.reads;
+                    } else {
+                        out[0] = busy ? 0x80 : 0;
+                        if (!busy) {
+                            for (unsigned i = 0; i < 8; ++i) eeprom.bytes[offset+i] = pif[pos+3+i];
+                            eeprom.ready = now + 6 * 93'750;
+                            ++eeprom.writes;
+                        }
+                    }
+                }
+                ++port;
+                pos += 1 + tx + rx;
                 continue;
             }
             if (port >= ports.size()) return "unsupported cartridge Joybus channel";

@@ -196,6 +196,19 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
             if (s.guest_byte(at) != s.running_variant->code[delta+i]) s.halt("changed overlay code", address);
         }
     } else if (auto* m = s.loaded_module(address)) {
+        if (address < 0x80000000u) {
+            // Refill pages can move or be evicted. Never retain a physical
+            // binding or mark the recycled frame as permanently executable.
+            const auto at = s.physical(s.pc, false);
+            if (at > s.ram_size-4 || m->code.size() != m->size || address-m->base > m->size-4)
+                s.halt("invalid mapped module extent", address);
+            for (unsigned i = 0; i < 4; ++i) {
+                s.require_byte(at+i);
+                if (!(s.flags[at+i] & s.written) || s.guest_byte(at+i) != m->code[address-m->base+i])
+                    s.halt("changed mapped module code", address);
+            }
+            return;
+        }
         const auto start = m->base - 0x80000000u;
         if (m->code.empty()) {
             if (start >= s.ram_size || m->size > s.ram_size - start)
@@ -215,16 +228,21 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
             if (s.guest_byte(at+i) != m->code[address - m->base + i]) s.halt("changed module code", s.pc);
             s.flags[at+i] |= s.code;
         }
-    } else if (s.app_entry && address - s.app_entry < s.app_size) {
+    } else if (s.app_entry && (address - s.app_entry < s.app_size || s.pc - s.mapped_start < s.mapped_size)) {
         if (!s.app_started) {
             if (s.pc != s.app_entry || s.pi.transferred < s.app_size)
                 s.halt("application before initial DMA", s.pc);
             s.app_started = s.retired;
         }
         const auto at = s.physical(s.pc, false);
+        // Exception trampolines execute copied bytes at the vector while
+        // their prepared identity is still the original cartridge address.
+        const auto offset = s.pc - s.mapped_start < s.mapped_size
+                          ? at - (s.app_entry - 0x80000000u) : address - s.app_entry;
+        if (uint64_t(offset)+4 > s.app_size) s.halt("invalid application mapping", s.pc);
         for (unsigned i = 0; i < 4; ++i) {
             s.require_byte(at + i);
-            if (s.guest_byte(at+i) != s.cartridge[s.dmem_size + address - s.app_entry + i])
+            if (s.guest_byte(at+i) != s.cartridge[s.dmem_size + offset + i])
                 s.halt("changed application code", s.pc);
             s.flags[at+i] |= s.code;
         }
@@ -236,7 +254,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
         if (!s.vector_source && (s.flags[fetch] & s.stale)) s.memory_fault("changed prepared word", fetch);
         s.flags[fetch] |= s.executed;
     }
-    if (s.vector_source && s.pc == 0x8000018c) s.vector_source = 0;
+    if (s.vector_source && s.pc == s.vector_base + 12) s.vector_source = 0;
 }
 }
 
@@ -320,7 +338,7 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
     }
     started = true;
     if (address - vector_source >= 16) vector_source = 0;
-    pc = vector_source ? 0x80000180 + (address - vector_source) : address;
+    pc = vector_source ? vector_base + (address - vector_source) : address;
     if (!host && retired == (boot ? boot_steps : max_steps))
         halt("instruction limit");
     if (host && !(retired & 4095) && !host->poll(si)) halt("session closed");

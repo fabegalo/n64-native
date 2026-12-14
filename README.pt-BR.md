@@ -98,13 +98,13 @@ No Windows x64, este teste requer o `glslc` do Vulkan SDK 1.4.363.0 com o hash r
 
 Use `--steps` com `run --ipl3` para limitar o diagnóstico entre 1 e 800.000.000 de instruções. O padrão é 80.000.000. Acrescente `--save-scan` a `--original-gpu` para conferir a última leitura da VI e salvar os pixels RGB sem redimensionamento em um PNG privado em `.local/aot/`. O quadro pode estar preto. Atingir o limite de instruções ainda retorna 3.
 
-Cartuchos com SRAM de 32 KiB confirmada usam arquivos brutos em `.local/saves/<sha256-normalizado>.sra`. Uma memória nova começa zerada. O diagnóstico grava os dados escritos pelo jogo por substituição atômica ao fim da execução. Tentativas de descoberta que exigem outra compilação deixam o arquivo intacto. Cartuchos de armazenamento desconhecido param no acesso.
+Cartuchos com SRAM de 32 KiB confirmada usam arquivos brutos em `.local/saves/<sha256-normalizado>.sra`. Uma memória nova começa zerada. Cartuchos com EEPROM de 4 Kbit confirmada usam arquivos `.eep` de 512 bytes, que começam apagados em `0xff`. O diagnóstico grava os dados escritos pelo jogo por substituição atômica ao fim da execução. Tentativas de descoberta que exigem outra compilação deixam o arquivo intacto. Cartuchos de armazenamento desconhecido param no acesso.
 
 ### Sessão interativa
 
 Após preparar o compilador AOT e o Original GPU, compile o adaptador SDL fixado com `scripts/devshell.cmd python scripts/bootstrap_session.py`. Execute `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "caminho/para/pif.bin" --original-gpu --play`. A integração atual do Original GPU atende ao Windows x64. A sessão para explicitamente diante de código ainda não preparado ou de hardware não implementado.
 
-A janela apresenta a saída VI e o áudio estéreo da AI. Use as setas para o analógico, Z/X para A/B, Espaço para Z, Enter para Start, Q/E para L/R, WASD para o direcional e IJKL para os botões C. Controles SDL usam o analógico esquerdo, os botões inferior/esquerdo, o gatilho esquerdo, Start, os botões superiores, o direcional e o analógico direito. Fechar a janela encerra a sessão e preserva as escritas concluídas na SRAM.
+A janela apresenta a saída VI e o áudio estéreo da AI. Use as setas para o analógico, Z/X para A/B, Espaço para Z, Enter para Start, Q/E para L/R, WASD para o direcional e IJKL para os botões C. Controles SDL usam o analógico esquerdo, os botões inferior/esquerdo, o gatilho esquerdo, Start, os botões superiores, o direcional e o analógico direito. Fechar a janela encerra a sessão e preserva as escritas concluídas na SRAM e na EEPROM.
 
 ## Contribuição e licença
 

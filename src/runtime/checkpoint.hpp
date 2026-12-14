@@ -102,7 +102,7 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
            m.resume_pc, m.stores, m.zero_words, m.first_zero, m.zero_end, m.started, m.store_known,
            m.partial, m.pending_bytes, m.unknown_stores, m.tlb_writes, m.tlb, m.latch, m.unknown_asid,
            m.index_register, m.count_write, m.compare, m.software_interrupts, m.fcsr, m.epc,
-           m.vector_source, m.cause, m.fp_faults, m.interrupts_taken, m.returns, m.in_slot, m.fp_known,
+           m.vector_base, m.vector_source, m.bad_vaddr, m.cause, m.fp_faults, m.interrupts_taken, m.returns, m.in_slot, m.fp_known,
            m.absent_reads, m.absent_writes, m.opaque_loads, m.discarded_words, m.cache_ops, m.hi_known,
            m.lo_known, m.timer_pending, m.ri, m.rdram, m.sp, m.tag_lo, m.tag_hi, m.mi_repeat_length,
            m.dram_delay, m.dram_id, m.dram_refresh_row, m.mapped_start, m.mapped_size, m.mapped_physical,
@@ -126,6 +126,7 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
             if (it == bank->end())
                 throw std::runtime_error("different modules");
             field(it->identity_valid);
+            field(it->retained);
             array(it->code);
             if (!it->code.empty() && RdpJournal::hash(it->code) != it->hash)
                 throw std::runtime_error("changed text");

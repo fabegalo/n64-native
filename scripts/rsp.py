@@ -43,8 +43,12 @@ def instruction(i):
     if i.op in (10, 11):
         typ = "int32_t" if i.op == 10 else "uint32_t"
         return put(f"{typ}({rs}) < {typ}({signed(i.imm)})")
-    if i.op in (12, 13, 14):
-        return put(f"{rs} " + {12: "&", 13: "|", 14: "^"}[i.op] + f" {i.imm}u")
+    if i.op == 13:
+        # ORI on an unknown register still leaves unknown high bits. Defer
+        # the fault until a consumer actually needs the value.
+        return f"sp.or_immediate({i.rt}, {i.rs}, {i.imm}u);"
+    if i.op in (12, 14):
+        return put(f"{rs} " + {12: "&", 14: "^"}[i.op] + f" {i.imm}u")
     if i.op == 15 and not i.rs:
         return put(f"0x{i.imm << 16:x}u")
     if i.op in (32, 33, 35, 36, 37):

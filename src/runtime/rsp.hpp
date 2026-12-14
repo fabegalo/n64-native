@@ -44,6 +44,10 @@ struct Rsp {
         if (!(known & (1u << i))) throw std::runtime_error("unknown RSP register");
         return r[i];
     }
+    void or_immediate(unsigned target, unsigned source, uint16_t bits) {
+        if (known & (1u << source)) put(target, r[source] | bits);
+        else if (target) known &= ~(1u << target);
+    }
     void put(unsigned i, uint32_t value) {
         if (i) {
             r[i] = value;

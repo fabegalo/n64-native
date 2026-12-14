@@ -53,6 +53,12 @@ int main(int argc, char** argv) {
         std::unique_ptr<n64::SdlSession> session;
 #endif
         n64::Machine state;
+#ifdef N64_EEPROM_SIZE
+        auto& eeprom = state.si.eeprom;
+        static_assert(N64_EEPROM_SIZE == std::tuple_size_v<decltype(eeprom.bytes)>);
+        eeprom.installed = true;
+        if (!std::cin.read(reinterpret_cast<char*>(eeprom.bytes.data()), eeprom.bytes.size())) return 1;
+#endif
 #ifdef N64_SDL
         if (play) {
             session = std::make_unique<n64::SdlSession>(false, true);
@@ -96,6 +102,8 @@ int main(int argc, char** argv) {
             }
 #endif
             state.report(halt);
+            if (state.si.eeprom.writes)
+                std::cout.write(reinterpret_cast<const char*>(state.si.eeprom.bytes.data()), state.si.eeprom.bytes.size());
             if (state.pi.sram_writes)
                 std::cout.write(reinterpret_cast<const char*>(state.sram.data()), state.sram.size());
 #ifdef N64_ORIGINAL_GPU

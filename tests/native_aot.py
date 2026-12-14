@@ -321,6 +321,47 @@ class Native(unittest.TestCase):
         self.assertEqual((state["v0"], state["v1"]), (0xffffffff9000002c, 0xffffffff8000042c))
         self.assertEqual(state["cp0_status"], 0x20000000)
 
+    def test_cpu_dp_registers(self):
+        state = self.execute("breakpoint", 0x3c08a410, 0x240903c2, 0xad09000c, 0x8d02000c,
+                             0x24090407, 0xad090000, 0x8d030000, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (0x81, 0x400))
+
+    def test_guest_tlb_refill(self):
+        # Install only the refill vector. A missing load in the branch slot
+        # must set BadVAddr and BD, then resume after the guest maps page 0.
+        words = [0x3c088000, 0x40806800, 0x40806000]
+        for offset in range(0, 16, 4):
+            words.extend((0x8d090440 + offset, 0xad090000 + offset))
+        words.extend((0x10000001, 0x8c0a2400, 13, 0, 0,
+                      0x3c1a8000, 0x275a0450, 0x03400008, 0,
+                      0x40026800, 0x40034000, 0x40800000, 0x40802800, 0x24090007,
+                      0x40891000, 0x40891800, 0x24092000, 0x40895000, 0x42000002, 0x42000018))
+        self.boot_image(struct.pack(f">{len(words)}I", *words))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=5)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["v0"], state["v1"], state["eret"]), (0xffffffff80000008, 0x2400, 1))
+
+    def test_empty_pi_domain(self):
+        run = self.execute("breakpoint", 0x3c08bff0, 0x8d020000, 0x8d031234, 13)
+        self.assertEqual((run["execution"]["v0"], run["execution"]["v1"]), (0, 0x12341234))
+        self.execute("unimplemented physical address", 0x3c08bff0, 0xad000000, 13)
+
+    def test_cold_ram_probe(self):
+        # Read untouched installed RAM via KSEG1, invert and verify via KSEG0.
+        self.boot_image(struct.pack(">9I", 0x3c08a030, 0x8d020000, 0x240affff, 0x004a5826,
+                                    0xad0b0000, 0x3c098030, 0x8d230000, 0xad020000, 13))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=4)
+        self.assertEqual(status, 0, result)
+        self.assertEqual((result["execution"]["v0"], result["execution"]["v1"]), (0, 0xffffffffffffffff))
+
+    def test_sparse_tlb_probe(self):
+        # No tag on cold boot. Install index 7 with both V bits clear.
+        run = self.execute("breakpoint", 0x24082000, 0x40885000, 0x42000008, 0x40020000,
+                           0x24090007, 0x40890000, 0x40802800, 0x40801000, 0x40801800,
+                           0x42000002, 0x42000008, 0x40030000, 13)["execution"]
+        self.assertEqual((run["v0"], run["v1"]), (0xffffffff80000000, 7))
+
     def test_float_conversion_and_tlb_probe(self):
         # Index 0 is global. Only its VPN matters even with an unknown initial ASID.
         state = self.execute("breakpoint", 0x40085000, 0x310800ff, 0x40802800, 0x2409001f,
@@ -717,6 +758,30 @@ class Native(unittest.TestCase):
         self.assertEqual(state["stereo_pairs"], 4)
         self.assertEqual(state["pcm_sha256"], hashlib.sha256(struct.pack(">4I", *words[:4])).hexdigest())
 
+    def test_eeprom_dma_and_restart(self):
+        def transfer(reg):
+            return [0xad090000, 0xad0a0000 | reg, 0x8d0d0018, 0x31ad0001, 0x15a0fffd, 0, 0xad000018]
+        # Read block 63 on boot, then write that block from the second packet.
+        code = [0x3c08a480, 0x24090500, 0x3c0a1fc0, 0x354a07c0, 0x3c0b8000]
+        code += transfer(16) + transfer(4) + [0x8d620508, 0x24090540]
+        code += transfer(16) + transfer(4) + [0x91630550, 13]
+        def packet(command):
+            return (bytes(4)+command+b"\xfe").ljust(63, bytes(1))+b"\x01"
+        data = struct.pack(f">{len(code)}I", *code).ljust(256, bytes(1))
+        payload = bytes.fromhex("0123456789abcdef")
+        self.rom.write_bytes(image(data+packet(bytes.fromhex("0208043f")+bytes(8))+
+                                   packet(bytes.fromhex("0a01053f")+payload+bytes(1))))
+        sha = hashlib.sha256(self.rom.read_bytes()).hexdigest()
+        folder = self.rom.parent/"media"
+        with patch.object(aot.sram, "EEPROM_BOARDS", {sha}), patch.object(aot.sram, "SAVES", folder):
+            for expected in (0xffffffffffffffff, 0x01234567):
+                status, result = aot.probe("run", self.rom)
+                self.assertEqual(status, 0, result)
+                state = result["execution"]
+                self.assertEqual((state["v0"], state["v1"]), (expected, 0))
+                self.assertEqual((state["eeprom_reads"], state["eeprom_writes"]), (1, 1))
+                self.assertEqual((folder/(sha+".eep")).read_bytes(), bytes([255])*504+payload)
+
     def test_controller_dma(self):
         # Write and read a PIF packet, polling SI busy and acknowledging both
         # interrupts. Keep the command buffer away from the translated code.
@@ -770,11 +835,30 @@ class Native(unittest.TestCase):
         self.assertEqual((state["v0"], state["v1"]), (2**64-3, 2**64-1))
         self.assertEqual((state["cp0_status"], state["fcsr"]), (0x34000000, 2))
 
+    def test_signed_doubleword_division(self):
+        state = self.execute("breakpoint", 0x2408fff9, 0x24090002, 0x0109001e, 0x00001012,
+                             0x00001810, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (2**64-3, 2**64-1))
+        # INT64_MIN / -1 does not trap: LO keeps the dividend, HI is zero.
+        state = self.execute("breakpoint", 0x3c088000, 0x0008403c, 0x2409ffff, 0x0109001e,
+                             0x00001012, 0x00001810, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (2**63, 0))
+        self.execute("zero divisor", 0x24080001, 0x0100001e, 13)
+
     def test_protected_code_and_invalidation(self):
         first = self.execute("write to translated code", 0x3c08a000, 0xad000400, 13)
         second = self.execute("unaligned access", 0x3c08a000, 0x8d000401, 13)
         self.assertNotEqual(first["preparation"], second["preparation"])
         self.assertFalse(second["reused"])
+
+    def test_opaque_register_moves(self):
+        # A PIF status spill and reload can pass through ADDU with r0.
+        result = self.execute("breakpoint", 0x3c08bfc0, 0x8d0907fc, 0x35290008,
+                              0x01205021, 0x3c0b8010, 0xad6a0000, 0x8d6c0000,
+                              0x000c6821, 0xad0d07fc, 13)
+        self.assertTrue(result["execution"]["pif_terminated"])
+        self.execute("unknown initial GPR", 0x03e05021, 0x11400001, 0, 13)
+        self.execute("unknown initial GPR", 0x24090001, 0x03e95021, 13)
 
     def test_unknown_spill(self):
         result = self.execute("unknown RDRAM byte", 0x3c08a010, 0xad1f0000, 0x8d020000, 13)
@@ -782,9 +866,39 @@ class Native(unittest.TestCase):
         self.assertNotIn("v0", result["execution"])
 
     def test_overflow_and_instruction_limit(self):
+        self.execute("integer overflow", 0x3c088000, 0x00080022, 13)
         self.execute("integer overflow", 0x3c087fff, 0x3508ffff, 0x21000001, 13)
         loop = self.execute("instruction limit", 0x1000ffff, 0)
         self.assertEqual(loop["execution"]["retired"], 2000000)
+
+    def test_mapped_pi_page(self):
+        # Enter the initial alias, DMA a second page to PA 0x4000 and
+        # execute it via a different TLB slot at VA 0x6000.
+        code = [0x40800000, 0x40802800, 0x24080007, 0x40881000, 0x40801800,
+                0x24092000, 0x40895000, 0x42000002, 0x24092430, 0x01200008, 0, 0,
+                0x3c08a460, 0x24094000, 0xad090000, 0x3c091000, 0x35292000, 0xad090004,
+                0x24090fff, 0xad09000c, 0x8d0a0010, 0x314a0001, 0x1540fffd, 0,
+                0x24080001, 0x40880000, 0x24080107, 0x40881000, 0x24096000, 0x40895000,
+                0x42000002, 0x01200008, 0]
+        payload = struct.pack(f">{len(code)}I", *code).ljust(4096, bytes(1))
+        self.boot_image(payload + struct.pack(">2I", 0x2402002a, 13).ljust(4096, bytes(1)))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=7)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["v0"], state["pc"]), (42, "0x6004"))
+
+    def test_ipl3_mapped_application(self):
+        # Keep the relocated boot stub and the application's TLB alias live
+        # in the same preparation. Only the fetch address changes.
+        code = [0x40800000, 0x40802800, 0x24080007, 0x40881000, 0x40801800,
+                0x24092000, 0x40895000, 0x42000002, 0x24092430, 0x01200008, 0, 0,
+                0x2402002a, 13]
+        self.boot_image(struct.pack(">14I", *code))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=5)
+        self.assertEqual(status, 0, result)
+        self.assertEqual(result["execution"]["v0"], 42)
+        self.assertEqual(result["execution"]["pc"], "0x2434")
+        self.assertEqual(result["execution"]["tlb_writes"], 1)
 
     def test_page_observation_and_revalidation(self):
         # Map the even 4 KiB page at 0x2000 to physical zero, then jump through it.

@@ -368,8 +368,52 @@ void texture_dependencies() {
 #endif
 }
 
+void eeprom_packets() {
+    n64::Serial si;
+    si.pif = {0,0,0,0, 1,3,0, 0,0,0, 0xfe};
+    if (!si.commands(false)) throw std::runtime_error("Implicit EEPROM");
+    si.eeprom.installed = true;
+    si.eeprom.ready = 100;
+    if (si.commands(false) || si.commands(true, 99) || si.pif[7] || si.pif[8] != 0x80 ||
+        si.pif[9] != 0x80 || si.commands(true, 100) || si.pif[9])
+        throw std::runtime_error("EEPROM identity or busy status");
+    si.pif = {0,0,0,0, 10,1,5,64, 1,2,3,4,5,6,7,8, 0, 0xfe};
+    if (!si.commands(false)) throw std::runtime_error("EEPROM block wrapped");
+    si.pif[7] = 0;
+    if (si.commands(false) || si.commands(true, 99) || si.pif[16] != 0x80 ||
+        si.eeprom.writes || si.eeprom.bytes[0])
+        throw std::runtime_error("Busy EEPROM write");
+    si.pif[5] = 2;
+    if (!si.commands(false)) throw std::runtime_error("Invalid EEPROM response length");
+}
+
 int main() {
     try {
+        eeprom_packets();
+        {
+            n64::Machine machine;
+            auto& sp = machine.sp;
+            sp.image_end[0] = sp.image_end[1] = 8;
+            const auto imem = machine.ram_size + machine.dmem_size;
+            for (unsigned i = 0; i < 8; ++i) {
+                machine.flags[imem+i] = machine.present;
+                machine.guest_byte(imem+i) = 0;
+            }
+            machine.guest_byte(imem+7) = 13;
+            if (!machine.match_task(1, 0, {0, 1}) || sp.variant[0] != 1 || sp.variant[1])
+                throw std::runtime_error("IMEM bound a changed word");
+            sp.pc = 4;
+            if (machine.match_task(1, 0, {0, 1}) || !machine.match_task(2, 0, {42, 13}) ||
+                sp.variant[0] != 1 || sp.variant[1] != 2)
+                throw std::runtime_error("Incorrect IMEM revalidation");
+        }
+        n64::Rsp scalar;
+        scalar.put(2, 42);
+        scalar.or_immediate(2, 1, 1);
+        scalar.or_immediate(0, 1, 1);
+        if (scalar.known != 1) throw std::runtime_error("Unknown RSP ORI became concrete");
+        scalar.or_immediate(2, 0, 42);
+        if (scalar.get(2) != 42) throw std::runtime_error("RSP ORI overwrite");
         verify_multiply(std::index_sequence<0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15>{});
         texture_dependencies();
         sp_memory();
@@ -410,6 +454,7 @@ int main() {
             if (machine.select_variant(base) != 1) throw std::runtime_error("Overlay selection failed");
         const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
         bool rejected = false;
+        machine.flags[0x20004] |= n64::Machine::executed;
         try { machine.check_store(0x20004); }
         catch (const n64::Halt& e) { rejected = std::string_view(e.reason) == "write to executing overlay"; }
         if (!rejected) throw std::runtime_error("Executing overlay was writable");
@@ -425,6 +470,37 @@ int main() {
         machine.check_store(0x20004);
         machine.guest_byte(0x20004) = 0;
         if (machine.select_variant(base) != 1) throw std::runtime_error("Restored overlay was rejected");
+        // A text overlay binds every byte, fetched or not.
+        rejected = false;
+        try { machine.check_store(0x20010); }
+        catch (const n64::Halt& e) { rejected = std::string_view(e.reason) == "write to executing overlay"; }
+        if (!rejected) throw std::runtime_error("Executing text overlay was writable");
+        machine.select_variant(0x80000400);
+        machine.check_store(0x20010);
+        if (machine.variants[0].identity_valid || machine.select_variant(base) != 1)
+            throw std::runtime_error("Unfetched text write kept its binding");
+        // A raw PI image carries its own data. Writing a byte that was never
+        // fetched keeps the binding, even outside the running image.
+        machine.variants[0].holds_data = true;
+        machine.check_store(0x20010);
+        machine.guest_byte(0x20010) = 7;
+        machine.mark_byte(0x20010, n64::Machine::present | n64::Machine::written);
+        machine.select_variant(0x80000400);
+        machine.check_store(0x20014);
+        machine.guest_byte(0x20014) = 9;
+        machine.mark_byte(0x20014, n64::Machine::present | n64::Machine::written);
+        if (!machine.variants[0].retained || machine.select_variant(base) != 1)
+            throw std::runtime_error("Overlay data write unbound its code");
+        // A complete match of another image outranks a retained identity.
+        machine.select_variant(0x80000400);
+        n64::Sha256 prefix;
+        prefix.update(machine.snapshot(0x20000, 16));
+        const auto smaller = prefix.finish();
+        machine.variants.push_back({base, 16, smaller, {}, false, 0});
+        if (machine.select_variant(base) != 3 || machine.variants[0].identity_valid)
+            throw std::runtime_error("Retained overlay outranked a complete match");
+        machine.select_variant(0x80000400);
+        machine.variants.pop_back();
         machine.count_write = 0xfffffff0;
         machine.count_epoch = (1ull << 32) - 8;
         machine.retired = machine.count_epoch + 64;

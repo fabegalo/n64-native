@@ -32,6 +32,10 @@ On CZLE revision 2, scripted controller input from the created save passed the c
 
 An offline recovery test withheld one verified overlay from a temporary catalog. At CPU instruction 550,062,750 the first executable stopped. The next executable replayed 9,780 RDP/VI records in 942 batches and completed 800 million instructions. The native report, SRAM output and VI bytes matched a full boot. Batching draws and texture loads here uses recorded dependencies. Live execution still fences memory commands.
 
+## Super Mario 64 NSME rev 0 and Star Fox 64 NFXE rev 1 · Windows x64 · 2026-12-14
+
+Cold TLB and RDRAM state, guest TLB exceptions, raw PI images, refill-mapped pages, DDIV and 4 Kbit Joybus EEPROM let both cartridges boot from the original IPL3 with the verified NTSC PIF. Headless Original GPU runs on the RTX 4070 reached the 800,000,000-instruction diagnostic limit without an unsupported boundary. NSME showed the title, then the Mario head screen after 390 VI scans. NFXE showed the STARFOX intro title after 463 scans. With empty saves, NSME wrote 96 EEPROM blocks and NFXE wrote 64. Each restart read 64 blocks from the published 512-byte file and wrote none. Input, gameplay, audio fidelity and real-time speed remain unverified.
+
 ## Original GPU at `4f875b0`
 
 The RTX 4070 imported the same 4 MiB RDRAM allocation as the CPU. A Vulkan transfer preserved the SP boundary. The paraLLEl-RDP test matched all 76,800 alternating RGBA5551 pixels, then two 640 × 240 VI readbacks reflected a CPU write between scans. A separate AOT test transferred the task into IMEM, submitted six commands through the RSP and rejected a reserved opcode.
@@ -55,4 +59,4 @@ On CZLE rev 2 (Windows x64, RTX 4070), the 19,800-scan scripted route took 1,102
 
 With native-word RDRAM, dependency batching, local AOT register spans and bounded DMA/VI deadlines, the same route took 692.00 s (47.9%). RDP waits fell from 1,412,765 (412.76 s) to 19,965 (19.16 s). Final CPU and RSP retirement counts, FullSync count, PCM and SRAM hashes matched. The changed-byte counter measures net differences per submission and differed. The direct run did not compare pixels or all intermediate states. A separate 800-million-instruction readback matched final pixels and all reported fields except that counter. A live SDL session confirmed gamepad and audio but recorded no SRAM write.
 
-Profile the slow interval between scans 10,200 and 11,400 under controlled host load. Separate CPU entry, RSP execution and GPU submission costs. Verify in-game SRAM write and restart. NSME rev 0 stops at TLBP (0x8032af94) after one indexed write. Establish reset and boot evidence before resolving unwritten entries. Reset, other revisions and platforms remain unverified.
+Profile the slow interval between scans 10,200 and 11,400 under controlled host load. Separate CPU entry, RSP execution and GPU submission costs. Verify in-game SRAM write and restart. Drive NSME and NFXE past their title screens with scripted input in SDL sessions. Recheck the CZLE route after the variant binding change. Reset, Turok 3, other revisions and platforms remain unverified.
