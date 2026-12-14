@@ -23,16 +23,23 @@ struct RdpQueue {
     }
 
     // Renderer::update_deduced_height clamps every primitive to scissor.yhi.
-    // Reject wrapped or misaligned targets. Only merge writes for which every
-    // intermediate change has an idempotent mark_byte and no code side effects.
+    // Reject wrapped or misaligned targets. Only merge writes without code
+    // side effects: each byte is `ready` or lacks only the `mark` bits that
+    // RDP output sets. A batch marks net changes, like one submission does,
+    // so cold data rewritten with equal values stays unmarked.
     bool target(uint32_t address, unsigned length, std::span<const uint8_t> flags,
-                const uint8_t* ready) {
+                uint8_t ready, uint8_t mark) {
         if (!length || (address & 7) || length > Memory::ram_size ||
             address > Memory::ram_size-length) return false;
+        const uint64_t all = 0x0101010101010101ull;
         for (auto i = address/page; i <= (address+length-1)/page; ++i) {
             if (reads[i]) return false;
             if (writes[i]) continue;
-            if (std::memcmp(flags.data()+i*page, ready, page)) return false;
+            for (unsigned at = i*page; at < (i+1)*page; at += 8) {
+                uint64_t state;
+                std::memcpy(&state, flags.data()+at, 8);
+                if ((state | all*mark) != all*ready) return false;
+            }
             writes.set(i);
         }
         return true;
@@ -67,7 +74,8 @@ struct RdpQueue {
 
     // Return the prefix that must retire now. A trailing upload can travel
     // with the next draw, even when this END also completed an earlier draw.
-    size_t immediate(std::span<const uint32_t> words, std::span<const uint8_t> flags = {}, const uint8_t* ready = nullptr) {
+    size_t immediate(std::span<const uint32_t> words, std::span<const uint8_t> flags = {},
+                     uint8_t ready = 0, uint8_t mark = 0) {
         const auto total = words.size();
         size_t fence = 0;
         bool load = false;
@@ -99,8 +107,8 @@ struct RdpQueue {
             } else if ((op >= 8 && op <= 15) || op == 0x24 || op == 0x25 || op == 0x36 || op == 0x29) {
                 if (op != 0x29 && !fence && ready && flags.size() >= Memory::ram_size &&
                     depth_bound && bytes >= 2 &&
-                    target(color, stride*height*bytes, flags, ready) &&
-                    target(depth, stride*height*2, flags, ready)) {
+                    target(color, stride*height*bytes, flags, ready, mark) &&
+                    target(depth, stride*height*2, flags, ready, mark)) {
                     words = words.subspan(count);
                     continue;
                 }

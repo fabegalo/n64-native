@@ -365,6 +365,21 @@ void texture_dependencies() {
     m.queue_dp(rect);
     if (!(m.flags[0x4000] & m.stale) || m.guest_byte(0x4000))
         throw std::runtime_error("GPU write missed AOT invalidation");
+    // Cold-boot bytes lack only the written mark and still batch. A batch
+    // marks net changes. Any other byte state keeps the fence.
+    m.flush_dp();
+    std::fill_n(m.flags.begin()+0x4000, 0x3000, uint8_t(m.present));
+    m.queue_dp(setup);
+    m.queue_dp(rect);
+    m.queue_dp(rect);
+    if (m.dp_queue.pending.size() != 4) throw std::runtime_error("Cold target did not batch");
+    m.flush_dp();
+    if (m.guest_byte(0x4000) != 0xf8 || m.flags[0x4000] != (m.present | m.written) ||
+        m.guest_byte(0x4001) != 0x01 || m.flags[0x4001] != m.present)
+        throw std::runtime_error("Batched cold target marks");
+    m.flags[0x4100] |= m.invalidated;
+    m.queue_dp(rect);
+    if (!m.dp_queue.pending.empty()) throw std::runtime_error("Invalidated byte joined a batch");
 #endif
 }
 
