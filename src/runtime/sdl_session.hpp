@@ -9,6 +9,14 @@
 #include <string>
 
 namespace n64 {
+// Preserve the VI cadence through short bursts of expensive fields. After
+// a longer pause rebase the deadline instead of replaying an unbounded backlog.
+constexpr uint64_t frame_deadline(uint64_t previous, uint64_t now, uint64_t period) {
+    if (!period) return 0;
+    if (!previous || (now > previous && now-previous > 4*period)) return now+period;
+    return previous+period;
+}
+
 class SdlSession final : public Host, public VulkanWindow {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
@@ -167,7 +175,7 @@ public:
         // Cap presentation without changing the order or count of guest events.
         const auto now = SDL_GetTicksNS();
         if (next_frame > now) SDL_DelayPrecise(next_frame-now);
-        next_frame = std::max(next_frame, now) + period;
+        next_frame = frame_deadline(next_frame, now, period);
     }
 
     void audio(std::span<const uint8_t> pair, unsigned hz) override {

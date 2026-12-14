@@ -4,6 +4,7 @@
 void n64::Machine::flush_dp() {
     if (dp_queue.pending.empty()) return;
     dp_queue.reads.reset();
+    dp_queue.writes.reset();
     gpu->submit(dp_queue.pending, [](void* opaque, uint32_t at) {
         auto& machine = *static_cast<Machine*>(opaque);
         machine.check_store(at);
@@ -15,17 +16,31 @@ void n64::Machine::flush_dp() {
 
 void n64::Machine::queue_dp(std::span<const uint32_t> words) {
     if (dp_queue.pending.size()+words.size() > RdpQueue::capacity) flush_dp();
-    const auto prefix = dp_queue.immediate(words);
-    if (prefix) {
-        dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.begin()+prefix);
-        if (prefix == words.size()) return flush_dp();
-        const auto trailing_reads = dp_queue.reads;
-        flush_dp();
-        dp_queue.reads = trailing_reads;
-        words = words.subspan(prefix);
+    static constexpr auto ready = [] {
+        std::array<uint8_t, RdpQueue::page> page{};
+        page.fill(present | written);
+        return page;
+    }();
+    while (!words.empty()) {
+        const auto prefix = dp_queue.immediate(words, flags, ready.data());
+        if ((dp_queue.reads & dp_queue.writes).any()) {
+            dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.begin()+prefix);
+            flush_dp();
+            words = words.subspan(prefix);
+            continue;
+        }
+        if (prefix) {
+            dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.begin()+prefix);
+            if (prefix == words.size()) return flush_dp();
+            const auto trailing_reads = dp_queue.reads;
+            flush_dp();
+            dp_queue.reads = trailing_reads;
+            words = words.subspan(prefix);
+        }
+        dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.end());
+        if (dp_queue.pending.size() >= RdpQueue::capacity) flush_dp();
+        return;
     }
-    dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.end());
-    if (dp_queue.pending.size() >= RdpQueue::capacity) flush_dp();
 }
 #endif
 
@@ -37,12 +52,13 @@ void n64::Machine::copy_sp_beat(uint32_t dest, uint32_t src) {
     std::memcpy(&state, flags.data()+dest, 8);
     bool ordered = (dest < ram_size && running_variant) || (state & (bytes * (code | variant_byte)));
 #ifdef N64_ORIGINAL_GPU
+    if (dp_queue.output(src)) flush_dp();
     ordered |= dp_queue.conflict(dest);
 #endif
     if (ordered) {
         for (unsigned i = 0; i < 8; ++i) {
             check_store(dest+i);
-            ram[dest+i] = ram[src+i];
+            guest_byte(dest+i) = guest_byte(src+i);
             mark_byte(dest+i, flags[src+i] & present ? present | written : invalidated);
         }
         return;
@@ -51,15 +67,15 @@ void n64::Machine::copy_sp_beat(uint32_t dest, uint32_t src) {
     std::memcpy(&valid, flags.data()+src, 8);
     valid &= bytes * present;
     state = (state & (bytes * stale)) | (valid * (present | written)) | ((bytes ^ valid) * invalidated);
-    std::memcpy(ram.data()+dest, ram.data()+src, 8);
+    // An SP beat crosses between native RDRAM and big-endian SP memory.
+    for (unsigned i = 0; i < 8; ++i) guest_byte(dest+i) = guest_byte(src+i);
     std::memcpy(flags.data()+dest, &state, 8);
 }
 
 void n64::Machine::idle() {
     // Called only after a verified self-branch with an empty delay slot.
     // Every active RSP/DMA step retains its clock and precise exception PC.
-    if (!app_started || pi.remaining || si.remaining ||
-        vector_source || in_slot || pending || !started) return;
+    if (!app_started || vector_source || in_slot || pending || !started) return;
     if ((status_reg & 7) == 1 && (status_reg & pending_ip())) return;
     uint64_t ticks;
     if (host) ticks = 4095 - (retired & 4095);
@@ -68,6 +84,10 @@ void n64::Machine::idle() {
         if (retired >= limit - 1) return;
         ticks = limit - retired - 1;
     }
+    // PI/SI count down once per CPU boundary. Leave the completion
+    // boundary itself to enter(), including its device and interrupt order.
+    if (pi.remaining) ticks = std::min<uint64_t>(ticks, pi.remaining-1);
+    if (si.remaining) ticks = std::min<uint64_t>(ticks, si.remaining-1);
     constexpr uint64_t frequency = 48'681'818;
     const auto before = [&](uint64_t phase, uint64_t period) {
         ticks = std::min(ticks, phase < period ? (period-1-phase)/frequency : 0);
@@ -85,6 +105,8 @@ void n64::Machine::idle() {
     ticks &= ~1ull;
     const auto advance = [&](uint64_t n) {
         retired += n;
+        if (pi.remaining) pi.remaining -= uint32_t(n);
+        if (si.remaining) si.remaining -= uint32_t(n);
         if (audio) ai.phase += n*frequency;
         if (video) vi_phase += n*frequency;
     };
@@ -135,6 +157,8 @@ bool n64::Machine::chain_rsp(unsigned next_pc, unsigned image) {
     ++sp.task_instructions;
     idle_remaining -= distance;
     retired += distance;
+    if (pi.remaining) pi.remaining -= distance;
+    if (si.remaining) si.remaining -= distance;
     if (distance == 1) {
         pc = in_slot ? pc-4 : pc+4;
         in_slot = !in_slot;
@@ -149,13 +173,16 @@ bool n64::Machine::chain_rsp(unsigned next_pc, unsigned image) {
 
 namespace {
 N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
+#ifdef N64_ORIGINAL_GPU
+    if (s.dp_queue.writes.any()) s.flush_dp();
+#endif
     if (s.pc - s.mapped_start < s.mapped_size && s.physical(s.pc, false) != s.mapped_physical + (s.pc - s.mapped_start))
         s.halt("changed code mapping", s.pc);
     if (!s.vector_source && s.pc - s.relocated_base < s.relocated.size()) {
         const uint32_t at = s.physical(s.pc, false);
         for (unsigned i = 0; i < 4; ++i) {
             s.require_byte(at + i);
-            if (s.ram[at+i] != s.relocated[s.pc - s.relocated_base + i]) s.halt("changed relocated code", s.pc);
+            if (s.guest_byte(at+i) != s.relocated[s.pc - s.relocated_base + i]) s.halt("changed relocated code", s.pc);
             s.flags[at+i] |= s.code;
         }
     }
@@ -166,7 +193,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
         for (unsigned i = 0; i < 4; ++i) {
             const auto at = address - 0x80000000u + i;
             s.require_byte(at);
-            if (s.ram[at] != s.running_variant->code[delta+i]) s.halt("changed overlay code", address);
+            if (s.guest_byte(at) != s.running_variant->code[delta+i]) s.halt("changed overlay code", address);
         }
     } else if (auto* m = s.loaded_module(address)) {
         const auto start = m->base - 0x80000000u;
@@ -174,7 +201,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
             if (start >= s.ram_size || m->size > s.ram_size - start)
                 s.halt("invalid module extent", m->base);
             for (uint32_t i = 0; i < m->size; ++i) s.require_byte(start + i);
-            auto bytes = std::span(s.ram).subspan(start, m->size);
+            auto bytes = s.snapshot(start, m->size);
             n64::Sha256 hash;
             hash.update(bytes);
             if (hash.finish() != m->hash) s.halt("module image mismatch", m->base);
@@ -185,7 +212,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
         const auto at = s.physical(s.pc, false);
         for (unsigned i = 0; i < 4; ++i) {
             s.require_byte(at + i);
-            if (s.ram[at+i] != m->code[address - m->base + i]) s.halt("changed module code", s.pc);
+            if (s.guest_byte(at+i) != m->code[address - m->base + i]) s.halt("changed module code", s.pc);
             s.flags[at+i] |= s.code;
         }
     } else if (s.app_entry && address - s.app_entry < s.app_size) {
@@ -197,7 +224,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
         const auto at = s.physical(s.pc, false);
         for (unsigned i = 0; i < 4; ++i) {
             s.require_byte(at + i);
-            if (s.ram[at+i] != s.cartridge[s.dmem_size + address - s.app_entry + i])
+            if (s.guest_byte(at+i) != s.cartridge[s.dmem_size + address - s.app_entry + i])
                 s.halt("changed application code", s.pc);
             s.flags[at+i] |= s.code;
         }
@@ -221,7 +248,8 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
     if (!started || !app_started || resume_pc || vector_source || in_slot || running_variant ||
         mapped_size || at >= ram_size || (address & 3) || count < 3 ||
         count > (code_page - at%code_page)/4 || pending_bytes != 15 || pending_pif ||
-        (reads & ~(known | pending)) || !sp.halted || sp.dma.remaining || pi.remaining || si.remaining)
+        (reads & ~(known | pending)) || !sp.halted || sp.dma.remaining ||
+        (pi.remaining && pi.remaining <= count) || (si.remaining && si.remaining <= count))
         return false;
     if (host ? count >= 4096 - (retired & 4095) : retired+count >= (boot ? boot_steps : max_steps))
         return false;
@@ -261,10 +289,12 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
                 uint64_t(offset)+4*count+dmem_size > cartridge.size()) return false;
             expected = cartridge.data()+dmem_size+offset;
         }
-        if (std::memcmp(expected, ram.data()+at, 4*count)) return false;
+        if (!matches_bytes(at, expected, 4*count)) return false;
         span = {address, count, generation, owner};
     }
     retired += count;
+    if (pi.remaining) pi.remaining -= count;
+    if (si.remaining) si.remaining -= count;
     if (audio) ai.phase += delta;
     if (video) vi_phase += delta;
     known |= pending | completed;
@@ -331,7 +361,8 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
         std::memcpy(&bits, flags.data()+at, 4);
         const uint32_t mask = (running_variant ? present : present | code) * 0x01010101u;
         return (bits & mask) == mask && (flags[at] & (executed | stale)) == executed &&
-               !std::memcmp(ram.data()+at, expected, 4);
+               native_word(at) == (uint32_t(expected[0]) << 24 | uint32_t(expected[1]) << 16 |
+                                   uint32_t(expected[2]) << 8 | expected[3]);
     };
     if (!checked()) verify_fetch(*this, address);
     if (reads & ~known)

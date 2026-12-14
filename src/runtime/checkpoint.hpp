@@ -79,6 +79,12 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
     field(m.dp_queue.texture);
     field(m.dp_queue.width);
     field(m.dp_queue.size);
+    field(m.dp_queue.color);
+    field(m.dp_queue.depth);
+    field(m.dp_queue.stride);
+    field(m.dp_queue.bytes);
+    field(m.dp_queue.height);
+    field(m.dp_queue.depth_bound);
     if (m.flags.size() != m.memory_size)
         throw std::runtime_error("Incorrect flag extent");
     auto& cpu = static_cast<recomp_context&>(m);

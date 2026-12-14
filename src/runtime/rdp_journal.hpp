@@ -145,8 +145,8 @@ struct RdpJournal {
         return digest.finish();
     }
 
-    // Called before the first conversion of each imported page. Retain
-    // changes since the previous read or completed GPU write, in bus order.
+    // Called as the renderer accesses imported pages. Retain
+    // changes since the previous read or completed GPU write, in native word order.
     void access(unsigned page, const uint8_t* data, bool write, bool first) {
         auto& record = records.back();
         (write ? record.writes : record.reads).set(page);

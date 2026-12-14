@@ -14,21 +14,7 @@
 #include <string>
 #include <bitset>
 #if defined(_M_X64) || defined(__x86_64__)
-#include <tmmintrin.h>
-#if defined(_MSC_VER)
-#include <intrin.h>
-#endif
-
-#if defined(__GNUC__)
-__attribute__((target("ssse3")))
-#endif
-static void swap_ssse3(uint8_t* data, unsigned size) {
-    const auto reverse = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
-    for (unsigned i = 0; i < size; i += 16) {
-        auto words = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data+i));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(data+i), _mm_shuffle_epi8(words, reverse));
-    }
-}
+#include <emmintrin.h>
 #endif
 
 namespace n64 {
@@ -195,7 +181,10 @@ struct OriginalGpu::Impl {
     RdpJournal* journal = RdpJournal::recording;
 #endif
     static constexpr unsigned page_size = 4096, page_count = Memory::ram_size/page_size;
-    std::bitset<page_count> converted, dirty;
+    std::bitset<page_count> dirty;
+#ifdef N64_CHECKPOINT
+    std::bitset<page_count> recorded;
+#endif
     std::vector<uint8_t> before;
     bool track_changes = false, coherent = false;
     using Clock = std::chrono::steady_clock;
@@ -245,59 +234,29 @@ struct OriginalGpu::Impl {
                 static_cast<unsigned long long>(scans), std::chrono::duration<double, std::milli>(scan_wait).count());
     }
 
-    // The CPU and RSP use big-endian bytes. The shader ABI uses native
-    // uint32_t words. Transfer exclusive ownership in place, excluding SP RAM.
-    static void swap_words(uint8_t* p, unsigned size) {
-#if defined(_M_X64) || defined(__x86_64__)
-        static const bool ssse3 = [] {
-#if defined(_MSC_VER)
-            int cpu[4];
-            __cpuid(cpu, 1);
-            return (cpu[2] & (1 << 9)) != 0;
-#else
-            return bool(__builtin_cpu_supports("ssse3"));
-#endif
-        }();
-        if (ssse3) { swap_ssse3(p, size); return; }
-        // SSE2 is baseline on x64. Reverse bytes within each original word.
-        static_assert(Memory::ram_size % 16 == 0);
-        for (unsigned i = 0; i != size; i += 16) {
-            auto words = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p+i));
-            words = _mm_or_si128(_mm_slli_epi16(words, 8), _mm_srli_epi16(words, 8));
-            words = _mm_shufflelo_epi16(words, _MM_SHUFFLE(2, 3, 0, 1));
-            words = _mm_shufflehi_epi16(words, _MM_SHUFFLE(2, 3, 0, 1));
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(p+i), words);
-        }
-#else
-        for (unsigned i = 0; i != size; i += 4) {
-            uint32_t word;
-            std::memcpy(&word, p+i, 4);
-            word = (word >> 24) | ((word >> 8) & 0xff00u) |
-                   ((word << 8) & 0xff0000u) | (word << 24);
-            std::memcpy(p+i, &word, 4);
-        }
-#endif
-    }
+    // The renderer and host share native words. Snapshot only potential
+    // outputs, once per submission, before the renderer can modify them.
     void access_page(unsigned page, bool write) {
         const auto at = page*page_size;
         auto* data = memory.ram.data()+at;
 #ifdef N64_CHECKPOINT
-        if (journal) journal->access(page, data, write, !converted[page]);
+        if (journal) {
+            journal->access(page, data, write, !recorded[page]);
+            recorded.set(page);
+        }
 #endif
         if (write && !dirty[page]) {
-            if (track_changes) {
-                std::memcpy(before.data()+at, data, page_size);
-                if (converted[page]) swap_words(before.data()+at, page_size);
-            }
+            if (track_changes) std::memcpy(before.data()+at, data, page_size);
             dirty.set(page);
-        }
-        if (!converted[page]) {
-            swap_words(data, page_size);
-            converted.set(page);
         }
     }
     void access_range(uint32_t address, uint32_t count, bool write) {
         if (!count) return;
+#ifdef N64_CHECKPOINT
+        if (!write && !journal) return;
+#else
+        if (!write) return;
+#endif
         // Include neighbouring words and wrap exactly within imported RDRAM.
         if (count >= Memory::ram_size-128) {
             for (unsigned page = 0; page < page_count; ++page) access_page(page, write);
@@ -316,11 +275,17 @@ struct OriginalGpu::Impl {
         Impl& gpu;
         bool completed = false;
         explicit Access(Impl& g, bool changes = false, unsigned offset = 0, unsigned length = 0) : gpu(g) {
-            gpu.converted.reset();
+#ifdef N64_CHECKPOINT
+            gpu.recorded.reset();
+#endif
             gpu.dirty.reset();
             gpu.track_changes = changes;
-            if (!gpu.coherent) gpu.access_range(0, Memory::ram_size, false);
-            else gpu.access_range(offset, length, false);
+#ifdef N64_CHECKPOINT
+            if (gpu.journal) gpu.access_range(offset, length, false);
+#else
+            (void)offset;
+            (void)length;
+#endif
             gpu.processor->end_write_rdram();
         }
         ~Access() {
@@ -333,8 +298,6 @@ struct OriginalGpu::Impl {
                 }
             }
             gpu.processor->begin_read_rdram();
-            for (unsigned page = 0; page < page_count; ++page)
-                if (gpu.converted[page]) swap_words(gpu.memory.ram.data()+page*page_size, page_size);
 #ifdef N64_CHECKPOINT
             if (gpu.journal)
                 for (unsigned page = 0; page < page_count; ++page)
@@ -386,6 +349,11 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
                 const auto old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(impl->before.data()+i));
                 const auto now = _mm_loadu_si128(reinterpret_cast<const __m128i*>(impl->memory.ram.data()+i));
                 unsigned mask = 0xffffu ^ _mm_movemask_epi8(_mm_cmpeq_epi8(old, now));
+                // Report changed bytes in ascending bus order.
+                if constexpr (Memory::lane == 3) {
+                    mask = ((mask & 0x5555u) << 1) | ((mask & 0xaaaau) >> 1);
+                    mask = ((mask & 0x3333u) << 2) | ((mask & 0xccccu) >> 2);
+                }
                 while (mask) {
                     changed(opaque, i+std::countr_zero(mask));
                     mask &= mask-1;
@@ -393,7 +361,7 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
             }
 #else
             for (unsigned i = at; i < at+Impl::page_size; ++i)
-                if (impl->memory.ram[i] != impl->before[i]) changed(opaque, i);
+                if (impl->memory.guest_byte(i) != impl->before[i ^ Memory::lane]) changed(opaque, i);
 #endif
         }
 }

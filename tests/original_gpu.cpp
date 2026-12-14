@@ -11,10 +11,10 @@ int main() {
     try {
         n64::Memory machine;
         for (unsigned i = 0; i < machine.ram.size(); ++i)
-            machine.ram[i] = uint8_t(i*37 + i/257);
-        machine.ram[0xfff] = 0x53;
-        machine.ram[machine.ram_size] = 0xa7;
-        auto expected = std::vector<uint8_t>(machine.ram.begin(), machine.ram.end());
+            machine.guest_byte(i) = uint8_t(i*37 + i/257);
+        machine.guest_byte(0xfff) = 0x53;
+        machine.guest_byte(machine.ram_size) = 0xa7;
+        auto expected = machine.snapshot(0, machine.memory_size);
 #ifdef N64_CHECKPOINT
         n64::RdpJournal journal;
         n64::RdpJournal::recording = &journal;
@@ -43,7 +43,7 @@ int main() {
             gpu.submit(state);
             state[0] = state[1] = 0;
         }
-        if (!std::equal(machine.ram.begin(), machine.ram.end(), expected.begin()))
+        if (!machine.matches_bytes(0, expected.data(), expected.size()))
             throw std::runtime_error("State command modified memory");
         gpu.submit(std::span(fill).subspan(8, 2), [](void* opaque, uint32_t at) {
             auto& mask = *static_cast<std::vector<uint8_t>*>(opaque);
@@ -55,14 +55,14 @@ int main() {
 #endif
         gpu.submit(std::span(fill).last(2));
         for (unsigned i = 0; i < machine.ram_size; ++i)
-            if (observed[i] != uint8_t(machine.ram[i] != expected[i]))
+            if (observed[i] != uint8_t(machine.guest_byte(i) != expected[i]))
                 throw std::runtime_error("Incomplete RDRAM change tracking at " + std::to_string(i));
         const uint8_t pattern[]{0xf8, 0x01, 0x07, 0xc1};
         for (unsigned i = 0; i < 320 * 240 * 2; ++i)
-            if (machine.ram[0x1000 + i] != pattern[i % 4])
+            if (machine.guest_byte(0x1000 + i) != pattern[i % 4])
                 throw std::runtime_error("RDP fill or byte order mismatch at " + std::to_string(i));
         for (unsigned i = 0; i < 320 * 240 * 2; ++i) expected[0x1000+i] = pattern[i%4];
-        if (!std::equal(machine.ram.begin(), machine.ram.end(), expected.begin()))
+        if (!machine.matches_bytes(0, expected.data(), expected.size()))
             throw std::runtime_error("RDP write beyond target");
         unsigned width = 0, height = 0;
         std::array<uint32_t, 14> vi{0x302, 0x1000, 320, 2, 0, 0, 525, 3093, 0,
@@ -71,8 +71,8 @@ int main() {
             if (pass) {
                 // Make a CPU-side change between two VI scans.
                 for (unsigned i = 0; i < 320 * 240 * 2; i += 2) {
-                    machine.ram[0x1000 + i] = 0;
-                    machine.ram[0x1001 + i] = 0x3f;
+                    machine.guest_byte(0x1000 + i) = 0;
+                    machine.guest_byte(0x1001 + i) = 0x3f;
                 }
             }
 #ifdef N64_CHECKPOINT

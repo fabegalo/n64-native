@@ -78,7 +78,7 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
         m.ai.count = 1; m.ai.enabled = true;
         m.ai.queue[0] = {0x1ff8, 32};
         for (unsigned i = 0x1ff8; i < 0x2038; ++i) {
-            m.ram[i] = uint8_t(i*37);
+            m.guest_byte(i) = uint8_t(i*37);
             m.flags[i] = n64::Machine::present;
         }
     }
@@ -86,6 +86,11 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
         m.vi[3] = 2; m.vi[6] = 525; m.vi[7] = 3093;
     }
     if (mode == 7) m.host = &host;
+    // Timer/SP interrupts occur while both DMA counters are still live.
+    if (mode == 14 || mode == 15) {
+        m.pi.remaining = 83;
+        m.si.remaining = 99;
+    }
     std::fill_n(m.flags.begin()+0x400, 8, uint8_t(n64::Machine::present | n64::Machine::code));
     if (mode == 8 || mode == 9 || mode >= 12) {
         m.sp.halted = false;
@@ -114,7 +119,7 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
         m.sp.dma.length = m.sp.dma.remaining = 32;
         m.sp.dma.rows = 1;
         for (unsigned i = 0; i < 32; ++i) {
-            m.ram[m.ram_size+i] = uint8_t(i*17);
+            m.guest_byte(m.ram_size+i) = uint8_t(i*17);
             m.flags[m.ram_size+i] = n64::Machine::present;
         }
     }
@@ -139,7 +144,7 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
         throw std::runtime_error("RSP session clock wrapped");
     memory.update(m.ram);
     memory.update(m.flags);
-    return {{stop, m.retired, m.pc, m.in_slot, m.started, m.known, m.pending,
+    return {{stop, m.retired, m.pi.remaining, m.si.remaining, m.pc, m.in_slot, m.started, m.known, m.pending,
             m.vi_phase, m.vi[4], m.vi_fields, m.vi_interrupt, m.ai.phase,
             m.ai.samples, m.ai.count, m.ai.queue[0].address, m.ai.queue[0].remaining,
             m.ai.carry, m.ai_interrupt, m.timer_pending.value_or(false), m.epc.value_or(0),
@@ -165,10 +170,16 @@ void checked_span() {
     if (!batch() || !batch() || m.retired != first+8 || m.pc != base+12 ||
         m.known != 31 || m.pending != 16 || m.ai.phase != 8*48681818ull || m.vi_phase != m.ai.phase)
         throw std::runtime_error("Incorrect cached CPU span");
+    m.pi.remaining = 9;
+    m.si.remaining = 8;
+    if (!batch() || m.pi.remaining != 5 || m.si.remaining != 4 || batch())
+        throw std::runtime_error("CPU span crossed or lost a DMA deadline");
+    m.pi.remaining = 0;
     const auto stop = m.retired;
     m.si.remaining = 1;
     if (batch()) throw std::runtime_error("CPU span crossed SI");
     m.si.remaining = 0;
+    m.count_epoch = m.retired - 11; // Count wraps on the next tick.
     m.count_write = 0xfffffffau;
     m.compare = 0;
     if (batch()) throw std::runtime_error("CPU span crossed Count wrap");
@@ -206,9 +217,9 @@ void checked_fetch(bool overlay, bool resident = false) {
         throw std::runtime_error("Incorrect instruction fetch diagnostic");
     };
     for (unsigned i = 0; i < 4; ++i) {
-        m.ram[at+i] = 1;
+        m.guest_byte(at+i) = 1;
         reject(resident ? "changed application code" : overlay ? "changed overlay code" : "changed module code", base);
-        m.ram[at+i] = 0;
+        m.guest_byte(at+i) = 0;
         m.flags[at+i] &= ~n64::Machine::present;
         reject("unknown RDRAM byte", at+i);
         m.flags[at+i] = flags[at+i];
@@ -221,7 +232,7 @@ void sp_memory() {
     n64::Machine m;
     const auto last = m.ram_size + m.dmem_size - 16;
     for (unsigned i = 0; i < 16; ++i) {
-        m.ram[last+i] = uint8_t(i+1);
+        m.guest_byte(last+i) = uint8_t(i+1);
         m.flags[last+i] = m.present | m.stale;
     }
     m.sp_transfer<false>(2, 0x1ff0, 0, 16);
@@ -230,7 +241,7 @@ void sp_memory() {
     std::fill_n(m.ram.begin()+last, 16, 0);
     m.sp_transfer<true>(2, 0xff0, 0, 16);
     for (unsigned i = 0; i < 16; ++i)
-        if (m.ram[last+i] != i+1 || m.flags[last+i] != (m.stale | m.present | m.written))
+        if (m.guest_byte(last+i) != i+1 || m.flags[last+i] != (m.stale | m.present | m.written))
             throw std::runtime_error("SQV data or flags");
     for (unsigned i = 0; i < 16; ++i) {
         m.flags[last+i] = 0;
@@ -243,7 +254,7 @@ void sp_memory() {
         m.flags[last+i] = m.present;
     }
     constexpr auto imem = m.ram_size + m.dmem_size;
-    for (unsigned i = 0; i < 8; ++i) m.ram[imem+i] = uint8_t(0x81+i);
+    for (unsigned i = 0; i < 8; ++i) m.guest_byte(imem+i) = uint8_t(0x81+i);
     for (unsigned mask = 0; mask < 256; ++mask) {
         for (unsigned i = 0; i < 8; ++i) {
             m.flags[imem+i] = uint8_t(m.written | ((mask >> i) & 1));
@@ -252,7 +263,7 @@ void sp_memory() {
         m.copy_sp_beat(0xff8, imem);
         for (unsigned i = 0; i < 8; ++i) {
             const auto expected = m.stale | ((mask >> i) & 1 ? m.present | m.written : m.invalidated);
-            if (m.ram[0xff8+i] != m.ram[imem+i] || m.flags[0xff8+i] != expected)
+            if (m.guest_byte(0xff8+i) != m.guest_byte(imem+i) || m.flags[0xff8+i] != expected)
                 throw std::runtime_error("SP DMA lost per-byte state");
         }
         try {
@@ -263,6 +274,12 @@ void sp_memory() {
                 throw std::runtime_error("Incorrect IMEM fault order");
         }
     }
+    if (m.native_word(0xff8) != 0x81828384 || m.read<uint16_t>(0xffffffffa0000ffaull) != 0x8384 ||
+        m.read<uint8_t>(0xffffffff80000ffbull) != 0x84)
+        throw std::runtime_error("Native RDRAM or KSEG lane mismatch");
+    m.copy_sp_beat(m.ram_size, 0xff8);
+    if (m.sp_load(0, 4) != 0x81828384 || m.sp_load(4, 4) != 0x85868788)
+        throw std::runtime_error("RDRAM to DMEM beat order");
     m.flags[0xffb] &= ~m.present;
     try { m.read<uint32_t>(0xffffffff80000ff8ull); }
     catch (const n64::Halt& h) {
@@ -311,6 +328,43 @@ void texture_dependencies() {
         throw std::runtime_error("FullSync lost the trailing upload");
     m.check_store(0x2000);
     if (!m.dp_queue.pending.empty()) throw std::runtime_error("Trailing upload missed a store");
+
+    constexpr uint32_t setup[]{0x3f10000f, 0x4000, 0x3e000000, 0x6000,
+                               0x2d000000, (16 << 14) | (16 << 2), 0x2f300000, 0,
+                               0x37000000, 0xf80107c1};
+    constexpr uint32_t rect[]{0x36000000 | (15 << 14) | (15 << 2), 0};
+    std::fill_n(m.flags.begin()+0x4000, 0x3000, uint8_t(m.present | m.written));
+    m.queue_dp(setup);
+    m.queue_dp(rect);
+    m.queue_dp(rect);
+    m.check_store(0x5000);
+    if (m.dp_queue.pending.size() != 4 || !m.dp_queue.output(0x6000))
+        throw std::runtime_error("Independent draws did not batch");
+    if (m.read<uint32_t>(0xffffffffa0004000ull) != 0xf80107c1 || !m.dp_queue.pending.empty())
+        throw std::runtime_error("KSEG1 read passed GPU writes");
+    m.queue_dp(rect);
+    m.copy_sp_beat(m.ram_size, 0x4000);
+    if (m.sp_load(0, 4) != 0xf80107c1 || !m.dp_queue.pending.empty())
+        throw std::runtime_error("SP DMA passed GPU writes");
+    m.queue_dp(rect);
+    constexpr uint32_t feedback[]{0x3d10000f, 0x4000, 0x34000000, 15u << 14};
+    m.queue_dp(feedback);
+    if (m.dp_queue.writes.any() || !m.dp_queue.conflict(0x4000) ||
+        m.dp_queue.pending.size() != 2 || m.dp_queue.pending.front() != feedback[2])
+        throw std::runtime_error("Framebuffer feedback crossed a TMEM dependency");
+    m.queue_dp(sync);
+    m.queue_dp(rect);
+    m.check_store(0x6000);
+    if (!m.dp_queue.pending.empty()) throw std::runtime_error("Depth store passed a draw");
+    m.flags[0x4000] |= m.code;
+    m.queue_dp(rect);
+    if (!m.dp_queue.pending.empty() || !(m.flags[0x4000] & m.code))
+        throw std::runtime_error("Protected or unchanged byte lost");
+    constexpr uint32_t overwrite[]{0x37000000, 0x000107c1};
+    m.queue_dp(overwrite);
+    m.queue_dp(rect);
+    if (!(m.flags[0x4000] & m.stale) || m.guest_byte(0x4000))
+        throw std::runtime_error("GPU write missed AOT invalidation");
 #endif
 }
 
@@ -335,6 +389,11 @@ int main() {
             busy.idle();
             if (busy.retired != 10) throw std::runtime_error("Idle batching skipped a live device");
         }
+        busy.pi.remaining = 102;
+        busy.si.remaining = 99;
+        busy.idle();
+        if (busy.retired != 108 || busy.pi.remaining != 4 || busy.si.remaining != 1)
+            throw std::runtime_error("Idle batching crossed the earlier DMA deadline");
         std::cout << "Verified idle limits, host polls, AI/VI phases, Count wrap and precise interrupts\n";
         n64::Machine machine;
         machine.app_started = 1;
@@ -342,7 +401,7 @@ int main() {
         std::fill_n(machine.flags.begin() + 0x20000, length, uint8_t(n64::Machine::present));
         std::fill_n(machine.ram.begin() + 0x20000, length, uint8_t(0));
         n64::Sha256 hash;
-        hash.update(machine.ram.subspan(0x20000, length));
+        hash.update(machine.snapshot(0x20000, length));
         const auto identity = hash.finish();
         machine.variants.push_back({base, length, identity, {}, false, 0});
         machine.variants.push_back({base, length, identity, {}, false, 1});
@@ -356,7 +415,7 @@ int main() {
         if (!rejected) throw std::runtime_error("Executing overlay was writable");
         machine.select_variant(0x80000400);
         machine.check_store(0x20004);
-        machine.ram[0x20004] = 1;
+        machine.guest_byte(0x20004) = 1;
         machine.mark_byte(0x20004, n64::Machine::present | n64::Machine::written);
         rejected = false;
         try { machine.select_variant(base); }
@@ -364,7 +423,7 @@ int main() {
         if (!rejected) throw std::runtime_error("Changed overlay was accepted");
         machine.select_variant(0x80000400);
         machine.check_store(0x20004);
-        machine.ram[0x20004] = 0;
+        machine.guest_byte(0x20004) = 0;
         if (machine.select_variant(base) != 1) throw std::runtime_error("Restored overlay was rejected");
         machine.count_write = 0xfffffff0;
         machine.count_epoch = (1ull << 32) - 8;

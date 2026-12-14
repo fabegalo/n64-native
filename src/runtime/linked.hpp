@@ -47,18 +47,17 @@ struct Bindings {
         constexpr uint32_t origin = 0x80000000u;
         if (!m.app_started || m.running_variant || (pc & 3) || pc < lower ||
             pc-origin >= Machine::ram_size || units.size() >= 256) return false;
+        m.observe(0, Machine::ram_size);
         unsigned unit = 0;
         uint32_t start = 0, size = 0;
         size_t budget = 16u << 20;
         for (const auto& entry : catalog) {
             const auto end = std::min(pc, origin + Machine::ram_size - entry.size);
             for (auto base = std::max(lower, pc-entry.size+4); base <= end; base += 4) {
-                auto live = m.ram.subspan(base-origin, entry.size);
-                const auto* p = live.data() + entry.anchor;
-                if ((uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3]) != entry.word) continue;
+                if (m.native_word(base-origin+entry.anchor) != entry.word) continue;
                 if (budget < entry.size) return false;
                 budget -= entry.size;
-                if (!entry.matches(live, base)) continue;
+                if (!entry.matches(m.snapshot(base-origin, entry.size), base)) continue;
                 auto flags = m.flags.begin() + (base-origin);
                 if (!std::all_of(flags, flags+entry.size, [](uint8_t f) { return f & Machine::present; }))
                     continue;
@@ -69,7 +68,7 @@ struct Bindings {
             }
         }
         if (!unit) return false;
-        auto bytes = m.ram.subspan(start, size);
+        auto bytes = m.snapshot(start, size);
         m.variants.push_back({origin+start, size, {}, {bytes.begin(), bytes.end()}, true});
         for (auto i = start; i < start+size; ++i) m.flags[i] |= Machine::variant_byte;
         units.push_back(unit);

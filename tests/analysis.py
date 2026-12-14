@@ -39,6 +39,24 @@ class Discovery(unittest.TestCase):
             self.assertIn("enter_span(0u, 3u, 256u, 12u, 4u)", groups[0])
             self.assertIn("enter_span(16u, 3u, 256u, 12u, 4u)", groups[16])
 
+    def test_local_registers_keep_precise_entries(self):
+        source = "grouped = MACHINE.enter_span(4096u, 3u, 256u, 12u, 4u); "
+        for i, (dest, src) in enumerate(((2, 8), (3, 2), (2, 3))):
+            if i:
+                source += f"resume_{4096+4*i:x}: "
+            source += "if (!grouped) { MACHINE.enter(0u, 0u, 0u); }\n    // addiu\n"
+            source += f"    ctx->r{dest} = ADD32(ctx->r{src}, 1);\n"
+        lowered = emit.local_registers(source)
+        self.assertIn("gpr local8 = ctx->r8;", lowered)
+        self.assertIn("local2 = ADD32(local3, 1);", lowered)
+        self.assertIn("ctx->r2 = local2;", lowered)
+        self.assertNotIn("local2 = ctx->r2;", lowered)
+        self.assertEqual(lowered.count("MACHINE.enter("), 3)
+        self.assertIn("resume_1004:", lowered)
+        self.assertTrue(lowered.endswith("span_end_1000: ;\n"))
+        unknown = source.replace("ctx->r3 =", "ctx->f3 =")
+        self.assertEqual(emit.local_registers(unknown), unknown)
+
     def test_cartridge_overlay_inventory(self):
         # Two independent tables join a physical file to its link address.
         # The low operand changes sign at the second allocation.

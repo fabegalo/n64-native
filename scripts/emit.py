@@ -1,6 +1,7 @@
 """Offline lowering of discovered blocks into N64Recomp spans and native transfers."""
 import hashlib
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -172,6 +173,47 @@ def merge_blocks(boot, application):
         elif boot[pc].stop != outside:
             raise ValueError("Conflicting load addresses")
     return result
+
+
+def local_registers(source):
+    """Specialize verified straight-line N64Recomp assignments, keeping resume labels intact."""
+    lines = source.splitlines(keepends=True)
+    start = re.compile(r"grouped = MACHINE\.enter_span\((\d+)u, (\d+)u, .*?\); ")
+    assignment = re.compile(r"    ctx->r([1-9]\d?) = ([^;{}]+);\s*")
+    register = re.compile(r"ctx->r(\d+)\b")
+    for i, line in enumerate(lines):
+        if "grouped = MACHINE.enter_span" not in line:
+            continue
+        match = start.search(line)
+        if not match:
+            continue
+        pc, count = map(int, match.groups())
+        if not 3 <= count <= 64 or i+3*count > len(lines):
+            continue
+        body, inputs, outputs = [], set(), set()
+        for j in range(i, i+3*count, 3):
+            # Only consume the locked generator's one-assignment form. Other
+            # shapes (including zero-register writes) retain the regular path.
+            op = assignment.fullmatch(lines[j+2])
+            if (not op or not lines[j+1].lstrip().startswith("//") or
+                    "if (!grouped) { MACHINE.enter(" not in lines[j] or
+                    (j != i and "enter_span(" in lines[j])):
+                break
+            dest, expr = op.groups()
+            if "ctx" in register.sub("", expr):
+                break
+            inputs.update(set(register.findall(expr)) - outputs)
+            outputs.add(dest)
+            body.append(register.sub(r"local\1", lines[j+2].strip()))
+        else:
+            label = f"span_end_{pc:x}"
+            init = [f"gpr local{r}" + (f" = ctx->r{r};" if r in inputs else ";")
+                    for r in sorted(inputs | outputs)]
+            commit = [f"ctx->r{r} = local{r};" for r in sorted(outputs)]
+            fast = " ".join(["if (grouped) {", *init, *body, *commit, f"goto {label};", "} "])
+            lines[i] = line[:match.end()] + fast + line[match.end():]
+            lines[i+3*count-1] += f"    {label}: ;\n"
+    return "".join(lines)
 
 
 def generated_code(work, files, image, hooks, cache):
@@ -486,6 +528,9 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     payload_image = data + image if app else data
     (work / "image.bin").write_bytes(payload_image)
     generated_code(work, files, payload_image, len(hooks), cache)
+    if not tag:
+        generated = work / "generated/funcs_0.c"
+        generated.write_text(local_registers(generated.read_text(encoding="ascii")), encoding="ascii")
     payload = data + imem
     def loaded(value):
         if origin is None:

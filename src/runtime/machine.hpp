@@ -161,6 +161,15 @@ struct Machine : recomp_context, Memory {
         throw Halt{why, detail};
     }
 
+    void observe(uint32_t at, uint32_t length = 1) {
+#ifdef N64_ORIGINAL_GPU
+        if (at >= ram_size || !length) return;
+        const auto end = at + std::min(length, ram_size-at);
+        for (auto i = at/RdpQueue::page; i <= (end-1)/RdpQueue::page; ++i)
+            if (dp_queue.writes[i]) return flush_dp();
+#endif
+    }
+
     void check_store(uint32_t offset) {
 #ifdef N64_ORIGINAL_GPU
         if (dp_queue.conflict(offset)) flush_dp();
@@ -229,8 +238,10 @@ struct Machine : recomp_context, Memory {
             // the next sample, even when that sample starts a new buffer.
             auto address = (transfer.address + (ai.carry ? 8192 : 0)) & 0xffffff;
             if (address >= ram_size) halt("AI outside RDRAM", address);
+            observe(address, 4);
             for (unsigned i = 0; i < 4; ++i) require_byte(address+i);
-            const auto pair = ram.subspan(address, 4);
+            std::array<uint8_t, 4> pair;
+            read_bytes(address, pair);
             ai.pcm.update(pair);
             if (host) host->audio(pair, 48'681'818 / (ai.rate+1));
             if (pair[0] | pair[1] | pair[2] | pair[3]) ++ai.nonzero;
@@ -249,12 +260,13 @@ struct Machine : recomp_context, Memory {
 #ifdef N64_ORIGINAL_GPU
         if (dp_xbus || dp_end < dp_current || dp_end > ram_size)
             halt("unsupported DP range", dp_current);
+        observe(dp_current, dp_end-dp_current);
         std::vector<uint32_t> words;
         auto cursor = dp_current;
         unsigned syncs = 0, commands = 0;
         while (cursor != dp_end) {
             require_byte(cursor);
-            const unsigned op = ram[cursor] & 63;
+            const unsigned op = guest_byte(cursor) & 63;
             const auto size = command_words(op) * 4;
             if (!size) halt("unsupported RDP command", op);
             if (dp_end - cursor < size) break; // More data may arrive on the next END write.
@@ -320,8 +332,9 @@ struct Machine : recomp_context, Memory {
         std::memcpy(&state, flags.data()+index, 4);
         if ((state & 0x01010101u) != 0x01010101u)
             for (unsigned i = 0; i < 4; ++i) require_byte(index+i);
-        const auto* p = ram.data()+index;
-        return uint32_t(p[0]) << 24 | p[1] << 16 | p[2] << 8 | p[3];
+        if (index < ram_size && !(index & 3)) return native_word(index);
+        return uint32_t(guest_byte(index)) << 24 | guest_byte(index+1) << 16 |
+               guest_byte(index+2) << 8 | guest_byte(index+3);
     }
 
     uint32_t sp_fetch(uint32_t address) const {
@@ -346,7 +359,7 @@ struct Machine : recomp_context, Memory {
         for (unsigned i = 0; i < size; ++i) {
             const auto index = ram_size + ((address + i) & 4095);
             require_byte(index);
-            word = (word << 8) | ram[index];
+            word = (word << 8) | guest_byte(index);
         }
         return word;
     }
@@ -355,7 +368,7 @@ struct Machine : recomp_context, Memory {
         for (unsigned i = 0; i < size; ++i) {
             const auto index = ram_size + ((address+i) & 4095);
             check_store(index);
-            ram[index] = uint8_t(value >> (8*(size-1-i)));
+            guest_byte(index) = uint8_t(value >> (8*(size-1-i)));
             mark_byte(index, present | written);
         }
     }
@@ -530,10 +543,11 @@ struct Machine : recomp_context, Memory {
     uint32_t select_vector(std::initializer_list<uint32_t> candidates) {
         // Only reuse a position-independent, non-linking 16-byte trampoline
         // when the guest has actually installed those exact instructions.
+        observe(0x180, 16);
         for (unsigned i = 0; i < 16; ++i) require_byte(0x180 + i);
         for (auto candidate : candidates) {
             const auto source = cartridge.begin() + dmem_size + (candidate - app_entry);
-            if (std::equal(ram.begin()+0x180, ram.begin()+0x190, source))
+            if (matches_bytes(0x180, &*source, 16))
                 return vector_source = candidate;
         }
         halt("unprepared exception vector", 0x80000180);
@@ -556,19 +570,20 @@ struct Machine : recomp_context, Memory {
             }
             const auto start = m.base - 0x80000000u;
             if (start >= ram_size || m.size > ram_size-start) halt("invalid overlay extent", m.base);
-            auto bytes = ram.subspan(start, m.size);
+            observe(start, m.size);
+            std::vector<uint8_t> bytes;
             if (m.code.empty()) {
                 // Overlapping allocations can share an entry point. Reject a
                 // different prefix cheaply, but always verify the complete match.
                 if (m.first_word && m.size >= 4) {
-                    const auto prefix = uint32_t(bytes[0]) << 24 | uint32_t(bytes[1]) << 16 |
-                                        uint32_t(bytes[2]) << 8 | bytes[3];
+                    const auto prefix = native_word(start);
                     if (prefix != *m.first_word) continue;
                 }
+                bytes = snapshot(start, m.size);
                 Sha256 hash;
                 hash.update(bytes);
                 if (hash.finish() != m.hash) continue;
-            } else if (!std::equal(bytes.begin(), bytes.end(), m.code.begin())) continue;
+            } else if (!matches_bytes(start, m.code.data(), m.size)) continue;
             if (!std::all_of(flags.begin()+start, flags.begin()+start+m.size,
                              [](uint8_t f) { return f & present; })) continue;
             if (selected) halt("ambiguous overlay identity", address);
@@ -947,7 +962,7 @@ struct Machine : recomp_context, Memory {
         if (ipl3 ? (size != dmem_size && size != dmem_size + 0x648 && size != dmem_size + 0x64c)
                  : (start >= ram_size || size > ram_size - start))
             throw std::runtime_error("invalid handoff extent");
-        auto data = std::span(ram).subspan(start, size);
+        std::vector<uint8_t> data(size);
         if (extra > (ipl3 ? 64u * 1024 * 1024 - dmem_size : dmem_size))
             throw std::runtime_error("invalid cartridge extent");
         const auto prefix = ipl3 ? dmem_size : 0u;
@@ -956,6 +971,7 @@ struct Machine : recomp_context, Memory {
             (extra && !std::cin.read(reinterpret_cast<char*>(cartridge.data() + prefix), extra)) ||
             std::cin.peek() != EOF)
             throw std::runtime_error("incorrect handoff byte count");
+        write_bytes(start, data);
         if (ipl3) std::copy_n(data.begin(), prefix, cartridge.begin());
         Sha256 hash;
         hash.update(data);
@@ -1012,11 +1028,12 @@ struct Machine : recomp_context, Memory {
         if (si.reading) {
             if (const auto* error = si.commands(true)) halt(error, si.dram);
             for (unsigned i = 0; i < si.pif.size(); ++i) check_store(si.dram + i);
-            std::copy(si.pif.begin(), si.pif.end(), ram.begin() + si.dram);
+            write_bytes(si.dram, si.pif);
             for (unsigned i = 0; i < si.pif.size(); ++i) mark_byte(si.dram + i, present | written);
         } else {
+            observe(si.dram, uint32_t(si.pif.size()));
             for (unsigned i = 0; i < si.pif.size(); ++i) require_byte(si.dram + i);
-            std::copy_n(ram.begin() + si.dram, si.pif.size(), si.pif.begin());
+            read_bytes(si.dram, si.pif);
             if (si.pif.back() != 1) halt("unsupported PIF control flags", si.pif.back());
             if (const auto* error = si.commands(false)) halt(error, si.dram);
             si.pif.back() = 0;
@@ -1062,13 +1079,14 @@ struct Machine : recomp_context, Memory {
             else dma_sources[source_count++ % dma_sources.size()] = {pos, pos + pi.length};
         }
         if (pi.to_cart) {
+            observe(pi.dram, pi.length);
             for (uint32_t i = 0; i < pi.length; ++i) require_byte(pi.dram + i);
-            std::copy_n(ram.begin() + pi.dram, pi.length, sram.begin() + offset);
+            read_bytes(pi.dram, std::span(sram).subspan(offset, pi.length));
             ++pi.sram_writes;
         } else {
             const auto& source = pi.media ? sram : cartridge;
             for (uint32_t i = 0; i < pi.length; ++i) check_store(pi.dram + i);
-            std::copy_n(source.begin() + offset, pi.length, ram.begin() + pi.dram);
+            write_bytes(pi.dram, std::span(source).subspan(offset, pi.length));
             for (uint32_t i = 0; i < pi.length; ++i) mark_byte(pi.dram + i, present | written);
             if (pi.media) ++pi.sram_reads;
         }
@@ -1106,6 +1124,7 @@ struct Machine : recomp_context, Memory {
         const uint32_t start = translate(gpr(int32_t(address)), 4, false);
         if (start >= memory_size || size > memory_size - start)
             throw std::runtime_error("invalid code extent");
+        observe(start, size);
         for (uint32_t i = start; i < start + size; ++i)
             flags[i] |= code;
     }
@@ -1168,6 +1187,7 @@ struct Machine : recomp_context, Memory {
 
     template<class T> T read(gpr address) {
         auto pa = translate(address, sizeof(T), false);
+        observe(pa, sizeof(T));
         if constexpr (sizeof(T) == 4) {
             if (pa < ram_size && !rdram.configuring && (flags[pa] & (present | pif_token)) == present)
                 return T(checked_word(pa));
@@ -1231,7 +1251,7 @@ struct Machine : recomp_context, Memory {
                 if (!(flags[pa+i] & pif_token)) halt("partial PIF status spill", pa);
             pending_pif = true;
             pending_bytes = 0;
-            return T(ram[pa+3]);
+            return T(guest_byte(pa+3));
         }
         // A word copied out of untouched RDRAM can be carried opaquely. It
         // cannot drive address arithmetic, branching or device writes.
@@ -1246,7 +1266,7 @@ struct Machine : recomp_context, Memory {
         uint64_t result = 0;
         for (unsigned i = 0; i < sizeof(T); ++i) {
             require_byte(pa+i);
-            result = (result << 8) | ram[pa+i];
+            result = (result << 8) | guest_byte(pa+i);
         }
         if (pa < ram_size && sizeof(T) == 4 && rdram.configuring)
             return T(rdram.read(pa, uint32_t(result)));
@@ -1258,6 +1278,7 @@ struct Machine : recomp_context, Memory {
         const uint32_t pa = translate(address, 1, store);
         const unsigned offset = pa & 3, count = left ? 4 - offset : offset + 1;
         const auto first = left ? pa : pa - offset;
+        if constexpr (!store) observe(first, count);
         if constexpr (store) {
             for (unsigned i = 0; i < count; ++i)
                 check_store(first+i);
@@ -1270,11 +1291,11 @@ struct Machine : recomp_context, Memory {
             const auto byte = left ? 3 - i : count - 1 - i;
             const auto shift = byte * 8;
             if constexpr (store) {
-                ram[first+i] = uint8_t(word >> shift);
+                guest_byte(first+i) = uint8_t(word >> shift);
                 mark_byte(first+i, present | written);
             } else {
                 require_byte(first+i);
-                word = (word & ~(255u << shift)) | (uint32_t(ram[first+i]) << shift);
+                word = (word & ~(255u << shift)) | (uint32_t(guest_byte(first+i)) << shift);
                 pending_bytes |= uint8_t(1u << byte);
             }
         }
@@ -1391,7 +1412,7 @@ struct Machine : recomp_context, Memory {
         for (unsigned i = 0; i < sizeof(T); ++i) check_store(pa+i);
         if (sizeof(T) == 4 && store_pif) {
             for (unsigned i = 0; i < 4; ++i) mark_byte(pa+i, pif_token);
-            ram[pa+3] = uint8_t(value);
+            guest_byte(pa+3) = uint8_t(value);
             ++stores;
             return;
         }
@@ -1404,7 +1425,7 @@ struct Machine : recomp_context, Memory {
             return;
         }
         for (unsigned i = 0; i < sizeof(T); ++i) {
-            ram[pa+i] = uint8_t(uint64_t(value) >> ((sizeof(T) - 1 - i) * 8));
+            guest_byte(pa+i) = uint8_t(uint64_t(value) >> ((sizeof(T) - 1 - i) * 8));
             mark_byte(pa+i, present | written);
         }
         ++stores;
@@ -1417,12 +1438,12 @@ struct Machine : recomp_context, Memory {
         }
     }
 
-    std::span<const uint8_t> vi_bytes() const {
+    std::vector<uint8_t> vi_bytes() const {
         if ((vi_mask & 7) != 7 || vi[1] >= ram_size) return {};
         uint32_t end = vi[1];
         while (end < ram_size && flags[end] & written)
             ++end;
-        return std::span(ram).subspan(vi[1], end - vi[1]);
+        return snapshot(vi[1], end - vi[1]);
     }
 
     void report(const Halt& stop) const {
@@ -1485,7 +1506,7 @@ struct Machine : recomp_context, Memory {
              std::string_view(stop.reason) == "unprepared physical code") &&
             target <= ram_size - 64 && source_count) {
             Sha256 hash;
-            hash.update(std::span(ram).subspan(target, 64));
+            hash.update(snapshot(target, 64));
             std::cout << ",\"code_sha256\":\"" << hash.finish() << "\",\"dma_sources\":[";
             for (unsigned i = 0; i < std::min<size_t>(source_count, dma_sources.size()); ++i) {
                 if (i) std::cout << ',';
@@ -1502,7 +1523,7 @@ struct Machine : recomp_context, Memory {
                 std::cout << ",\"observed_start\":" << 0x80000000u + begin << ",\"observed_text\":\"";
                 constexpr char digits[] = "0123456789abcdef";
                 for (auto i = begin; i < end; ++i)
-                    std::cout << digits[ram[i] >> 4] << digits[ram[i] & 15];
+                    std::cout << digits[guest_byte(i) >> 4] << digits[guest_byte(i) & 15];
                 std::cout << '"';
             }
         }
@@ -1542,7 +1563,7 @@ struct Machine : recomp_context, Memory {
             while (end < ram_size && end - stop.detail < dmem_size && flags[end] & written) ++end;
             if (end > stop.detail) {
                 Sha256 hash;
-                hash.update(std::span(ram).subspan(stop.detail, end - stop.detail));
+                hash.update(snapshot(stop.detail, end - stop.detail));
                 std::cout << ",\"copy_bytes\":" << end - stop.detail << ",\"copy_sha256\":\"" << hash.finish() << '"';
             }
         }
