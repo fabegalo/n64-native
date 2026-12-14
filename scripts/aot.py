@@ -625,6 +625,14 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
                 candidates.append([base, start, start+length, False, digest])
         # MIO0 is decoded offline for identification only. The guest still
         # performs decompression. No bytes are injected into the machine.
+        # An indirect target can lie inside the decoded image. Locate its
+        # observed fetch window there; every aligned match is a candidate.
+        fetched = None
+        if "observed_text" in stop and "observed_start" in stop:
+            begin = stop["observed_start"]
+            fetched = bytes.fromhex(stop["observed_text"])[pc-begin:pc-begin+64] if begin <= pc else b""
+            if hashlib.sha256(fetched).hexdigest() != stop.get("code_sha256"):
+                fetched = None
         if 0x80000000 <= pc < 0x80000000+RAM_SIZE and not pc & 3 and not candidates:
             for start, end in stop["dma_sources"]:
                 if cart[start:start+4] != b"MIO0" or end-start > WINDOW:
@@ -635,10 +643,17 @@ def boot_evidence(stop, data, observed, application=None, window=0, cart=b"", va
                     continue
                 if not 64 <= len(text) <= WINDOW or len(text) & 3:
                     continue
-                if hashlib.sha256(text[:64]).hexdigest() != stop.get("code_sha256"):
-                    continue
-                if pc+len(text) <= 0x80000000+RAM_SIZE and (pc+len(text) <= entry or pc >= entry+window):
-                    candidates.append([pc, start, end, True, hashlib.sha256(text).hexdigest()])
+                offsets = [0] if hashlib.sha256(text[:64]).hexdigest() == stop.get("code_sha256") else []
+                at = text.find(fetched, 4) if fetched else -1
+                while at >= 0:
+                    if not at & 3:
+                        offsets.append(at)
+                    at = text.find(fetched, at+1)
+                for offset in offsets:
+                    base = pc - offset
+                    if (base >= 0x80000000 and base+len(text) <= 0x80000000+RAM_SIZE and
+                            (base+len(text) <= entry or base >= entry+window)):
+                        candidates.append([base, start, end, True, hashlib.sha256(text).hexdigest()])
         if len(candidates) == 1 and candidates[0] not in observed.get("cart_loads", []):
             observed.setdefault("cart_loads", []).append(candidates[0])
             stop.pop("observed_text", None)

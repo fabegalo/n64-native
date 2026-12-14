@@ -564,6 +564,39 @@ class Discovery(unittest.TestCase):
         stop["dma_sources"][0][1] += len(compressed)
         self.assertFalse(aot.boot_evidence(stop, header, {}, None, len(cart), cart + compressed))
 
+    def test_indirect_target_inside_mio0_image(self):
+        # The guest decompresses an image and calls into its middle.
+        base = ENTRY + 0x40000
+        text = bytes(range(256)) * 2 + struct.pack(">16I", *range(0x24010001, 0x24010011)) + bytes(64)
+        controls = bytes([0xff]) * (len(text)//8)
+        stream = b"MIO0" + struct.pack(">III", len(text), 16+len(controls), 16+len(controls)) + controls + text
+        cart = bytes(64) + stream
+        self.assertEqual(aot.decode_mio0(cart, 64, len(cart)), text)
+        header = struct.pack(">8xI", ENTRY)
+        target = base + 512
+        live = b"data" + text[4:]
+        stop = dict(reason="unresolved native target", pc=hex(ENTRY), detail=hex(target), application_start=1,
+                    dma_sources=[[64, len(cart)]], observed_start=base, observed_text=live.hex(),
+                    code_sha256=hashlib.sha256(text[512:576]).hexdigest())
+        evidence = {}
+        self.assertTrue(aot.boot_evidence(dict(stop), header, evidence, True, 64, cart))
+        self.assertEqual(evidence["cart_loads"],
+                         [[base, 64, len(cart), True, hashlib.sha256(text).hexdigest()]])
+        # The observed window must reproduce the reported fetch hash.
+        forged = dict(stop, code_sha256=hashlib.sha256(bytes(64)).hexdigest())
+        self.assertNotIn("cart_loads", self._evidence(forged, header, cart))
+        # A window found twice in one image is ambiguous.
+        twice = text + text[512:576]
+        controls = bytes([0xff]) * (len(twice)//8)
+        stream = b"MIO0" + struct.pack(">III", len(twice), 16+len(controls), 16+len(controls)) + controls + twice
+        self.assertNotIn("cart_loads", self._evidence(dict(stop, dma_sources=[[64, 64+len(stream)]]),
+                                                      header, bytes(64) + stream))
+
+    def _evidence(self, stop, header, cart):
+        evidence = {}
+        aot.boot_evidence(stop, header, evidence, True, 64, cart)
+        return evidence
+
     def test_large_overlay_and_unmapped_gap(self):
         # The call is far from either end of the text. The leading JAL is
         # relocated, and the observation starts on an unaligned byte.
