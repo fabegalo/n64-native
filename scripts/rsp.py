@@ -24,6 +24,9 @@ def instruction(i):
         return f"sp.put({i.rd}, {complement}({rs} {symbol} {rt}));"
     if i.op == 0 and i.fn == 8 and not (i.word & 0x1fffc0):
         return f"sp.next = {rs} & 4092;"
+    if i.op == 0 and i.fn == 9 and not (i.word & 0x1f07c0):
+        # JALR reads its target before linking, even when rd equals rs.
+        return f"{{ const uint32_t target = {rs} & 4092; sp.put({i.rd}, {(i.pc+8) & 4095}); sp.next = target; }}"
     if i.op == 16 and not i.word & 0x7ff:
         if i.rs == 0:
             return put(f"sp_read({i.rd})")

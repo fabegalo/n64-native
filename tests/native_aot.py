@@ -403,6 +403,16 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 0, state)
         self.assertEqual((state["task_instructions"], state["v1"]), (67, 42))
 
+    def test_rsp_jump_and_link_register(self):
+        # JALR $ra, $s8 to IMEM 0x14 links pc+8 and runs its delay slot.
+        # Both $s8 and $ra are then stored as one word: (ra << 8) | v0.
+        code = [0x241e0014, 0x03c0f809, 0x24020007, 13, 0,
+                0x001f2200, 0x00822025, 0xac040020, 13, 0]
+        status, result = self.run_task(code)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual(state["v1"], (12 << 8) | 7)
+
     def test_rsp_transpose(self):
         # DMEM 0x40..0x4f contains 01..10. LTV starts at byte 2 and
         # STV stores the same diagonal at 0x21, wrapping byte 02 to 0x20.
