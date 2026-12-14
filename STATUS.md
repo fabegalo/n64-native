@@ -51,4 +51,6 @@ Each cell gives retired instructions and the first unresolved effect for an inde
 
 ## Next action
 
-Compare performance through gameplay against the 19,800-scan route as well as the short boot test. Preserve CPU-unit reuse, memory coherence, guest timing, VI and PCM. Validate real-time control and audio on physical devices. Reset, other cartridge revisions and platforms still need independent validation.
+On CZLE rev 2 (Windows x64, RTX 4070), the 19,800-scan scripted route took 1,102.63 s at `7da4086`, 1,139.48 s with revised readback and 952.32 s with direct Vulkan presentation (hidden SDL window, virtual audio). The last run reached 34.8% of the diagnostic clock. The runs matched at 165 sampled CPU boundaries and on PCM, SRAM and all common final state fields. Readback runs also matched the final pixels. Host load varied and direct presentation had no pixel capture. The route read SRAM three times without a write.
+
+Prioritize the 1,412,765 RDP idle calls (412.76 s in the direct run). Preserve CPU and DMA visibility, FullSync ordering and changed-byte checks while reducing waits. Validate live controls, audio and a save/reload on physical devices. Reset, other revisions and platforms still need independent validation.

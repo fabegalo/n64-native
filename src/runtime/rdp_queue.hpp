@@ -41,8 +41,12 @@ struct RdpQueue {
             reads.set(i % reads.size());
     }
 
-    bool defer(std::span<const uint32_t> words) {
-        bool load = false, fence = false;
+    // Return the prefix that must retire now. A trailing upload can travel
+    // with the next draw, even when this END also completed an earlier draw.
+    size_t immediate(std::span<const uint32_t> words) {
+        const auto total = words.size();
+        size_t fence = 0;
+        bool load = false;
         while (!words.empty()) {
             const auto a = words.front(), op = a >> 24 & 63;
             const auto count = command_words(op);
@@ -54,11 +58,14 @@ struct RdpQueue {
             } else if (op == 0x30 || op == 0x33 || op == 0x34) {
                 load = true;
                 track(op, a, words[1]);
-            } else if ((op >= 8 && op <= 15) || op == 0x24 || op == 0x25 || op == 0x36 || op == 0x29)
-                fence = true;
+            } else if ((op >= 8 && op <= 15) || op == 0x24 || op == 0x25 || op == 0x36 || op == 0x29) {
+                fence = total - words.size() + count;
+                load = false;
+                reads.reset();
+            }
             words = words.subspan(count);
         }
-        return !fence && (load || !pending.empty());
+        return load || (!fence && !pending.empty()) ? fence : total;
     }
 };
 } // namespace n64

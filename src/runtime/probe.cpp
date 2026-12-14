@@ -49,12 +49,15 @@ int main(int argc, char** argv) {
         if (play || (recording && restoring)) return 2;
         if (recording) n64::RdpJournal::recording = &journal;
 #endif
-        n64::Machine state;
 #ifdef N64_SDL
         std::unique_ptr<n64::SdlSession> session;
+#endif
+        n64::Machine state;
+#ifdef N64_SDL
         if (play) {
-            session = std::make_unique<n64::SdlSession>();
+            session = std::make_unique<n64::SdlSession>(false, true);
             state.host = session.get();
+            state.display = session.get();
         }
 #endif
 #ifdef N64_SRAM_SIZE

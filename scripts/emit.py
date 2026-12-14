@@ -535,7 +535,8 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             if base is not None:
                 _, text, _, graph = variants[i-1]
                 name = f"overlay_{base:08x}_{digest}_"
-                protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}"}});')
+                prefix = int.from_bytes(text[:4], "big")
+                protection.append(f'state.variants.push_back({{{base}u, {len(text)}u, "{digest}", {{}}, false, {prefix}u}});')
             if plans and (base, digest) in plans:
                 base, text, graph, reloc, checks, key = plans[base, digest]
                 name = f"linked_{key}_"

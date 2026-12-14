@@ -6,7 +6,15 @@
 #include <span>
 #include <vector>
 
+struct VkInstance_T;
+struct VkSurfaceKHR_T;
 namespace n64 {
+struct VulkanWindow {
+    virtual ~VulkanWindow() = default;
+    virtual const char* const* extensions(uint32_t& count) = 0;
+    virtual VkSurfaceKHR_T* create_surface(VkInstance_T*) = 0;
+    virtual void drawable_size(unsigned& width, unsigned& height) = 0;
+};
 struct Memory;
 // Sizes are in 32-bit words. Reserved opcodes must never reach the
 // internal control commands of the renderer.
@@ -22,7 +30,7 @@ class OriginalGpu {
     std::unique_ptr<Impl> impl;
 public:
     using ChangeCallback = void (*)(void*, uint32_t);
-    explicit OriginalGpu(Memory&);
+    explicit OriginalGpu(Memory&, VulkanWindow* = nullptr);
     ~OriginalGpu();
     void submit(std::span<const uint32_t> words, ChangeCallback changed = nullptr, void* opaque = nullptr);
     std::vector<uint8_t> scanout(const std::array<uint32_t, 14>& vi, unsigned& width, unsigned& height);

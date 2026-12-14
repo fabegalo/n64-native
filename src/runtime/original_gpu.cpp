@@ -4,10 +4,14 @@
 #include "rdp_journal.hpp"
 #endif
 #include "rdp_device.hpp"
+#include <algorithm>
 #include <bit>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
+#include <string>
 #include <bitset>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <tmmintrin.h>
@@ -28,10 +32,164 @@ static void swap_ssse3(uint8_t* data, unsigned size) {
 #endif
 
 namespace n64 {
+namespace {
+void check_vk(VkResult result) {
+    if (result != VK_SUCCESS)
+        throw std::runtime_error("Vulkan presentation failed: " + std::to_string(int(result)));
+}
+
+struct Presentation {
+    Vulkan::Context& context;
+    Vulkan::Device& device;
+    VulkanWindow& window;
+    VkSurfaceKHR surface;
+    VkSwapchainKHR chain{};
+    VkExtent2D extent{};
+    std::vector<VkImage> images;
+
+    Presentation(Vulkan::Context& ctx, Vulkan::Device& dev, VulkanWindow& win)
+        : context(ctx), device(dev), window(win), surface(win.create_surface(ctx.get_instance())) {}
+    ~Presentation() {
+        reset();
+        vkDestroySurfaceKHR(context.get_instance(), surface, nullptr);
+    }
+    void reset() {
+        if (!chain) return;
+        device.wait_idle();
+        device.get_device_table().vkDestroySwapchainKHR(context.get_device(), chain, nullptr);
+        chain = {};
+    }
+    bool create(VkExtent2D size, VkFormat source) {
+        const auto gpu = context.get_gpu();
+        VkSurfaceCapabilitiesKHR caps;
+        check_vk(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps));
+        extent = caps.currentExtent;
+        if (extent.width == UINT32_MAX) {
+            extent.width = std::clamp(size.width, caps.minImageExtent.width, caps.maxImageExtent.width);
+            extent.height = std::clamp(size.height, caps.minImageExtent.height, caps.maxImageExtent.height);
+        }
+        if (!extent.width || !extent.height) return false;
+        uint32_t count = 0;
+        check_vk(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, nullptr));
+        std::vector<VkSurfaceFormatKHR> formats(count);
+        check_vk(vkGetPhysicalDeviceSurfaceFormatsKHR(gpu, surface, &count, formats.data()));
+        const auto supported = [&](VkFormat format, unsigned bits) {
+            VkFormatProperties props;
+            vkGetPhysicalDeviceFormatProperties(gpu, format, &props);
+            return (props.optimalTilingFeatures & bits) == bits;
+        };
+        VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+        info.surface = surface;
+        info.minImageCount = caps.minImageCount + (caps.minImageCount != caps.maxImageCount);
+        for (auto f : formats)
+            if (f.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR &&
+                (f.format == VK_FORMAT_B8G8R8A8_UNORM || f.format == VK_FORMAT_R8G8B8A8_UNORM) &&
+                supported(f.format, VK_FORMAT_FEATURE_BLIT_DST_BIT)) {
+                info.imageFormat = f.format;
+                break;
+            }
+        if (!info.imageFormat || !(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+            !(caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ||
+            !(caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) ||
+            !supported(source, VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT))
+            throw std::runtime_error("Unsupported Vulkan VI surface");
+        info.imageExtent = extent;
+        info.imageArrayLayers = 1;
+        info.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+        info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        const auto& vk = device.get_device_table();
+        const auto dev = context.get_device();
+        check_vk(vk.vkCreateSwapchainKHR(dev, &info, nullptr, &chain));
+        check_vk(vk.vkGetSwapchainImagesKHR(dev, chain, &count, nullptr));
+        images.resize(count);
+        check_vk(vk.vkGetSwapchainImagesKHR(dev, chain, &count, images.data()));
+        return true;
+    }
+
+    bool present(const Vulkan::Image& source) {
+        const auto& vk = device.get_device_table();
+        for (unsigned attempt = 0; attempt < 3; ++attempt) {
+            VkExtent2D size;
+            window.drawable_size(size.width, size.height);
+            if (!size.width || !size.height) return false;
+            if (size.width != extent.width || size.height != extent.height) reset();
+            if (!chain && !create(size, source.get_format())) return false;
+            auto ready = device.request_legacy_semaphore();
+            uint32_t index;
+            auto result = vk.vkAcquireNextImageKHR(context.get_device(), chain, 1'000'000'000,
+                                                   ready->get_semaphore(), VK_NULL_HANDLE, &index);
+            if (result == VK_ERROR_OUT_OF_DATE_KHR) { reset(); continue; }
+            if (result != VK_SUBOPTIMAL_KHR) check_vk(result);
+            ready->signal_external();
+            ready->set_signal_is_foreign_queue();
+            device.add_wait_semaphore(Vulkan::CommandBuffer::Type::Generic, std::move(ready),
+                                      VK_PIPELINE_STAGE_2_TRANSFER_BIT, true);
+            auto cmd = device.request_command_buffer();
+            auto cb = cmd->get_command_buffer();
+            VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = images[index];
+            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            auto transition = [&](VkImageLayout layout, VkAccessFlags access) {
+                barrier.newLayout = layout;
+                barrier.dstAccessMask = access;
+                vk.vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                        0, 0, nullptr, 0, nullptr, 1, &barrier);
+                barrier.oldLayout = layout;
+                barrier.srcAccessMask = access;
+            };
+            transition(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT);
+            const int w = int(extent.width), h = int(extent.height);
+            const int x = std::max(0, (w-h*4/3)/2), y = std::max(0, (h-w*3/4)/2);
+            if (x || y) {
+                VkClearColorValue black{{0, 0, 0, 1}};
+                vk.vkCmdClearColorImage(cb, barrier.image, barrier.oldLayout, &black, 1, &barrier.subresourceRange);
+                transition(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT);
+            }
+            VkImageBlit blit{};
+            blit.srcSubresource = blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            blit.srcOffsets[1] = {int(source.get_width()), int(source.get_height()), 1};
+            blit.dstOffsets[0] = {x, y, 0};
+            blit.dstOffsets[1] = {w-x, h-y, 1};
+            // Public scanout returns a sampling image. VI may retain it for the next field.
+            cmd->image_barrier(source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                               VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+                               VK_PIPELINE_STAGE_2_BLIT_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+            vk.vkCmdBlitImage(cb, source.get_image(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                              barrier.image, barrier.oldLayout, 1, &blit, VK_FILTER_LINEAR);
+            cmd->image_barrier(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                               VK_PIPELINE_STAGE_2_BLIT_BIT, 0,
+                               VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            transition(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0);
+            Vulkan::Fence done;
+            device.submit(cmd, &done);
+            // Finish the VI read before returning imported pages to the CPU.
+            if (!done->wait_timeout(UINT64_MAX)) throw std::runtime_error("Vulkan VI blit failed");
+            VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+            info.swapchainCount = 1;
+            info.pSwapchains = &chain;
+            info.pImageIndices = &index;
+            device.external_queue_lock();
+            auto status = vk.vkQueuePresentKHR(context.get_queue_info().queues[Vulkan::QUEUE_INDEX_GRAPHICS], &info);
+            device.external_queue_unlock();
+            if (status == VK_ERROR_OUT_OF_DATE_KHR) { reset(); continue; }
+            if (status != VK_SUBOPTIMAL_KHR) check_vk(status);
+            if (status == VK_SUBOPTIMAL_KHR || result == VK_SUBOPTIMAL_KHR) reset();
+            return true;
+        }
+        throw std::runtime_error("Vulkan surface remained out of date");
+    }
+};
+}
+
 struct OriginalGpu::Impl {
     Vulkan::Context context;
     Vulkan::Device device;
+    std::unique_ptr<Presentation> presentation;
     std::unique_ptr<RDP::CommandProcessor> processor;
+    RDP::VIScanoutBuffer readback;
     Memory& memory;
 #ifdef N64_CHECKPOINT
     RdpJournal* journal = RdpJournal::recording;
@@ -40,13 +198,26 @@ struct OriginalGpu::Impl {
     std::bitset<page_count> converted, dirty;
     std::vector<uint8_t> before;
     bool track_changes = false, coherent = false;
+    using Clock = std::chrono::steady_clock;
+    const bool measure = [] {
+        auto* value = std::getenv("PARALLEL_RDP_MEASURE_SYNC_TIME");
+        return value && std::atoi(value) > 0;
+    }();
+    Clock::duration idle_time{}, scan_wait{};
+    uint64_t fences = 0, scans = 0;
 
-    explicit Impl(Memory& mem) : memory(mem), before(mem.ram_size) {
+    explicit Impl(Memory& mem, VulkanWindow* window) : memory(mem), before(mem.ram_size) {
         if (std::getenv("PARALLEL_RDP_DUMP_PATH"))
             throw std::runtime_error("Disable RDP dumping for cartridge diagnostics");
-        if (!Vulkan::Context::init_loader(nullptr) ||
-            !context.init_instance_and_device(nullptr, 0, nullptr, 0))
-            throw std::runtime_error("Cannot initialize Vulkan");
+        if (!Vulkan::Context::init_loader(nullptr)) throw std::runtime_error("Cannot load Vulkan");
+        uint32_t count = 0;
+        auto names = window ? window->extensions(count) : nullptr;
+        if (!context.init_instance(names, count)) throw std::runtime_error("Cannot initialize Vulkan instance");
+        if (window) presentation = std::make_unique<Presentation>(context, device, *window);
+        const char* swapchain = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        if (!context.init_device(nullptr, window ? presentation->surface : VK_NULL_HANDLE,
+                                 window ? &swapchain : nullptr, window ? 1 : 0))
+            throw std::runtime_error("Cannot initialize Vulkan device");
         device.set_context(context);
         device.init_frame_contexts(2);
         auto& features = device.get_device_features();
@@ -68,6 +239,10 @@ struct OriginalGpu::Impl {
     ~Impl() {
         processor->idle();
         processor->set_rdram_access_callback(nullptr, nullptr);
+        if (measure)
+            std::fprintf(stderr, "RDP idle %llu calls %.3f ms, VI readback %llu waits %.3f ms\n",
+                static_cast<unsigned long long>(fences), std::chrono::duration<double, std::milli>(idle_time).count(),
+                static_cast<unsigned long long>(scans), std::chrono::duration<double, std::milli>(scan_wait).count());
     }
 
     // The CPU and RSP use big-endian bytes. The shader ABI uses native
@@ -139,15 +314,24 @@ struct OriginalGpu::Impl {
     }
     struct Access {
         Impl& gpu;
-        explicit Access(Impl& g, bool full, bool changes = false) : gpu(g) {
+        bool completed = false;
+        explicit Access(Impl& g, bool changes = false, unsigned offset = 0, unsigned length = 0) : gpu(g) {
             gpu.converted.reset();
             gpu.dirty.reset();
             gpu.track_changes = changes;
-            if (full || !gpu.coherent) gpu.access_range(0, Memory::ram_size, false);
+            if (!gpu.coherent) gpu.access_range(0, Memory::ram_size, false);
+            else gpu.access_range(offset, length, false);
             gpu.processor->end_write_rdram();
         }
         ~Access() {
-            gpu.processor->idle();
+            if (!completed) {
+                const auto start = gpu.measure ? Clock::now() : Clock::time_point{};
+                gpu.processor->idle();
+                if (gpu.measure) {
+                    gpu.idle_time += Clock::now() - start;
+                    ++gpu.fences;
+                }
+            }
             gpu.processor->begin_read_rdram();
             for (unsigned page = 0; page < page_count; ++page)
                 if (gpu.converted[page]) swap_words(gpu.memory.ram.data()+page*page_size, page_size);
@@ -156,12 +340,11 @@ struct OriginalGpu::Impl {
                 for (unsigned page = 0; page < page_count; ++page)
                     if (gpu.dirty[page]) gpu.journal->written(page, gpu.memory.ram.data()+page*page_size);
 #endif
-            gpu.converted.reset();
         }
     };
 };
 
-OriginalGpu::OriginalGpu(Memory& mem) : impl(std::make_unique<Impl>(mem)) {}
+OriginalGpu::OriginalGpu(Memory& mem, VulkanWindow* window) : impl(std::make_unique<Impl>(mem, window)) {}
 OriginalGpu::~OriginalGpu() = default;
 
 void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed, void* opaque) {
@@ -170,11 +353,12 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
 #endif
     // The renderer's FIFO copies command words. Register setters have no
     // RDRAM footprint, so they can remain queued across DP END writes.
-    // Draws, texture loads and syncs always use the ownership fence below.
+    // Load/Pipe/Tile syncs also stay ordered in the FIFO. FullSync still fences.
     // VI drains this same FIFO in begin_frame_context before scanout.
     while (!words.empty()) {
         const unsigned op = (words.front() >> 24) & 63;
-        if (!(op == 0 || (op >= 0x2a && op <= 0x2f) || op == 0x32 || op == 0x35 || op >= 0x37))
+        if (!(op == 0 || (op >= 0x26 && op <= 0x28) || (op >= 0x2a && op <= 0x2f) ||
+              op == 0x32 || op == 0x35 || op >= 0x37))
             break;
         if (words.size() < 2) throw std::runtime_error("Invalid RDP command stream");
         impl->processor->enqueue_command(2, words.data());
@@ -182,7 +366,7 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
     }
     if (words.empty()) return;
     {
-        Impl::Access access(*impl, false, changed != nullptr);
+        Impl::Access access(*impl, changed != nullptr);
         while (!words.empty()) {
             unsigned count = command_words((words[0] >> 24) & 63);
             if (!count || count > words.size()) throw std::runtime_error("Invalid RDP command stream");
@@ -194,6 +378,8 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
         for (unsigned page = 0; page < Impl::page_count; ++page) {
             const auto at = page*Impl::page_size;
             if (!impl->dirty[page]) continue;
+            // Most of the bound target is untouched by a small primitive.
+            if (!std::memcmp(impl->memory.ram.data()+at, impl->before.data()+at, Impl::page_size)) continue;
 #if defined(_M_X64) || defined(__x86_64__)
             static_assert(Impl::page_size % 16 == 0);
             for (unsigned i = at; i < at+Impl::page_size; i += 16) {
@@ -206,7 +392,6 @@ void OriginalGpu::submit(std::span<const uint32_t> words, ChangeCallback changed
                 }
             }
 #else
-            if (!std::memcmp(impl->memory.ram.data()+at, impl->before.data()+at, Impl::page_size)) continue;
             for (unsigned i = at; i < at+Impl::page_size; ++i)
                 if (impl->memory.ram[i] != impl->before[i]) changed(opaque, i);
 #endif
@@ -218,15 +403,43 @@ std::vector<uint8_t> OriginalGpu::scanout(const std::array<uint32_t, 14>& vi,
 #ifdef N64_CHECKPOINT
     if (impl->journal) impl->journal->scan(vi);
 #endif
-    Impl::Access access(*impl, true);
     auto& processor = *impl->processor;
     processor.begin_frame_context();
-    for (unsigned i = 0; i < vi.size(); ++i) processor.set_vi_register(RDP::VIRegister(i), vi[i]);
-    std::vector<RDP::RGBA> pixels;
-    processor.scanout_sync(pixels, width, height);
-    static_assert(sizeof(RDP::RGBA) == 4);
-    std::vector<uint8_t> data(pixels.size() * 4);
-    if (!data.empty()) std::memcpy(data.data(), pixels.data(), data.size());
+    // Use the renderer's own footprint calculation, including AA and divot borders.
+    RDP::VideoInterface range{};
+    for (unsigned i = 0; i < vi.size(); ++i) {
+        processor.set_vi_register(RDP::VIRegister(i), vi[i]);
+        range.set_vi_register(RDP::VIRegister(i), vi[i]);
+    }
+    unsigned offset, length;
+    range.scanout_memory_range(offset, length);
+    Impl::Access access(*impl, false, offset, length);
+    if (impl->presentation) {
+        auto image = processor.scanout();
+        width = image ? image->get_width() : 0;
+        height = image ? image->get_height() : 0;
+        if (image && impl->presentation->present(*image)) access.completed = impl->coherent;
+        return {};
+    }
+    auto& buffer = impl->readback;
+    processor.scanout_async_buffer(buffer);
+    width = buffer.width;
+    height = buffer.height;
+    std::vector<uint8_t> data(size_t(width) * height * 4);
+    if (!data.empty()) {
+        const auto start = impl->measure ? Impl::Clock::now() : Impl::Clock::time_point{};
+        if (!buffer.fence->wait_timeout(UINT64_MAX)) throw std::runtime_error("Vulkan VI copy failed");
+        if (impl->measure) {
+            impl->scan_wait += Impl::Clock::now() - start;
+            ++impl->scans;
+        }
+        // The image copy depends on VI reads. No draw is outstanding on entry.
+        // Incoherent imports still need the renderer's host timeline.
+        access.completed = impl->coherent;
+        auto* pixels = impl->device.map_host_buffer(*buffer.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+        std::memcpy(data.data(), pixels, data.size());
+        impl->device.unmap_host_buffer(*buffer.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+    }
 #ifdef N64_CHECKPOINT
     if (impl->journal) impl->journal->records.back().digest = RdpJournal::hash(data);
 #endif

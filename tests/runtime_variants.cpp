@@ -219,6 +219,29 @@ void checked_fetch(bool overlay, bool resident = false) {
 
 void sp_memory() {
     n64::Machine m;
+    const auto last = m.ram_size + m.dmem_size - 16;
+    for (unsigned i = 0; i < 16; ++i) {
+        m.ram[last+i] = uint8_t(i+1);
+        m.flags[last+i] = m.present | m.stale;
+    }
+    m.sp_transfer<false>(2, 0x1ff0, 0, 16);
+    for (unsigned i = 0; i < 8; ++i)
+        if (m.sp.v[2][i] != 0x102 + i*0x202) throw std::runtime_error("LQV lane order");
+    std::fill_n(m.ram.begin()+last, 16, 0);
+    m.sp_transfer<true>(2, 0xff0, 0, 16);
+    for (unsigned i = 0; i < 16; ++i)
+        if (m.ram[last+i] != i+1 || m.flags[last+i] != (m.stale | m.present | m.written))
+            throw std::runtime_error("SQV data or flags");
+    for (unsigned i = 0; i < 16; ++i) {
+        m.flags[last+i] = 0;
+        try {
+            m.sp_transfer<false>(2, 0xff0, 0, 16);
+            throw std::runtime_error("LQV accepted missing byte");
+        } catch (const n64::Halt& h) {
+            if (h.detail != m.sp_base+0xff0+i) throw std::runtime_error("LQV fault order");
+        }
+        m.flags[last+i] = m.present;
+    }
     constexpr auto imem = m.ram_size + m.dmem_size;
     for (unsigned i = 0; i < 8; ++i) m.ram[imem+i] = uint8_t(0x81+i);
     for (unsigned mask = 0; mask < 256; ++mask) {
@@ -251,19 +274,23 @@ void sp_memory() {
 void texture_dependencies() {
     n64::RdpQueue q;
     constexpr uint32_t upload[]{0x3d10000f, 0x1ff0, 0x34000000, 15u << 14};
-    if (!q.defer(upload) || !q.conflict(0x1000) || !q.conflict(0x2000) || q.conflict(0x3000))
+    if (q.immediate(upload) || !q.conflict(0x1000) || !q.conflict(0x2000) || q.conflict(0x3000))
         throw std::runtime_error("Incorrect tile read dependencies");
     constexpr uint32_t block[]{0x3d10000f, 0x3ffff8, 0x33000000, 15u << 12};
-    if (!q.defer(block) || !q.conflict(0) || !q.conflict(0x3fffff) ||
+    if (q.immediate(block) || !q.conflict(0) || !q.conflict(0x3fffff) ||
         q.conflict(0x400000) || !q.conflict(0x1000))
         throw std::runtime_error("Lost wrapped or earlier texture dependencies");
     constexpr uint32_t palette[]{0x3d1003ff, 0x8000, 0x30000008, (15u << 14) | 8};
-    if (!q.defer(palette) || !q.conflict(0x9000))
+    if (q.immediate(palette) || !q.conflict(0x9000))
         throw std::runtime_error("Missing palette dependency");
     constexpr uint32_t narrow[]{0x3d00000f, 0, 0x34000000, 15u << 14};
-    if (!q.defer(narrow) || !q.reads.all()) throw std::runtime_error("Unsafe packed texture");
+    if (q.immediate(narrow) || !q.reads.all()) throw std::runtime_error("Unsafe packed texture");
     constexpr uint32_t draw[]{0x36000000, 0}, sync[]{0x29000000, 0};
-    if (q.defer(draw) || q.defer(sync)) throw std::runtime_error("Missing DP boundary");
+    if (q.immediate(draw) != 2 || q.immediate(sync) != 2) throw std::runtime_error("Missing DP boundary");
+    constexpr uint32_t mixed[]{0x3d10000f, 0x1000, 0x34000000, 15u << 14,
+                               0x24000000, 0, 0, 0, 0x3d10000f, 0x8000, 0x34000000, 15u << 14};
+    if (q.immediate(mixed) != 8 || q.conflict(0x1000) || !q.conflict(0x8000))
+        throw std::runtime_error("Wrong texture dependencies after draw");
 #ifdef N64_ORIGINAL_GPU
     n64::Machine m;
     m.gpu = std::make_unique<n64::OriginalGpu>(m);
@@ -278,12 +305,18 @@ void texture_dependencies() {
     m.queue_dp(upload);
     m.queue_dp(sync);
     if (!m.dp_queue.pending.empty()) throw std::runtime_error("FullSync passed a texture read");
+    constexpr uint32_t restart[]{0x29000000, 0, 0x3d10000f, 0x1ff0, 0x34000000, 15u << 14};
+    m.queue_dp(restart);
+    if (m.dp_queue.pending.size() != 4 || !m.dp_queue.conflict(0x2000))
+        throw std::runtime_error("FullSync lost the trailing upload");
+    m.check_store(0x2000);
+    if (!m.dp_queue.pending.empty()) throw std::runtime_error("Trailing upload missed a store");
 #endif
 }
 
 int main() {
     try {
-        verify_multiply(std::index_sequence<4, 5, 6, 7, 12, 13, 14, 15>{});
+        verify_multiply(std::index_sequence<0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15>{});
         texture_dependencies();
         sp_memory();
         checked_fetch(false);
@@ -311,7 +344,8 @@ int main() {
         n64::Sha256 hash;
         hash.update(machine.ram.subspan(0x20000, length));
         const auto identity = hash.finish();
-        machine.variants.push_back({base, length, identity});
+        machine.variants.push_back({base, length, identity, {}, false, 0});
+        machine.variants.push_back({base, length, identity, {}, false, 1});
         const auto start = std::chrono::steady_clock::now();
         for (unsigned i = 0; i < 10000; ++i)
             if (machine.select_variant(base) != 1) throw std::runtime_error("Overlay selection failed");

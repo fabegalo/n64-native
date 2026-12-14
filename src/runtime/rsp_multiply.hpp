@@ -9,7 +9,7 @@ namespace n64 {
 // The element selector is an immediate in the original instruction.
 template<unsigned op, unsigned e>
 void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
-    static_assert((op >= 4 && op <= 7) || (op >= 12 && op <= 15));
+    static_assert(op < 16 && ((op & 4) || !(op & 2)));
 #if defined(_M_X64) || defined(__SSE2__)
     const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp.v[s].data()));
     auto y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(sp.v[t].data()));
@@ -21,7 +21,8 @@ void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
     constexpr unsigned kind = op & 3;
     auto hi = _mm_mulhi_epu16(x, y);
     auto lo = _mm_mullo_epi16(x, y);
-    if constexpr (kind == 0) {
+    if constexpr (!(op & 4)) hi = _mm_mulhi_epi16(x, y);
+    else if constexpr (kind == 0) {
         lo = hi;
         hi = _mm_setzero_si128();
     } else if constexpr (kind == 1)
@@ -32,7 +33,11 @@ void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
 
     auto pair = [&](unsigned lane, __m128i value) {
         auto* dest = reinterpret_cast<__m128i*>(sp.accumulator.data()+lane);
-        if constexpr (kind == 3) value = _mm_slli_epi64(value, 16);
+        if constexpr (!(op & 4)) {
+            // Double after widening: -32768 * -32768 needs a 33rd bit.
+            value = _mm_slli_epi64(value, 1);
+            if constexpr (!(op & 8)) value = _mm_add_epi64(value, _mm_set1_epi64x(32768));
+        } else if constexpr (kind == 3) value = _mm_slli_epi64(value, 16);
         if constexpr (op & 8) value = _mm_add_epi64(value, _mm_loadu_si128(dest));
         if constexpr ((op & 8) || kind == 3) {
             // Wrap at 48 bits, then sign-extend the accumulator for VSAR.
@@ -51,7 +56,11 @@ void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
             return _mm_unpacklo_epi64(_mm_shuffle_epi32(p, 0x88), _mm_shuffle_epi32(q, 0x88));
         };
         const auto middle = gather(_mm_srli_epi64(a, 16), _mm_srli_epi64(b, 16));
-        if constexpr (kind & 1) return middle;
+        if constexpr (!(op & 4)) {
+            if constexpr (!(op & 1)) return middle;
+            const auto over = _mm_cmpgt_epi32(middle, _mm_set1_epi32(32767));
+            return _mm_or_si128(over, _mm_andnot_si128(_mm_srai_epi32(middle, 31), middle));
+        } else if constexpr (kind & 1) return middle;
         const auto low = _mm_srai_epi32(_mm_slli_epi32(gather(a, b), 16), 16);
         const auto under = _mm_cmpgt_epi32(_mm_set1_epi32(-32768), middle);
         const auto over = _mm_cmpgt_epi32(middle, _mm_set1_epi32(32767));

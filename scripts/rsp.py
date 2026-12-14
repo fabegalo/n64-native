@@ -90,9 +90,9 @@ def instruction(i):
         return f"sp.read_accumulator({i.word >> 6 & 31}, {(26-i.rs)*16});"
     if i.op == 18 and i.rs >= 16 and i.fn in (0x30, 0x31, 0x32, 0x34, 0x35, 0x36):
         return f"sp.reciprocal<{i.fn}>({i.word >> 6 & 31}, {i.rd & 7}, {i.rt}, {i.rs & 15});"
-    if i.op == 18 and i.rs >= 16 and (4 <= i.fn <= 7 or 12 <= i.fn <= 15):
+    if i.op == 18 and i.rs >= 16 and (i.fn in (0, 1, 8, 9) or 4 <= i.fn <= 7 or 12 <= i.fn <= 15):
         return f"rsp_multiply<{i.fn}, {i.rs & 15}>(sp, {i.word >> 6 & 31}, {i.rd}, {i.rt});"
-    if i.op == 18 and i.rs >= 16 and (i.fn in (0, 1, 8, 9, 16, 17, 19, 20, 21) or 32 <= i.fn <= 45):
+    if i.op == 18 and i.rs >= 16 and (i.fn in (16, 17, 19, 20, 21) or 32 <= i.fn <= 45):
         return f"sp.vector_op<{i.fn}>({i.word >> 6 & 31}, {i.rd}, {i.rt}, {i.rs & 15});"
     if i.op == 0 and i.fn == 13:
         return "sp.broken = sp.halted = true; sp.interrupt |= sp.on_break;"
@@ -166,7 +166,7 @@ def generate_rsp(words, tasks=()):
         rows += ["sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
                  "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i)]
         if (index and pc % 256 != 252 and pos+1 < len(cases) and cases[pos+1][:2] == (index, pc+4)
-                and i.op != 16 and not (i.op == 0 and i.fn == 13)):
+                and not (i.op == 16 and i.rs != 0) and not (i.op == 0 and i.fn == 13)):
             rows += [f"if (!idle_remaining || !chain_rsp({pc+4}, {index})) break;",
                      f"address = {pc+4}; fetched = sp_fetch(address);", "[[fallthrough]];"]
         else:

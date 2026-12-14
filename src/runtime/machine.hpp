@@ -25,6 +25,9 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #if defined(_MSC_VER)
 #define N64_NOINLINE __declspec(noinline)
@@ -79,6 +82,7 @@ struct Machine : recomp_context, Memory {
     bool dp_start_valid = false, dp_xbus = false;
 #ifdef N64_ORIGINAL_GPU
     std::unique_ptr<OriginalGpu> gpu;
+    VulkanWindow* display = nullptr;
     RdpQueue dp_queue;
     void flush_dp();
     void queue_dp(std::span<const uint32_t>);
@@ -93,6 +97,7 @@ struct Machine : recomp_context, Memory {
         std::string_view hash;
         std::vector<uint8_t> code;
         bool identity_valid = false;
+        std::optional<uint32_t> first_word;
     };
     std::vector<Module> modules;
     std::vector<Module> variants;
@@ -214,7 +219,10 @@ struct Machine : recomp_context, Memory {
         const uint64_t period = (ai.rate + 1) * 93'750'000ull;
         if (ai.phase < period) return;
         ai.phase -= period;
-        if (!ai.count || !ai.enabled) return;
+        if (ai.count && ai.enabled) ai_sample();
+    }
+
+    N64_NOINLINE void ai_sample() {
         auto& transfer = ai.queue[0];
         if (transfer.remaining) {
             // The address carry across an 8 KiB boundary is delayed until
@@ -252,18 +260,14 @@ struct Machine : recomp_context, Memory {
             if (dp_end - cursor < size) break; // More data may arrive on the next END write.
             const auto end = cursor + size;
             while (cursor != end) {
-                uint32_t word = 0;
-                for (unsigned i = 0; i < 4; ++i) {
-                    require_byte(cursor);
-                    word = (word << 8) | ram[cursor++];
-                }
-                words.push_back(word);
+                words.push_back(checked_word(cursor));
+                cursor += 4;
             }
             ++commands;
             if (op == 0x29) ++syncs;
         }
         if (words.empty()) return;
-        if (!gpu) gpu = std::make_unique<OriginalGpu>(*this);
+        if (!gpu) gpu = std::make_unique<OriginalGpu>(*this, display);
         queue_dp(words);
         dp_current = cursor;
         dp_commands += commands;
@@ -281,13 +285,17 @@ struct Machine : recomp_context, Memory {
     }
 
     void vi_tick() {
-        if (!vi[6] || !(vi[7] & 4095)) return;
+        if (!(vi[7] & 4095)) return;
         // Fractional line phase for the NTSC diagnostic clock. No scanout
         // or field presentation is inferred from register writes alone.
         const auto period = (uint64_t(vi[7] & 4095) + 1) * 93'750'000;
         vi_phase += 48'681'818;
         if (vi_phase < period) return;
         vi_phase -= period;
+        vi_line();
+    }
+
+    N64_NOINLINE void vi_line() {
         vi[4] += 2;
         if (vi[4] >= vi[6]) {
             ++vi_fields;
@@ -296,7 +304,7 @@ struct Machine : recomp_context, Memory {
             if (gpu && (vi_mask & 0x36c7) == 0x36c7) {
                 flush_dp();
                 scan = gpu->scanout(vi, scan_width, scan_height);
-                if (!scan.empty()) {
+                if (scan_width && scan_height) {
                     ++scans;
                     if (host) host->frame(scan, scan_width, scan_height,
                         (uint64_t(vi[7] & 4095)+1)*vi[6]*1'000'000'000ull/(2*48'681'818));
@@ -355,6 +363,30 @@ struct Machine : recomp_context, Memory {
     template<bool store> void sp_transfer(unsigned reg, unsigned address, unsigned element, unsigned size) {
         if (size == 16) size -= address & 15;
         if constexpr (!store) size = std::min(size, 16-element);
+#if defined(_M_X64) || defined(__SSE2__)
+        if (size == 16 && !element) {
+            const auto at = ram_size + (address & 4095);
+            auto* data = reinterpret_cast<__m128i*>(ram.data()+at);
+            auto* state = reinterpret_cast<__m128i*>(flags.data()+at);
+            auto* lanes = reinterpret_cast<__m128i*>(sp.v[reg].data());
+            const auto bits = _mm_loadu_si128(state);
+            const auto swap = [](__m128i x) {
+                return _mm_or_si128(_mm_slli_epi16(x, 8), _mm_srli_epi16(x, 8));
+            };
+            if constexpr (store) {
+                const auto protected_bytes = _mm_and_si128(bits, _mm_set1_epi8(char(code | variant_byte)));
+                if (_mm_movemask_epi8(_mm_cmpeq_epi8(protected_bytes, _mm_setzero_si128())) == 0xffff) {
+                    _mm_storeu_si128(data, swap(_mm_loadu_si128(lanes)));
+                    _mm_storeu_si128(state, _mm_or_si128(_mm_and_si128(bits, _mm_set1_epi8(stale)),
+                                                        _mm_set1_epi8(present | written)));
+                    return;
+                }
+            } else if (_mm_movemask_epi8(_mm_slli_epi16(bits, 7)) == 0xffff) {
+                _mm_storeu_si128(lanes, swap(_mm_loadu_si128(data)));
+                return;
+            }
+        }
+#endif
         for (unsigned i = 0; i < size; ++i) {
             const auto byte = (element+i) & 15;
             auto& lane = sp.v[reg][byte/2];
@@ -526,6 +558,13 @@ struct Machine : recomp_context, Memory {
             if (start >= ram_size || m.size > ram_size-start) halt("invalid overlay extent", m.base);
             auto bytes = ram.subspan(start, m.size);
             if (m.code.empty()) {
+                // Overlapping allocations can share an entry point. Reject a
+                // different prefix cheaply, but always verify the complete match.
+                if (m.first_word && m.size >= 4) {
+                    const auto prefix = uint32_t(bytes[0]) << 24 | uint32_t(bytes[1]) << 16 |
+                                        uint32_t(bytes[2]) << 8 | bytes[3];
+                    if (prefix != *m.first_word) continue;
+                }
                 Sha256 hash;
                 hash.update(bytes);
                 if (hash.finish() != m.hash) continue;

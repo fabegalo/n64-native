@@ -15,9 +15,17 @@ void n64::Machine::flush_dp() {
 
 void n64::Machine::queue_dp(std::span<const uint32_t> words) {
     if (dp_queue.pending.size()+words.size() > RdpQueue::capacity) flush_dp();
-    const bool defer = dp_queue.defer(words);
+    const auto prefix = dp_queue.immediate(words);
+    if (prefix) {
+        dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.begin()+prefix);
+        if (prefix == words.size()) return flush_dp();
+        const auto trailing_reads = dp_queue.reads;
+        flush_dp();
+        dp_queue.reads = trailing_reads;
+        words = words.subspan(prefix);
+    }
     dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.end());
-    if (!defer || dp_queue.pending.size() >= RdpQueue::capacity) flush_dp();
+    if (dp_queue.pending.size() >= RdpQueue::capacity) flush_dp();
 }
 #endif
 
@@ -27,7 +35,7 @@ void n64::Machine::copy_sp_beat(uint32_t dest, uint32_t src) {
     constexpr uint64_t bytes = 0x0101010101010101ull;
     uint64_t state;
     std::memcpy(&state, flags.data()+dest, 8);
-    bool ordered = running_variant || (state & (bytes * (code | variant_byte)));
+    bool ordered = (dest < ram_size && running_variant) || (state & (bytes * (code | variant_byte)));
 #ifdef N64_ORIGINAL_GPU
     ordered |= dp_queue.conflict(dest);
 #endif

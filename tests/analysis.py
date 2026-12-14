@@ -205,6 +205,11 @@ class Discovery(unittest.TestCase):
         found = analyze(*code)
         self.assertEqual(set(found), {ENTRY, ENTRY+12, ENTRY+32, ENTRY+36, ENTRY+40})
         self.assertIsNone(found[ENTRY+12].target)
+        swapped = code.copy()
+        swapped[4:6] = [0x01e14021, 0x8d0f042c]  # addu t0,t7,at / lw t7,offset(t0)
+        self.assertEqual(set(analyze(*swapped)), set(found))
+        swapped[5] = code[5]
+        self.assertNotIn(ENTRY+36, analyze(*swapped))
         backward = code.copy()
         backward[1] = 0x1020fffe
         self.assertIn(ENTRY+36, analyze(*backward))
@@ -243,6 +248,9 @@ class Discovery(unittest.TestCase):
         found = analyze(*code)
         self.assertTrue({ENTRY+76, ENTRY+80}.issubset(found))
         self.assertIsNone(found[ENTRY+32].target)
+        swapped = code.copy()
+        swapped[8] = 0x01d37821
+        self.assertEqual(set(analyze(*swapped)), set(found))
         for index, value in ((2, 0x24120000), (4, 0x10520002), (5, 0x2c410101),
                              (10, 0x0220c825), (17, ENTRY+76), (18, ENTRY+81)):
             broken = code.copy()

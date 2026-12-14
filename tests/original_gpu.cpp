@@ -34,6 +34,10 @@ int main() {
         std::vector<uint8_t> observed(machine.ram_size);
         // Split state updates across reused CPU command storage. The RDP
         // must own them before submission returns, even without a fence.
+        for (unsigned op : {0x26u, 0x27u, 0x28u}) {
+            uint32_t sync[]{op << 24, 0};
+            gpu.submit(sync);
+        }
         for (unsigned i = 0; i < 8; i += 2) {
             uint32_t state[]{fill[i], fill[i+1]};
             gpu.submit(state);
@@ -74,7 +78,10 @@ int main() {
 #ifdef N64_CHECKPOINT
             journal.pack();
 #endif
+            const std::vector<uint8_t> previous(machine.ram.begin(), machine.ram.end());
             auto frame = gpu.scanout(vi, width, height);
+            if (!std::equal(machine.ram.begin(), machine.ram.end(), previous.begin()))
+                throw std::runtime_error("VI changed RDRAM byte order");
             if (!width || !height || frame.size() != width * height * 4)
                 throw std::runtime_error("Missing VI readback");
             auto pixel = frame.data() + 4 * ((height / 2) * width + width / 2);

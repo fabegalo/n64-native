@@ -59,7 +59,7 @@ if(Vulkan_FOUND)
   target_link_libraries(n64-vulkan-memory PRIVATE Vulkan::Vulkan)
 endif()
 
-# Standalone subset from the pinned parallel-rdp/config.mk. No WSI, validation
+# Standalone subset from the pinned parallel-rdp/config.mk. No Granite WSI, validation
 # renderer, emulator frontend or shader compiler linked into the diagnostic.
 set(gpu "${PROJECT_SOURCE_DIR}/.local/aot/gpu")
 if(MSVC AND EXISTS "${gpu}/shaders/slangmosh.hpp")
@@ -87,4 +87,8 @@ if(MSVC AND EXISTS "${gpu}/shaders/slangmosh.hpp")
   add_executable(n64-rdp-test EXCLUDE_FROM_ALL tests/original_gpu.cpp)
   target_include_directories(n64-rdp-test PRIVATE src/runtime)
   target_link_libraries(n64-rdp-test PRIVATE n64-rdp winmm)
+  if(TARGET n64-session-test)
+    target_compile_definitions(n64-session-test PRIVATE N64_ORIGINAL_GPU)
+    target_link_libraries(n64-session-test PRIVATE n64-rdp winmm)
+  endif()
 endif()

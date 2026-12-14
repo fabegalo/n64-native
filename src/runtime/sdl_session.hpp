@@ -1,13 +1,15 @@
 #pragma once
 #include "host.hpp"
+#include "original_gpu.hpp"
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
 #include <algorithm>
 #include <array>
 #include <stdexcept>
 #include <string>
 
 namespace n64 {
-class SdlSession final : public Host {
+class SdlSession final : public Host, public VulkanWindow {
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     SDL_Texture* texture = nullptr;
@@ -43,12 +45,14 @@ class SdlSession final : public Host {
         }
     }
 public:
-    explicit SdlSession(bool hidden = false) {
+    explicit SdlSession(bool hidden = false, bool direct = false) {
         try {
             check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD));
             window = SDL_CreateWindow("n64-native | Z A | X B | Space Z | Enter Start | arrows stick",
-                                      960, 720, SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : 0));
+                                      960, 720, SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : 0) |
+                                                (direct ? SDL_WINDOW_VULKAN : 0));
             check(window != nullptr);
+            if (direct) return;
             renderer = SDL_CreateRenderer(window, nullptr);
             check(renderer != nullptr);
             check(SDL_SetRenderLogicalPresentation(renderer, 4, 3, SDL_LOGICAL_PRESENTATION_LETTERBOX));
@@ -57,6 +61,23 @@ public:
     ~SdlSession() override { release(); }
     SdlSession(const SdlSession&) = delete;
     SdlSession& operator=(const SdlSession&) = delete;
+
+    const char* const* extensions(uint32_t& count) override {
+        auto* names = SDL_Vulkan_GetInstanceExtensions(&count);
+        check(names != nullptr);
+        return names;
+    }
+    VkSurfaceKHR create_surface(VkInstance instance) override {
+        VkSurfaceKHR surface{};
+        check(SDL_Vulkan_CreateSurface(window, instance, nullptr, &surface));
+        return surface;
+    }
+    void drawable_size(unsigned& w, unsigned& h) override {
+        int x, y;
+        check(SDL_GetWindowSizeInPixels(window, &x, &y));
+        w = unsigned(x);
+        h = unsigned(y);
+    }
 
     bool poll(Serial& serial) override {
         // Every Joybus reply with a controller packet spans a host poll.
@@ -123,7 +144,7 @@ public:
         return !closed;
     }
 
-    void frame(std::span<const uint8_t> rgba, unsigned w, unsigned h, uint64_t period) override {
+    void upload(std::span<const uint8_t> rgba, unsigned w, unsigned h) {
         if (!w || !h || w > 4096 || h > 4096 || rgba.size() != size_t(w)*h*4)
             throw std::runtime_error("Invalid host frame");
         if (w != width || h != height) {
@@ -138,6 +159,11 @@ public:
         check(SDL_RenderClear(renderer));
         check(SDL_RenderTexture(renderer, texture, nullptr, nullptr));
         check(SDL_RenderPresent(renderer));
+    }
+
+    void frame(std::span<const uint8_t> rgba, unsigned w, unsigned h, uint64_t period) override {
+        if (renderer) upload(rgba, w, h);
+        else if (!rgba.empty() || !w || !h) throw std::runtime_error("Invalid Vulkan frame");
         // Cap presentation without changing the order or count of guest events.
         const auto now = SDL_GetTicksNS();
         if (next_frame > now) SDL_DelayPrecise(next_frame-now);

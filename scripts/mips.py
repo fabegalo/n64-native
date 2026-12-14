@@ -186,8 +186,9 @@ def switch_targets(jump, read):
     index = shift.rd
     if (not base or not index or base == index or not jump.rs or
             shift.op or shift.rs or shift.word & 0x7ff != 2 << 6 or
-            high.op != 15 or high.rs or add.word != (base << 21 | index << 16 | base << 11 | 0x21) or
-            load.op != 35 or load.rs != base or load.rt != jump.rs):
+            high.op != 15 or high.rs or add.op or add.word & 0x7ff != 0x21 or not add.rd or
+            {add.rs, add.rt} != {base, index} or
+            load.op != 35 or load.rs != add.rd or load.rt != jump.rs):
         return ()
     # SLL may occupy the BEQ delay slot. A separate scalar slot must
     # preserve the checked index. The branch has already read the predicate.
@@ -252,7 +253,7 @@ def call_targets(jump, read):
         return ()
     if (shift.op or shift.rs or shift.rt != index or shift.rd in (0, base, stop) or
             shift.word & 0x7ff != 2 << 6 or add.op or add.word & 0x7ff != 0x21 or
-            add.rs != base or add.rt != shift.rd or add.rd in (0, base, stop) or
+            {add.rs, add.rt} != {base, shift.rd} or add.rd in (0, base, stop) or
             load.op != 35 or load.rs != add.rd or load.rt != jump.rs or jump.rs in (0, base, stop)):
         return ()
     for ins in (arg1, arg2):
