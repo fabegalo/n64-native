@@ -137,6 +137,8 @@ struct Machine : recomp_context, Memory {
     std::vector<Module> modules;
     std::vector<Module> variants;
     Module* running_variant = nullptr;
+    // One plus the index of running_variant in variants, or zero.
+    uint32_t running_slot = 0;
     struct VerifiedSpan {
         uint32_t address = 0, count = 0;
         uint64_t generation = 0;
@@ -799,6 +801,7 @@ struct Machine : recomp_context, Memory {
     unsigned select_variant(uint32_t address) {
         quiet_until = 0;
         running_variant = nullptr;
+        running_slot = 0;
         if (!app_started) return 0;
         unsigned selected = 0, kept = 0;
         bool covered = false;
@@ -859,6 +862,7 @@ struct Machine : recomp_context, Memory {
             }
         }
         if (covered && !selected) halt("unresolved native target", address);
+        running_slot = running_variant ? uint32_t(running_variant - variants.data()) + 1 : 0;
         return selected;
     }
 
@@ -871,12 +875,14 @@ struct Machine : recomp_context, Memory {
     // page generation; every code writer bumps that generation.
     uint64_t quiet_until = 0;
     bool quiet_audio = false, quiet_video = false;
-    struct FetchLine { uint32_t address = 0; const Module* owner = nullptr; uint64_t generation = 0; };
+    // Sixteen bytes: the owner is a variant slot, so 65,536 lines cover
+    // 256 KiB of code in the space 16,384 pointer lines took before.
+    struct FetchLine { uint32_t address = 0, owner = 0; uint64_t generation = 0; };
     bool allow_quiet = true;
     bool allow_fast_store = true;
     bool allow_fast_read = true;
     bool allow_fast_transfer = true;
-    static constexpr uint32_t fetch_line_count = 16384;
+    static constexpr uint32_t fetch_line_count = 65536;
     std::vector<FetchLine> fetch_lines = std::vector<FetchLine>(fetch_line_count);
     Module* loaded_module(uint32_t address) {
         if (!app_started || modules.empty() || address < modules.front().base) return nullptr;

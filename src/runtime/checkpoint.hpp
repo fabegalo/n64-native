@@ -116,6 +116,7 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
            m.dram_delay, m.dram_id, m.dram_refresh_row, m.mapped_start, m.mapped_size, m.mapped_physical,
            m.fetch_size, m.relocated_base);
     m.running_variant = nullptr;
+    m.running_slot = 0;
     for (auto* bank : {&m.modules, &m.variants}) {
         uint32_t count = uint32_t(bank->size());
         // Transient bindings are derived from live memory on the next call.

@@ -337,7 +337,7 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
     // below; event_free() bounded the device, limit and poll boundaries.
     const auto at = address - 0x80000000u;
     const auto& line = fetch_lines[(at >> 2) & (fetch_line_count-1)];
-    if (retired + 1 < quiet_until && line.address == address && line.owner == running_variant &&
+    if (retired + 1 < quiet_until && line.address == address && line.owner == running_slot &&
         line.generation == (running_variant ? running_variant->epoch : generations[at / code_page]) &&
         !resume_pc) [[likely]] {
         ++retired;
@@ -445,7 +445,7 @@ void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes)
     const bool rsp_quiet = sp.halted && !sp.dma.remaining;
     if (direct && allow_quiet && !rsp_credit && (rsp_quiet || retired < rsp_ahead)) {
         fetch_lines[(at >> 2) & (fetch_line_count-1)] =
-            {address, running_variant, running_variant ? running_variant->epoch : generations[at / code_page]};
+            {address, running_slot, running_variant ? running_variant->epoch : generations[at / code_page]};
         // A fetch line miss inside the window met no event. Keep its bound.
         if (retired >= quiet_until) {
             quiet_until = retired + (rsp_quiet ? event_free() : std::min(event_free(), rsp_ahead - retired)) + 1;
