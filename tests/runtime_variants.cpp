@@ -353,6 +353,49 @@ std::pair<std::vector<uint64_t>, std::string> lead_result(bool lead, uint32_t mi
 
 // A plain RDRAM store must leave bytes, flags and counters exactly as the
 // ordered per-byte path does, for every byte state, width and lane.
+// Vector DMEM transfers must match the per-byte path for every size,
+// element, alignment, wrap and byte state.
+std::string transfer_result(bool fast) {
+    n64::Sha256 out;
+    std::mt19937 rng(11);
+    n64::Machine m;
+    m.allow_fast_transfer = fast;
+    m.app_started = 1;
+    const auto base = n64::Machine::ram_size;
+    constexpr uint8_t states[]{n64::Machine::present, n64::Machine::present | n64::Machine::written,
+        n64::Machine::present | n64::Machine::stale, n64::Machine::present | n64::Machine::code,
+        n64::Machine::present | n64::Machine::variant_byte, n64::Machine::invalidated, 0};
+    const auto reset = [&] {
+        for (unsigned i = 0; i < 4096; ++i) {
+            m.guest_byte(base+i) = uint8_t(rng());
+            const auto pick = rng() % 64;
+            m.flags[base+i] = pick < 58 ? states[pick % 3] : states[3 + pick % 4];
+        }
+        for (auto& v : m.sp.v)
+            for (auto& lane : v) lane = uint16_t(rng());
+    };
+    reset();
+    constexpr unsigned sizes[]{1, 2, 4, 8, 16, 3, 7};
+    for (unsigned n = 0; n < 200000; ++n) {
+        if (n % 20000 == 0) reset();
+        const unsigned reg = rng() % 32, address = rng() % 4096, element = rng() % 16;
+        const unsigned size = sizes[rng() % 7];
+        try {
+            if (rng() & 1) m.sp_transfer<true>(reg, address, element, size);
+            else m.sp_transfer<false>(reg, address, element, size);
+        } catch (const n64::Halt& h) {
+            const std::string_view why(h.reason);
+            out.update(std::span(reinterpret_cast<const uint8_t*>(why.data()), why.size()));
+            out.update(std::span(reinterpret_cast<const uint8_t*>(&h.detail), sizeof h.detail));
+        }
+        out.update(std::span(reinterpret_cast<const uint8_t*>(m.sp.v[reg].data()), 16));
+    }
+    out.update(std::span(m.ram).subspan(base, 4096));
+    out.update(std::span(m.flags).subspan(base, 4096));
+    out.update(std::span(reinterpret_cast<const uint8_t*>(m.generations.data()), 16));
+    return out.finish();
+}
+
 std::string store_result(bool fast) {
     n64::Sha256 out;
     constexpr uint8_t states[]{0, n64::Machine::present, n64::Machine::present | n64::Machine::written,
@@ -726,6 +769,7 @@ int main() {
         checked_fetch(false, true);
         checked_span();
         if (store_result(true) != store_result(false)) throw std::runtime_error("Plain RDRAM store changed state");
+        if (transfer_result(true) != transfer_result(false)) throw std::runtime_error("Vector DMEM transfer changed state");
         for (uint32_t mix : {0u, 3u, 17u})
             if (lead_result(true, mix) != lead_result(false, mix))
                 throw std::runtime_error("RSP lead changed lockstep state in mix " + std::to_string(mix));

@@ -523,26 +523,35 @@ struct Machine : recomp_context, Memory {
         if (size == 16) size -= address & 15;
         if constexpr (!store) size = std::min(size, 16-element);
 #if defined(_M_X64) || defined(__SSE2__)
-        if (size == 16 && !element) {
-            const auto at = ram_size + (address & 4095);
-            auto* data = reinterpret_cast<__m128i*>(ram.data()+at);
-            auto* state = reinterpret_cast<__m128i*>(flags.data()+at);
+        // A transfer inside DMEM whose loaded bytes are all present, or whose
+        // stored bytes are all unprotected, moves through a big-endian image
+        // of the register. Stores wrap around the register's 16 bytes.
+        const auto at = ram_size + (address & 4095);
+        if (allow_fast_transfer && size && (address & 4095) + size <= 4096) {
+            const unsigned mask = (1u << size) - 1;
+            const auto bits = _mm_loadu_si128(reinterpret_cast<const __m128i*>(flags.data()+at));
             auto* lanes = reinterpret_cast<__m128i*>(sp.v[reg].data());
-            const auto bits = _mm_loadu_si128(state);
             const auto swap = [](__m128i x) {
                 return _mm_or_si128(_mm_slli_epi16(x, 8), _mm_srli_epi16(x, 8));
             };
+            alignas(16) uint8_t image[32];
             if constexpr (store) {
                 const auto protected_bytes = _mm_and_si128(bits, _mm_set1_epi8(char(code | variant_byte)));
-                if (_mm_movemask_epi8(_mm_cmpeq_epi8(protected_bytes, _mm_setzero_si128())) == 0xffff) {
-                    lead_save(address, 16);
-                    _mm_storeu_si128(data, swap(_mm_loadu_si128(lanes)));
-                    _mm_storeu_si128(state, _mm_or_si128(_mm_and_si128(bits, _mm_set1_epi8(stale)),
-                                                        _mm_set1_epi8(present | written)));
+                if ((unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(protected_bytes, _mm_setzero_si128()))) & mask) == mask) {
+                    lead_save(address, size);
+                    const auto bytes = swap(_mm_loadu_si128(lanes));
+                    _mm_store_si128(reinterpret_cast<__m128i*>(image), bytes);
+                    _mm_store_si128(reinterpret_cast<__m128i*>(image+16), bytes);
+                    std::memcpy(ram.data()+at, image+element, size);
+                    _mm_store_si128(reinterpret_cast<__m128i*>(image), _mm_or_si128(
+                        _mm_and_si128(bits, _mm_set1_epi8(stale)), _mm_set1_epi8(present | written)));
+                    std::memcpy(flags.data()+at, image, size);
                     return;
                 }
-            } else if (_mm_movemask_epi8(_mm_slli_epi16(bits, 7)) == 0xffff) {
-                _mm_storeu_si128(lanes, swap(_mm_loadu_si128(data)));
+            } else if ((unsigned(_mm_movemask_epi8(_mm_slli_epi16(bits, 7))) & mask) == mask) {
+                _mm_store_si128(reinterpret_cast<__m128i*>(image), swap(_mm_loadu_si128(lanes)));
+                std::memcpy(image+element, ram.data()+at, size);
+                _mm_storeu_si128(lanes, swap(_mm_load_si128(reinterpret_cast<const __m128i*>(image))));
                 return;
             }
         }
@@ -813,6 +822,7 @@ struct Machine : recomp_context, Memory {
     struct FetchLine { uint32_t address = 0; const Module* owner = nullptr; uint64_t generation = 0; };
     bool allow_quiet = true;
     bool allow_fast_store = true;
+    bool allow_fast_transfer = true;
     static constexpr uint32_t fetch_line_count = 16384;
     std::vector<FetchLine> fetch_lines = std::vector<FetchLine>(fetch_line_count);
     Module* loaded_module(uint32_t address) {
