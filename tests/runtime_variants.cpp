@@ -694,6 +694,8 @@ void texture_dependencies() {
         throw std::runtime_error("Missing palette dependency");
     constexpr uint32_t narrow[]{0x3d00000f, 0, 0x34000000, 15u << 14};
     if (q.immediate(narrow) || !q.reads.all()) throw std::runtime_error("Unsafe packed texture");
+    constexpr uint32_t state[]{0x35100800, 0, 0x3c000000, 0, 0x27000000, 0};
+    if (n64::RdpQueue{}.immediate(state)) throw std::runtime_error("RDP state retired alone");
     constexpr uint32_t draw[]{0x36000000, 0}, sync[]{0x29000000, 0};
     if (q.immediate(draw) != 2 || q.immediate(sync) != 2) throw std::runtime_error("Missing DP boundary");
     constexpr uint32_t mixed[]{0x3d10000f, 0x1000, 0x34000000, 15u << 14,
@@ -705,6 +707,7 @@ void texture_dependencies() {
     m.gpu = std::make_unique<n64::OriginalGpu>(m);
     constexpr uint32_t tile[]{0x35100800, 0};
     m.queue_dp(tile);
+    if (m.dp_queue.pending.size() != 2) throw std::runtime_error("RDP state was not queued");
     m.queue_dp(upload);
     m.check_store(0x3000);
     if (m.dp_queue.pending.empty()) throw std::runtime_error("Unexpected texture flush");
@@ -730,7 +733,7 @@ void texture_dependencies() {
     m.queue_dp(rect);
     m.queue_dp(rect);
     m.check_store(0x5000);
-    if (m.dp_queue.pending.size() != 4 || !m.dp_queue.output(0x6000))
+    if (m.dp_queue.pending.size() != std::size(setup) + 4 || !m.dp_queue.output(0x6000))
         throw std::runtime_error("Independent draws did not batch");
     if (m.read<uint32_t>(0xffffffffa0004000ull) != 0xf80107c1 || !m.dp_queue.pending.empty())
         throw std::runtime_error("KSEG1 read passed GPU writes");
@@ -764,7 +767,7 @@ void texture_dependencies() {
     m.queue_dp(setup);
     m.queue_dp(rect);
     m.queue_dp(rect);
-    if (m.dp_queue.pending.size() != 4) throw std::runtime_error("Cold target did not batch");
+    if (m.dp_queue.pending.size() != std::size(setup) + 4) throw std::runtime_error("Cold target did not batch");
     m.flush_dp();
     if (m.guest_byte(0x4000) != 0xf8 || m.flags[0x4000] != (m.present | m.written) ||
         m.guest_byte(0x4001) != 0x01 || m.flags[0x4001] != m.present)

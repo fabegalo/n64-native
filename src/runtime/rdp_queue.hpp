@@ -122,7 +122,9 @@ struct RdpQueue {
             }
             words = words.subspan(count);
         }
-        return writes.any() || load || (!fence && !pending.empty()) ? fence : total;
+        // Commands after the last fence that neither draw nor load only set
+        // RDP state: they wait in the queue even when it is empty.
+        return writes.any() || load || !fence ? fence : total;
     }
 };
 } // namespace n64
