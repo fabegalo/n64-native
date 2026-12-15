@@ -9,7 +9,7 @@
 
 </div>
 
-> **Experimental.** A CLI identifica e cataloga cartuchos. Uma ferramenta de diagnóstico sem janela de vídeo executa trechos de código do VR4300 e do RSP, inclusive a inicialização do cartucho e as primeiras tarefas do jogo. A jogabilidade ainda não foi demonstrada. Não há release pública.
+> **Experimental.** A CLI identifica e cataloga cartuchos. Uma ferramenta de diagnóstico sem janela de vídeo executa trechos de código do VR4300 e do RSP, inclusive a inicialização do cartucho e as primeiras tarefas do jogo. Entradas roteirizadas chegam à jogabilidade em Ocarina of Time e Star Fox 64; jogar com um controle físico ainda não foi demonstrado. Não há release pública.
 
 ## O que é o n64-native?
 

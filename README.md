@@ -9,7 +9,7 @@
 
 </div>
 
-> **Experimental.** The CLI identifies and catalogs cartridges. A separate headless tool runs a subset of VR4300 and RSP code, including cartridge boot and early game tasks. Gameplay remains unverified. There is no public release.
+> **Experimental.** The CLI identifies and catalogs cartridges. A separate headless tool runs a subset of VR4300 and RSP code, including cartridge boot and early game tasks. Scripted input reaches gameplay in Ocarina of Time and Star Fox 64; play with a physical controller remains unverified. There is no public release.
 
 ## What is n64-native?
 

@@ -6,7 +6,7 @@ Windows x64 is the local reference. MSVC 19.52, CMake 3.31.6, Ninja 1.13.1 and P
 
 | Target | Local evidence | Interactive console | Distribution-qualified | Gameplay |
 |---|---|---|---|---|
-| Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title, file selection and save creation | No | No |
+| Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title, file selection and save creation | No | Scripted input only (CZLE, NFXE) |
 | Windows ARM64 | Planned, CI target | No | No | No |
 | Linux x64 / ARM64 | Planned, separate CI targets | No | No | No |
 | macOS Intel / Apple Silicon | Planned, separate CI targets | No | No | No |
@@ -44,6 +44,18 @@ A headless scratch harness replayed the CZLE 19,800-scan scripted route from a c
 
 At `007791c` the RSP translator handles JALR. Scripted Start presses took NFXE through the title to the Lylat map and the Corneria mission screen at scan 4,221. It then stops at an unresolved native target, 0x8018f880. The loaded PI image is still in the recent source ring but no longer matches the cartridge as a whole, so no raw image evidence is produced.
 
+## Real-time measurements · Windows x64 · 2026-12-15
+
+Ryzen 7 5700X3D, RTX 4070, driver 617.42. Each CZLE run started from the same copy of the created save. At `fe28cc0` every 19,800-scan route matched 31,081,283,584 CPU and 4,652,099,141 RSP instructions, 16,119,486 RDP commands, 197,238 interrupts, PCM `9ef7aa76…`, SRAM `e4ca343d…` and the final scan hash. Headless runs of the first 6,000 scans took at most 9.72 s per 600 scans (scans 4,800–5,400).
+
+With a visible Vulkan window, SDL audio on the default device and virtual input, the route took 335.18 s for 330.61 s of console time (98.6%). After start-up every interval of 600 scans took 10.01–10.05 s except scans 4,200–5,400 (10.22 and 10.21 s). Lateness against the console clock peaked at 567 ms and then held at about 360 ms. In 4,800–5,400 the main thread used 7.95 s of user time windowed and 8.06 s headless. The windowed excess was spent waiting.
+
+During headless and windowed runs `nvidia-smi` reported P8, 210 MHz graphics and 405 MHz memory clocks with reason Idle, at 10–35% utilization. paraLLEl-RDP timestamps averaged 1.2 ms of GPU work per frame context. Synchronous waits for RDP results took about 10% of headless main-thread samples in the heavy interval. Hypothesis, not tested: a higher GPU clock would shorten these waits. Locking clocks needs administrator rights.
+
+Rejected after A/B runs with identical reports: launching RDP work asynchronously (CPU reads, SP DMA and scanout needed the results within the same frame, no wall-time gain), single-threaded paraLLEl command processing (1 s more main-thread time per 6,000 scans) and a separate path for whole vector quads and doublewords (2.5% slower).
+
+At `fe28cc0` the 9,000-scan NFXE route with scripted input matched 14,249,107,456 CPU and 3,883,003,863 RSP instructions and 10,875,868 RDP commands, at 133.2% of console time headless. Frames every 300 scans showed the Corneria briefing, Mission No. 1, the launch and flight with HUD, a score of 001, radio messages and shield damage. Execution no longer stopped at 0x8018f880. Windowed play, audio and physical controllers remain unverified for NFXE.
+
 ## Original GPU at `4f875b0`
 
 The RTX 4070 imported the same 4 MiB RDRAM allocation as the CPU. A Vulkan transfer preserved the SP boundary. The paraLLEl-RDP test matched all 76,800 alternating RGBA5551 pixels, then two 640 × 240 VI readbacks reflected a CPU write between scans. A separate AOT test transferred the task into IMEM, submitted six commands through the RSP and rejected a reserved opcode.
@@ -67,4 +79,4 @@ On CZLE rev 2 (Windows x64, RTX 4070), the 19,800-scan scripted route took 1,102
 
 With native-word RDRAM, dependency batching, local AOT register spans and bounded DMA/VI deadlines, the same route took 692.00 s (47.9%). RDP waits fell from 1,412,765 (412.76 s) to 19,965 (19.16 s). Final CPU and RSP retirement counts, FullSync count, PCM and SRAM hashes matched. The changed-byte counter measures net differences per submission and differed. The direct run did not compare pixels or all intermediate states. A separate 800-million-instruction readback matched final pixels and all reported fields except that counter. A live SDL session confirmed gamepad and audio but recorded no SRAM write.
 
-Decide how far RSP stepping and per-instruction CPU checks may be batched to close the remaining CZLE gap. Identify NFXE's level image at 0x8018f880 without trusting modified bytes. The SDL session tests force the dummy video driver, which has no Vulkan since direct presentation. Verify in-game SRAM write and restart. Reset, Turok 3, other revisions and platforms remain unverified.
+Close the windowed CZLE gap in scans 4,200–5,400: measure the RDP waits at a higher GPU clock, then shorten synchronous RDP waits or per-instruction CPU entry. Play CZLE and NFXE with a physical controller and real audio. The SDL session tests force the dummy video driver, which has no Vulkan since direct presentation. Verify in-game SRAM write and restart. Reset, Turok 3, other revisions and platforms remain unverified.
