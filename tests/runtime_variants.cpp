@@ -425,6 +425,48 @@ std::string transfer_result(bool fast) {
     return out.finish();
 }
 
+// Every CPU read width, lane and byte state, during and after RDRAM
+// calibration, gives the same value, halt and machine state on both paths.
+std::string read_result(bool fast) {
+    n64::Sha256 out;
+    constexpr uint8_t states[]{0, n64::Machine::present, n64::Machine::present | n64::Machine::written,
+        n64::Machine::present | n64::Machine::stale, n64::Machine::invalidated,
+        n64::Machine::present | n64::Machine::code, n64::Machine::pif_token,
+        n64::Machine::present | n64::Machine::pif_token, n64::Machine::present | n64::Machine::executed};
+    for (unsigned mode : {0u, 1u, 2u})
+        for (unsigned width : {1u, 2u, 4u, 8u})
+            for (unsigned lane = 0; lane < 8; lane += width)
+                for (unsigned k = 0; k < width; ++k)
+                for (uint8_t state : states)
+                    for (bool pending : {false, true}) {
+                        n64::Machine m;
+                        m.allow_fast_read = fast;
+                        m.app_started = 1;
+                        if (mode) {
+                            m.rdram.broadcast_id(0);
+                            // Calibrated (current 63) or sampled through a mask (current 11).
+                            m.rdram.broadcast_mode(mode == 1 ? 0x02000000u : 0x02c08000u);
+                        }
+                        for (unsigned i = 0; i < 16; ++i) {
+                            m.guest_byte(0x2000+i) = uint8_t(0x11*i + 3);
+                            m.flags[0x2000+i] = i == lane+k ? state : n64::Machine::present;
+                        }
+                        if (pending) m.pending = 4;
+                        const auto at = 0xffffffff80002000ull + lane;
+                        uint64_t value = 0;
+                        try {
+                            if (width == 1) value = m.read<int8_t>(at);
+                            if (width == 2) value = m.read<uint16_t>(at);
+                            if (width == 4) value = uint32_t(m.read<int32_t>(at));
+                            if (width == 8) value = m.read<uint64_t>(at);
+                        } catch (const n64::Halt& h) { const std::string_view why(h.reason); out.update(std::span(reinterpret_cast<const uint8_t*>(why.data()), why.size())); }
+                        out.update(std::span(reinterpret_cast<const uint8_t*>(&value), 8));
+                        const uint64_t counters[]{m.pending_bytes, m.pending_pif, m.opaque_loads, m.absent_reads};
+                        out.update(std::span(reinterpret_cast<const uint8_t*>(counters), sizeof counters));
+                    }
+    return out.finish();
+}
+
 std::string store_result(bool fast) {
     n64::Sha256 out;
     constexpr uint8_t states[]{0, n64::Machine::present, n64::Machine::present | n64::Machine::written,
@@ -752,6 +794,25 @@ void eeprom_packets() {
     if (!si.commands(false)) throw std::runtime_error("Invalid EEPROM response length");
 }
 
+// A region marked plain must return every CPU word unchanged; any other
+// region must alter some word.
+void rdram_plain() {
+    std::mt19937 rng(64);
+    n64::Rdram r;
+    for (unsigned n = 0; n < 20000; ++n) {
+        switch (rng() % 4) {
+        case 0: r.broadcast_id(uint32_t(rng() % 8) << 26); break;
+        case 1: r.broadcast_mode(rng()); break;
+        case 2: r.chips[rng() % 2].id = uint32_t(rng() % 8) << 26; r.refresh(); break;
+        default: r.chips[rng() % 2].mode = rng() & (rng() & 1 ? 0xffffffffu : 0x02c0c0c0u); r.refresh(); break;
+        }
+        for (unsigned region = 0; region < 8; ++region) {
+            const bool same = r.read(region * n64::Rdram::chip_size, 0xffffffffu) == 0xffffffffu;
+            if (same != bool(r.plain >> region & 1)) throw std::runtime_error("RDRAM plain region mismatch");
+        }
+    }
+}
+
 int main() {
     try {
         eeprom_packets();
@@ -798,8 +859,10 @@ int main() {
         checked_fetch(false, true);
         checked_span();
         if (store_result(true) != store_result(false)) throw std::runtime_error("Plain RDRAM store changed state");
+        if (read_result(true) != read_result(false)) throw std::runtime_error("RDRAM read fast path changed state");
         if (transfer_result(true) != transfer_result(false)) throw std::runtime_error("Vector DMEM transfer changed state");
         simd_ops<0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d>();
+        rdram_plain();
         for (uint32_t mix : {0u, 3u, 17u})
             if (lead_result(true, mix) != lead_result(false, mix))
                 throw std::runtime_error("RSP lead changed lockstep state in mix " + std::to_string(mix));

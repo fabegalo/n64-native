@@ -34,6 +34,9 @@ struct Rdram {
     std::array<Chip, 2> chips{};
     bool selected = false;
     bool configuring = false;
+    // Bit i: CPU word reads in chip region i (chip_size bytes) return the
+    // stored data unchanged. Every writer of chip state calls refresh().
+    uint8_t plain = 0xff;
 
     Chip* find(unsigned id) {
         for (auto& chip : chips) {
@@ -48,10 +51,21 @@ struct Rdram {
     void broadcast_id(uint32_t id) {
         configuring = true;
         for (auto& chip : chips) chip.id = id;
+        refresh();
     }
 
     void broadcast_mode(uint32_t value) {
         for (auto& chip : chips) chip.mode = value;
+        refresh();
+    }
+
+    void refresh() {
+        plain = 0;
+        for (unsigned region = 0; region < 8; ++region) {
+            const auto* chip = configuring ? find(region * 2) : nullptr;
+            if (!configuring || (chip && chip->enabled() && chip->current() >= 14))
+                plain |= uint8_t(1u << region);
+        }
     }
 
     uint32_t read(uint32_t pa, uint32_t data) {

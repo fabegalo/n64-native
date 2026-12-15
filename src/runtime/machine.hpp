@@ -842,6 +842,7 @@ struct Machine : recomp_context, Memory {
     struct FetchLine { uint32_t address = 0; const Module* owner = nullptr; uint64_t generation = 0; };
     bool allow_quiet = true;
     bool allow_fast_store = true;
+    bool allow_fast_read = true;
     bool allow_fast_transfer = true;
     static constexpr uint32_t fetch_line_count = 16384;
     std::vector<FetchLine> fetch_lines = std::vector<FetchLine>(fetch_line_count);
@@ -1495,8 +1496,22 @@ struct Machine : recomp_context, Memory {
     template<class T> T read(gpr address) {
         auto pa = translate(address, sizeof(T), false);
         observe(pa, sizeof(T));
+        if constexpr (sizeof(T) != 4) {
+            // Narrow and doubleword RDRAM reads need only known bytes.
+            if (pa < ram_size && pa + sizeof(T) <= ram_size && allow_fast_read) {
+                uint64_t state = 0;
+                std::memcpy(&state, flags.data()+pa, sizeof(T));
+                if ((state & (0x0101010101010101ull >> (64 - 8*sizeof(T)))) ==
+                    (0x0101010101010101ull >> (64 - 8*sizeof(T)))) {
+                    uint64_t result = 0;
+                    for (unsigned i = 0; i < sizeof(T); ++i) result = (result << 8) | guest_byte(pa+i);
+                    return T(result);
+                }
+            }
+        }
         if constexpr (sizeof(T) == 4) {
-            if (pa < ram_size && !rdram.configuring && (flags[pa] & (present | pif_token)) == present)
+            if (pa < ram_size && (rdram.plain >> (pa / Rdram::chip_size) & 1) && allow_fast_read &&
+                (flags[pa] & (present | pif_token)) == present)
                 return T(checked_word(pa));
         }
         if (pa == absent) {
@@ -1710,6 +1725,7 @@ struct Machine : recomp_context, Memory {
                     case 24: chip->interval = uint32_t(value); break;
                     default: halt("unmodeled RDRAM write", pa);
                     }
+                    rdram.refresh();
                 }
                 else if (pa == 0x03f80004) {
                     if (uint32_t(value) & 0x03ffffff) halt("unsupported RDRAM ID", uint32_t(value));
