@@ -34,5 +34,15 @@ public:
     ~OriginalGpu();
     void submit(std::span<const uint32_t> words, ChangeCallback changed = nullptr, void* opaque = nullptr);
     std::vector<uint8_t> scanout(const std::array<uint32_t, 14>& vi, unsigned& width, unsigned& height);
+    // With a coherent RDRAM import, a field's scanout can finish later. The
+    // GPU still reads RDRAM bytes [offset, offset+length), modulo its size,
+    // after start_scanout returns: they must not change before finish_scanout.
+    bool defers_scanout() const;
+    void start_scanout(const std::array<uint32_t, 14>& vi, unsigned& width, unsigned& height,
+                       uint32_t& offset, uint32_t& length);
+    void finish_scanout();
+    // The last started field's read-back pixels, or none for a blank or
+    // presented field. Finishes that scanout first.
+    void scanout_pixels(std::vector<uint8_t>& pixels);
 };
 }

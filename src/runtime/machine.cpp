@@ -3,6 +3,9 @@
 #ifdef N64_ORIGINAL_GPU
 void n64::Machine::flush_dp() {
     if (dp_queue.pending.empty()) return;
+    // RDP output never overtakes a field's VI reads, which also keeps the
+    // reported RDP writes clear of the scanned pages.
+    if (dp_queue.scanned.any()) finish_scan();
     dp_queue.reads.reset();
     dp_queue.writes.reset();
     gpu->submit(dp_queue.pending, [](void* opaque, uint32_t at) {

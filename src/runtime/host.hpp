@@ -9,5 +9,7 @@ struct Host {
     virtual bool poll(Serial&) = 0;
     virtual void frame(std::span<const uint8_t>, unsigned, unsigned, uint64_t) = 0;
     virtual void audio(std::span<const uint8_t>, unsigned) = 0;
+    // Whether frame() needs each field's pixels as it is scanned out.
+    virtual bool wants_pixels() const { return true; }
 };
 }

@@ -32,6 +32,8 @@ struct Presentation {
     VkSwapchainKHR chain{};
     VkExtent2D extent{};
     std::vector<VkImage> images;
+    // A presented image's semaphore lives until that image is acquired again.
+    std::vector<Vulkan::Semaphore> releases;
 
     Presentation(Vulkan::Context& ctx, Vulkan::Device& dev, VulkanWindow& win)
         : context(ctx), device(dev), window(win), surface(win.create_surface(ctx.get_instance())) {}
@@ -42,6 +44,7 @@ struct Presentation {
     void reset() {
         if (!chain) return;
         device.wait_idle();
+        releases.clear();
         device.get_device_table().vkDestroySwapchainKHR(context.get_device(), chain, nullptr);
         chain = {};
     }
@@ -91,10 +94,14 @@ struct Presentation {
         check_vk(vk.vkGetSwapchainImagesKHR(dev, chain, &count, nullptr));
         images.resize(count);
         check_vk(vk.vkGetSwapchainImagesKHR(dev, chain, &count, images.data()));
+        releases.clear();
+        releases.resize(count);
         return true;
     }
 
-    bool present(const Vulkan::Image& source) {
+    // Without `pending`, return once the blit has read the VI image. With it,
+    // presentation waits on the blit and `pending` receives the blit's fence.
+    bool present(const Vulkan::Image& source, Vulkan::Fence* pending = nullptr) {
         const auto& vk = device.get_device_table();
         for (unsigned attempt = 0; attempt < 3; ++attempt) {
             VkExtent2D size;
@@ -150,16 +157,29 @@ struct Presentation {
                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             transition(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, 0);
             Vulkan::Fence done;
-            device.submit(cmd, &done);
+            Vulkan::Semaphore blitted;
+            if (pending) device.submit(cmd, &done, 1, &blitted);
+            else device.submit(cmd, &done);
             // Finish the VI read before returning imported pages to the CPU.
-            if (!done->wait_timeout(UINT64_MAX)) throw std::runtime_error("Vulkan VI blit failed");
+            if (!pending && !done->wait_timeout(UINT64_MAX)) throw std::runtime_error("Vulkan VI blit failed");
             VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
             info.swapchainCount = 1;
             info.pSwapchains = &chain;
             info.pImageIndices = &index;
+            const VkSemaphore wait = pending ? blitted->get_semaphore() : VK_NULL_HANDLE;
+            if (pending) {
+                info.waitSemaphoreCount = 1;
+                info.pWaitSemaphores = &wait;
+            }
             device.external_queue_lock();
             auto status = vk.vkQueuePresentKHR(context.get_queue_info().queues[Vulkan::QUEUE_INDEX_GRAPHICS], &info);
             device.external_queue_unlock();
+            if (pending) {
+                // Presentation consumes the semaphore even when out of date.
+                blitted->wait_external();
+                releases[index] = std::move(blitted);
+                *pending = std::move(done);
+            }
             if (status == VK_ERROR_OUT_OF_DATE_KHR) { reset(); continue; }
             if (status != VK_SUBOPTIMAL_KHR) check_vk(status);
             if (status == VK_SUBOPTIMAL_KHR || result == VK_SUBOPTIMAL_KHR) reset();
@@ -194,6 +214,9 @@ struct OriginalGpu::Impl {
     }();
     Clock::duration idle_time{}, scan_wait{};
     uint64_t fences = 0, scans = 0;
+    // A started scanout still reads RDRAM until its fence signals.
+    Vulkan::Fence scan_fence;
+    bool scan_open = false, scan_valid = false;
 
     explicit Impl(Memory& mem, VulkanWindow* window) : memory(mem), before(mem.ram_size) {
         if (std::getenv("PARALLEL_RDP_DUMP_PATH"))
@@ -412,5 +435,83 @@ std::vector<uint8_t> OriginalGpu::scanout(const std::array<uint32_t, 14>& vi,
     if (impl->journal) impl->journal->records.back().digest = RdpJournal::hash(data);
 #endif
     return data;
+}
+
+bool OriginalGpu::defers_scanout() const {
+#ifdef N64_CHECKPOINT
+    if (impl->journal) return false;
+#endif
+    return impl->coherent;
+}
+
+void OriginalGpu::start_scanout(const std::array<uint32_t, 14>& vi, unsigned& width, unsigned& height,
+                                uint32_t& offset, uint32_t& length) {
+    if (!defers_scanout()) throw std::runtime_error("Deferred VI requires coherent RDRAM");
+    auto& gpu = *impl;
+    // One readback buffer and one blit fence: the previous field ends first.
+    finish_scanout();
+    auto& processor = *gpu.processor;
+    processor.begin_frame_context();
+    RDP::VideoInterface range{};
+    for (unsigned i = 0; i < vi.size(); ++i) {
+        processor.set_vi_register(RDP::VIRegister(i), vi[i]);
+        range.set_vi_register(RDP::VIRegister(i), vi[i]);
+    }
+    unsigned first, count;
+    range.scanout_memory_range(first, count);
+    offset = first;
+    length = count;
+    gpu.dirty.reset();
+    gpu.track_changes = false;
+    processor.end_write_rdram();
+    gpu.scan_valid = false;
+    if (gpu.presentation) {
+        auto image = processor.scanout();
+        width = image ? image->get_width() : 0;
+        height = image ? image->get_height() : 0;
+        if (image && gpu.presentation->present(*image, &gpu.scan_fence)) gpu.scan_open = true;
+    } else {
+        processor.scanout_async_buffer(gpu.readback);
+        width = gpu.readback.width;
+        height = gpu.readback.height;
+        if (gpu.readback.fence) {
+            gpu.scan_fence = gpu.readback.fence;
+            gpu.scan_open = true;
+            gpu.scan_valid = width && height;
+        }
+    }
+    if (!gpu.scan_open) {
+        // Nothing signals the end of this field's VI reads: retire them now.
+        processor.idle();
+        processor.begin_read_rdram();
+    }
+}
+
+void OriginalGpu::finish_scanout() {
+    auto& gpu = *impl;
+    if (!gpu.scan_open) return;
+    gpu.scan_open = false;
+    const auto start = gpu.measure ? Impl::Clock::now() : Impl::Clock::time_point{};
+    if (!gpu.scan_fence->wait_timeout(UINT64_MAX)) throw std::runtime_error("Vulkan VI copy failed");
+    gpu.scan_fence.reset();
+    if (gpu.measure) {
+        gpu.scan_wait += Impl::Clock::now() - start;
+        ++gpu.scans;
+    }
+    gpu.processor->begin_read_rdram();
+}
+
+void OriginalGpu::scanout_pixels(std::vector<uint8_t>& pixels) {
+    finish_scanout();
+    auto& gpu = *impl;
+    if (!gpu.scan_valid) {
+        pixels.clear();
+        return;
+    }
+    auto& buffer = gpu.readback;
+    pixels.resize(size_t(buffer.width) * buffer.height * 4);
+    auto* data = gpu.device.map_host_buffer(*buffer.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
+    std::memcpy(pixels.data(), data, pixels.size());
+    gpu.device.unmap_host_buffer(*buffer.buffer, Vulkan::MEMORY_ACCESS_READ_BIT);
 }
 } // namespace n64

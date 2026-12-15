@@ -484,6 +484,45 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 3)
         self.assertEqual(result["execution"]["reason"], "unsupported RDP command")
 
+    def scan_after_fill(self, write):
+        # An RDP fill of a 320x240 16-bit image at 0x1000, then VI scans it.
+        # `write` stores two white pixels at line 120, column 160 never, before
+        # the first scanned field, or right after it; the run stops before the next.
+        vi = {0: 0x320e, 1: 0x1000, 2: 320, 3: 2, 5: 0x03e52239, 6: 525, 7: 0xc15, 8: 0x0c150c15,
+              9: 0x006c02ec, 10: 0x002501ff, 11: 0x000e0204, 12: 0x200, 13: 0x400}
+        setup = [0x3c08a440]
+        for index, value in vi.items():
+            setup += [0x3c090000 | value >> 16, 0x35290000 | value & 0xffff, 0xad090000 | index*4]
+        # Spin until VI_CURRENT decreases: a field ended and was scanned.
+        wait = [0x8d0a0010, 0x01405825, 0x8d0a0010, 0x014b602b, 0x1180fffc, 0]
+        store = [0x3c0e8001, 0x240dffff, 0xadcd3d40]
+        cpu = setup + (store if write == "before" else []) + wait + (store if write == "after" else [])
+        head = [0x3c08a404, 0x3c09a408, 0xad200000, 0x240a1000, 0xad0a0000]
+        tail = [0x8d0a0018, 0x1540fffe, 0, 0, 0x240a0005,
+                0xad0a0010, 0x8d020010, 0x30420001, 0x1040fffd, 0, *cpu, 13, 0, 0]
+        tail += [0] * ((len(head) + 4 + len(tail)) % 2)  # DP addresses are doubleword aligned.
+        task_at = 0x400 + 4*(len(head) + 4 + len(tail))
+        task = [0x34010000 | task_at + 24, 0x40814000, 0x24210030, 0x40814800, 13, 0,
+                0x3f10013f, 0x1000, 0x2d000000, (320 << 14) | (240 << 2),
+                0x2f300000, 0, 0x37000000, 0xf80107c1,
+                0x36000000 | (319 << 14) | (239 << 2), 0, 0x29000000, 0]
+        words = head + [0x240a0000 | task_at, 0xad0a0004, 0x240a0000 + len(task)*4-1, 0xad0a0008] + tail + task
+        self.boot_image(struct.pack(f">{len(words)}I", *words))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=4, original_gpu=True)
+        self.assertEqual(status, 0, result)
+        state = result["execution"]
+        self.assertEqual((state["full_syncs"], state["vi_scans"], state["scan_height"]), (1, 1, 240), state)
+        return state
+
+    @unittest.skipUnless(GPU, "requires --original-gpu")
+    def test_cpu_write_waits_for_deferred_scanout(self):
+        plain, before, after = (self.scan_after_fill(write) for write in (None, "before", "after"))
+        self.assertNotEqual(before["scan_sha256"], plain["scan_sha256"])
+        # The field scanned before the store shows the RDP fill.
+        self.assertEqual(after["scan_sha256"], plain["scan_sha256"])
+        if after.get("deferred_scans"):
+            self.assertEqual((plain["scan_write_waits"], after["scan_write_waits"]), (0, 1))
+
     @unittest.skipUnless(GPU and (aot.ROOT / ".local/aot/sdl/session.json").is_file(),
                          "requires the locked SDL session and --original-gpu")
     def test_sdl_session_preserves_guest_result(self):

@@ -103,6 +103,21 @@ struct Machine : recomp_context, Memory {
     uint32_t dp_commands = 0, dp_syncs = 0, dp_changes = 0;
     unsigned scans = 0, scan_width = 0, scan_height = 0;
     std::vector<uint8_t> scan;
+    // `scan` waits for collect_scan() after a deferred scanout.
+    bool scan_pending = false;
+    uint64_t deferred_scans = 0, scan_write_waits = 0;
+#ifdef N64_ORIGINAL_GPU
+    void finish_scan() {
+        gpu->finish_scanout();
+        dp_queue.scanned.reset();
+    }
+    void collect_scan() {
+        if (!scan_pending) return;
+        scan_pending = false;
+        gpu->scanout_pixels(scan);
+        dp_queue.scanned.reset();
+    }
+#endif
 #endif
     uint32_t app_entry = 0, app_size = 0;
     uint64_t app_started = 0;
@@ -193,7 +208,13 @@ struct Machine : recomp_context, Memory {
 
     void check_store(uint32_t offset) {
 #ifdef N64_ORIGINAL_GPU
-        if (dp_queue.conflict(offset)) flush_dp();
+        if (dp_queue.conflict(offset)) {
+            flush_dp();
+            if (dp_queue.scanned[offset/RdpQueue::page]) {
+                finish_scan();
+                ++scan_write_waits;
+            }
+        }
 #endif
         const bool fetched = flags[offset & ~3u] & executed;
         if (running_variant && 0x80000000u + offset - running_variant->base < running_variant->size &&
@@ -440,7 +461,18 @@ struct Machine : recomp_context, Memory {
 #ifdef N64_ORIGINAL_GPU
             if (gpu && (vi_mask & 0x36c7) == 0x36c7) {
                 flush_dp();
-                scan = gpu->scanout(vi, scan_width, scan_height);
+                if (gpu->defers_scanout() && !(host && host->wants_pixels())) {
+                    // Writes to the scanned pages wait for the field's VI reads.
+                    finish_scan();
+                    uint32_t offset, length;
+                    gpu->start_scanout(vi, scan_width, scan_height, offset, length);
+                    const uint64_t end = uint64_t(offset) + length;
+                    for (uint64_t at = offset & ~uint64_t(RdpQueue::page-1); at < end; at += RdpQueue::page)
+                        dp_queue.scanned.set(unsigned(at / RdpQueue::page) % dp_queue.scanned.size());
+                    scan_pending = true;
+                    scan.clear();
+                    ++deferred_scans;
+                } else scan = gpu->scanout(vi, scan_width, scan_height);
                 if (scan_width && scan_height) {
                     ++scans;
                     if (host) host->frame(scan, scan_width, scan_height,
@@ -1865,6 +1897,8 @@ struct Machine : recomp_context, Memory {
 #ifdef N64_ORIGINAL_GPU
         if (gpu) std::cout << ",\"rdp_commands\":" << dp_commands << ",\"full_syncs\":" << dp_syncs
                            << ",\"rdp_changed_bytes\":" << dp_changes << ",\"vi_scans\":" << scans;
+        if (deferred_scans) std::cout << ",\"deferred_scans\":" << deferred_scans
+                                      << ",\"scan_write_waits\":" << scan_write_waits;
         if (!scan.empty()) {
             Sha256 hash;
             hash.update(scan);

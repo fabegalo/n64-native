@@ -176,6 +176,8 @@ public:
         check(SDL_RenderPresent(renderer));
     }
 
+    bool wants_pixels() const override { return renderer != nullptr; }
+
     void frame(std::span<const uint8_t> rgba, unsigned w, unsigned h, uint64_t period) override {
         if (renderer) upload(rgba, w, h);
         else if (!rgba.empty() || !w || !h) throw std::runtime_error("Invalid Vulkan frame");

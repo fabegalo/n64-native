@@ -12,6 +12,8 @@ namespace n64 {
 struct RdpQueue {
     static constexpr unsigned page = 4096, capacity = 1u << 18;
     std::bitset<Memory::ram_size/page> reads, writes;
+    // Pages an unfinished VI scanout reads. Only writes to them must wait.
+    std::bitset<Memory::ram_size/page> scanned;
     std::vector<uint32_t> pending;
     uint32_t texture = 0, width = 0, size = 0;
 
@@ -46,7 +48,8 @@ struct RdpQueue {
     }
 
     bool conflict(uint32_t address) const {
-        return address < Memory::ram_size && (reads[address/page] || writes[address/page]);
+        return address < Memory::ram_size &&
+               (reads[address/page] || writes[address/page] || scanned[address/page]);
     }
 
     void track(unsigned op, uint32_t a, uint32_t b) {
