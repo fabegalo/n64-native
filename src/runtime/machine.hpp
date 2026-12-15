@@ -229,6 +229,8 @@ struct Machine : recomp_context, Memory {
     }
 
     void step_rsp();
+    // One generated IMEM page of one task image; true continues a chain.
+    template<unsigned page> bool rsp_page(uint32_t address);
     // Whether a chain may enter the bound task word at pc (generated).
     bool rsp_chainable(uint32_t pc) const;
 

@@ -152,20 +152,28 @@ def generate_rsp(words, tasks=()):
             "return image && (chain_entry[image][pc/256] >> (pc/4 % 64) & 1); }",
             # The task images stay out of step_rsp's own frame.
             "namespace { N64_NOINLINE void bind_task(n64::Machine& m, uint32_t address) {", *prologue,
-            'if (!m.sp.variant[address/4]) m.halt("unprepared RSP task", address);', "} }",
-            "void n64::Machine::step_rsp() {",
+            'if (!m.sp.variant[address/4]) m.halt("unprepared RSP task", address);', "} }"]
+    # Page functions precede step_rsp, which dispatches to them.
+    step = ["void n64::Machine::step_rsp() {",
             # idle() runs chains across pages and branches without returning.
             "for (;;) {",
             "const auto address = sp.pc;",
             "if (app_started && !sp.variant[address/4]) bind_task(*this, address);",
             "bool again = false;",
             "switch (sp.variant[address/4]*16 + address/256) {"]
+    dispatch = []
     # Keep each native function small enough for MSVC to optimize. A stall
     # returns from the selected page before any retirement bookkeeping.
     page = None
     finish = ['default: halt("unprepared RSP code", address);',
               "} ++sp.retired; if (app_started) ++sp.task_instructions; if (sp.single) sp.halted = true;",
-              "return false; }(address); break;"]
+              "return false; }"]
+    # A page keeps the RSP clock and retirement counters in registers. Every
+    # update is written through, so memory stays exact at each point a helper
+    # could observe it or throw.
+    counters = ("uint64_t ticks = sp.ticks, retired = sp.retired, tasks = sp.task_instructions;"
+                " const uint64_t limit = tick_limit;")
+    advance = "sp.retired = ++retired; sp.task_instructions = ++tasks; sp.ticks = ++ticks;"
 
     def entry(index, pc):
         return (index, pc) in present and chainable(Insn(pc, present[index, pc]))
@@ -181,9 +189,10 @@ def generate_rsp(words, tasks=()):
             # writer (SP DMA, CPU store) unbinds the words it changes, so a
             # bound word still holds its image. Unbound boot words keep the
             # fetch comparison.
-            rows += [f"case {key}: again = [this](uint32_t address) -> bool {{",
+            dispatch.append(f"case {key}: again = rsp_page<{key}>(address); break;")
+            rows += [f"template<> N64_NOINLINE bool n64::Machine::rsp_page<{key}>(uint32_t address) {{",
                      "" if index else "const auto fetched = sp_fetch(address);",
-                     "switch (address & 255) {"]
+                     counters, "switch (address & 255) {"]
         fast = index and chainable(i)
         rows += [f"case {pc%256}: L{pc}:"]
         if not index:
@@ -191,38 +200,39 @@ def generate_rsp(words, tasks=()):
 
         # Inside a chain, a stalled step spends its tick and retries in place.
         def prelude(label):
-            stall = f"{{ if (!stall_rsp()) return false; goto {label}; }}" if fast else "return false;"
+            stall = (f"{{ if (ticks >= limit) return false; sp.ticks = ++ticks; goto {label}; }}"
+                     if fast else "return false;")
             out = []
             sources = {i.rs} if i.op not in (2, 3, 15, 16, 18) else set()
             if i.op in (0, 4, 5, 40, 41, 43) or i.op in (16, 18) and i.rs == 4:
                 sources.add(i.rt)
             for source in sorted(sources - {0}):
-                out.append(f"if (sp.scalar_ready[{source}] > sp.ticks) {stall}")
+                out.append(f"if (sp.scalar_ready[{source}] > ticks) {stall}")
             if i.op == 18 and i.rs >= 16:
-                out.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks || sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
-                out.append(f"sp.vector_ready[{i.word >> 6 & 31}] = sp.ticks + 4;")
+                out.append(f"if (sp.vector_ready[{i.rd}] > ticks || sp.vector_ready[{i.rt}] > ticks) {stall}")
+                out.append(f"sp.vector_ready[{i.word >> 6 & 31}] = ticks + 4;")
             if i.op == 18 and i.rs in (0, 2):
-                out.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks) {stall}")
-                out.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
+                out.append(f"if (sp.vector_ready[{i.rd}] > ticks) {stall}")
+                out.append(f"sp.scalar_ready[{i.rt}] = ticks + 3;")
             if i.op == 18 and i.rs == 4:
-                out.append(f"sp.vector_ready[{i.rd}] = sp.ticks + 3;")
+                out.append(f"sp.vector_ready[{i.rd}] = ticks + 3;")
             if i.op == 58:
                 if i.rd == 11:
                     out.append(f"for (unsigned n = {i.rt & ~7}; n < {(i.rt & ~7)+8}; ++n) "
-                               f"if (sp.vector_ready[n] > sp.ticks) {stall}")
+                               f"if (sp.vector_ready[n] > ticks) {stall}")
                 else:
-                    out.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
+                    out.append(f"if (sp.vector_ready[{i.rt}] > ticks) {stall}")
             if i.op == 16:
-                out.append(f"if (sp.ticks == sp.last_load + 2) {stall}")
+                out.append(f"if (ticks == sp.last_load + 2) {stall}")
             if i.op in (32, 33, 35, 36, 37, 16, 50):
-                out.append("sp.last_load = sp.ticks;")
+                out.append("sp.last_load = ticks;")
             if i.op == 50:
                 if i.rd == 11:
-                    out.append(f"std::fill_n(sp.vector_ready.begin()+{i.rt & ~7}, 8, sp.ticks+4);")
+                    out.append(f"std::fill_n(sp.vector_ready.begin()+{i.rt & ~7}, 8, ticks+4);")
                 else:
-                    out.append(f"sp.vector_ready[{i.rt}] = sp.ticks + 4;")
+                    out.append(f"sp.vector_ready[{i.rt}] = ticks + 4;")
             if i.op in (32, 33, 35, 36, 37) or i.op == 16 and i.rs == 0:
-                out.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
+                out.append(f"sp.scalar_ready[{i.rt}] = ticks + 3;")
             return out
 
         rows += [*prelude(f"L{pc}"), "sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
@@ -247,25 +257,28 @@ def generate_rsp(words, tasks=()):
             if jumps:
                 if entry(index, pc+4) and pc+4 < 4096:
                     go = f"address = {pc+4}; goto L{pc+4};" if same else "return true;"
-                    rows += [f"if (!chain_rsp({pc+4}, {index})) break;", go]
+                    rows += [f"if (ticks >= limit || sp.pc != {pc+4} || sp.bubble || sp.variant[{(pc+4)//4}] != {index}) break;",
+                             advance, go]
                     continue
                 rows.append("break;")
                 continue
             if target is not None and entry(index, target):
                 go = f"address = {target}; goto F{target};" if target // 256 == pc // 256 else "return true;"
-                rows.append(f"if (sp.bubble && sp.pc == {target}u) {{ if (!chain_jump({target}, {index})) break; {go} }}")
+                rows.append(f"if (sp.bubble && sp.pc == {target}u) {{ if (ticks + 2 > limit || sp.variant[{target//4}] != {index}) break; "
+                            "sp.retired = ++retired; sp.task_instructions = ++tasks; sp.ticks = ticks += 2; "
+                            f"sp.bubble = false; {go} }}")
             elif before and before.op == 0 and before.fn in (8, 9):
                 rows.append(f"if (sp.bubble) {{ if (!(chain_entry[{index}][sp.pc/256] >> "
                             f"(sp.pc/4 % 64) & 1) || !chain_jump(sp.pc, {index})) break; return true; }}")
             if entry(index, pc+4) and pc+4 < 4096:
                 # Without a branch before it, this step left pc == pc+4.
-                check = (f"chain_seq({pc+4}, {index})" if before is not None and not branch_before
-                         else f"chain_rsp({pc+4}, {index})")
+                check = (f"ticks >= limit || sp.variant[{(pc+4)//4}] != {index}" if before is not None and not branch_before
+                         else f"ticks >= limit || sp.pc != {pc+4} || sp.bubble || sp.variant[{(pc+4)//4}] != {index}")
                 go = f"address = {pc+4}; goto F{pc+4};" if same else "return true;"
-                rows += [f"if (!{check}) break;", go]
+                rows += [f"if ({check}) break;", advance, go]
                 continue
         rows.append("break;")
     if page is not None:
         rows.extend(finish)
-    rows += ['default: halt("unprepared RSP code", address);', "}", "if (!again) return;", "} }"]
+    rows += [*step, *dispatch, 'default: halt("unprepared RSP code", address);', "}", "if (!again) return;", "} }"]
     return rows
