@@ -231,7 +231,6 @@ struct Machine : recomp_context, Memory {
     void step_rsp();
     // Whether a chain may enter the bound task word at pc (generated).
     bool rsp_chainable(uint32_t pc) const;
-    uint64_t idle_remaining = 0;
 
     // The RSP may run chainable steps ahead of the CPU: they raise no
     // interrupt, start no DMA or RDP work and never read the CPU clock.
@@ -271,43 +270,58 @@ struct Machine : recomp_context, Memory {
     // RSP steps a register span already performed for its leading CPU
     // instructions. enter() skips exactly that many RSP clock updates.
     uint32_t rsp_credit = 0;
-    // Only sequential instructions without device writes may fall through.
-    // The enclosing idle loop already bounded the window at the next event
-    // and settles the CPU clock, PC and device counters after the chain.
+    // A chain may advance the RSP clock up to tick_limit. Each step costs
+    // one tick; open_chain() converts a CPU boundary budget at the current
+    // phase into that limit, and close_chain() returns the boundaries the
+    // ticks consumed and settles the phase. The opener guarantees that the
+    // RSP runs without single-step or DMA; chainable steps keep it so.
+    uint64_t tick_limit = 0, chain_ticks = 0;
+    unsigned chain_phase = 0;
+    void open_chain(uint64_t boundaries, unsigned pending) {
+        chain_ticks = sp.ticks + pending;
+        chain_phase = sp.phase;
+        tick_limit = chain_ticks + (sp.phase + 2*boundaries) / 3;
+    }
+    uint64_t close_chain() {
+        const uint64_t steps = sp.ticks - chain_ticks;
+        const uint64_t used = steps ? (3*steps - chain_phase + 1) / 2 : 0;
+        if (steps) sp.phase = unsigned(chain_phase + 2*used - 3*steps);
+        tick_limit = 0;
+        return used;
+    }
+    // The next word, after a step that may have branched or ended a delay
+    // slot.
     N64_INLINE bool chain_rsp(unsigned next_pc, unsigned image) {
-        const unsigned distance = sp.phase ? 1 : 2;
-        if (idle_remaining < distance || sp.single || sp.halted || sp.dma.remaining ||
-            sp.pc != next_pc || sp.bubble || sp.variant[next_pc/4] != image || !image) return false;
+        if (sp.ticks >= tick_limit || sp.pc != next_pc || sp.bubble ||
+            sp.variant[next_pc/4] != image || !image) return false;
         ++sp.retired;
         ++sp.task_instructions;
-        idle_remaining -= distance;
-        sp.phase = sp.phase + 2*distance - 3;
+        ++sp.ticks;
+        return true;
+    }
+    // The next word after a sequential step outside any delay slot: pc is
+    // already next_pc without a bubble.
+    N64_INLINE bool chain_seq(unsigned next_pc, unsigned image) {
+        if (sp.ticks >= tick_limit || sp.variant[next_pc/4] != image) return false;
+        ++sp.retired;
+        ++sp.task_instructions;
         ++sp.ticks;
         return true;
     }
 
-    // A stalled step inside idle() spends one tick without retiring.
+    // A stalled step inside a chain spends one tick without retiring.
     N64_INLINE bool stall_rsp() {
-        const unsigned distance = sp.phase ? 1 : 2;
-        if (idle_remaining < distance || sp.single || sp.halted || sp.dma.remaining) return false;
-        idle_remaining -= distance;
-        sp.phase = sp.phase + 2*distance - 3;
+        if (sp.ticks >= tick_limit) return false;
         ++sp.ticks;
         return true;
     }
 
-    // After a taken branch's delay slot: the bubble tick, then the target's
-    // tick, under the same conditions as a sequential chain.
+    // After a taken branch's delay slot: the bubble tick, then the target's.
     N64_INLINE bool chain_jump(unsigned target, unsigned image) {
-        const unsigned bubble = sp.phase ? 1 : 2;
-        const unsigned between = sp.phase + 2*bubble - 3;
-        const unsigned step = between ? 1 : 2;
-        if (idle_remaining < bubble + step || sp.single || sp.halted || sp.dma.remaining ||
-            sp.pc != target || !sp.bubble || sp.variant[target/4] != image || !image) return false;
+        if (sp.ticks + 2 > tick_limit || sp.pc != target || !sp.bubble ||
+            sp.variant[target/4] != image || !image) return false;
         ++sp.retired;
         ++sp.task_instructions;
-        idle_remaining -= bubble + step;
-        sp.phase = between + 2*step - 3;
         sp.ticks += 2;
         sp.bubble = false;
         return true;
@@ -798,6 +812,7 @@ struct Machine : recomp_context, Memory {
     bool quiet_audio = false, quiet_video = false;
     struct FetchLine { uint32_t address = 0; const Module* owner = nullptr; uint64_t generation = 0; };
     bool allow_quiet = true;
+    bool allow_fast_store = true;
     static constexpr uint32_t fetch_line_count = 16384;
     std::vector<FetchLine> fetch_lines = std::vector<FetchLine>(fetch_line_count);
     Module* loaded_module(uint32_t address) {
@@ -1687,6 +1702,37 @@ struct Machine : recomp_context, Memory {
             vi[index] = uint32_t(value) & mask[index];
             vi_mask |= 1u << index;
             return;
+        }
+        // A known value stored to RDRAM bytes without code, overlay, PIF or
+        // pending RDP dependencies: check_store would only accept it.
+        if (pa < ram_size && store_known && !(sizeof(T) == 4 && store_pif) && allow_fast_store) {
+            constexpr uint64_t bytes = 0x0101010101010101ull >> (64 - 8*sizeof(T));
+            uint64_t state = 0;
+            std::memcpy(&state, flags.data()+pa, sizeof(T));
+            if (!(state & bytes*(code | variant_byte | pif_token)) &&
+#ifdef N64_ORIGINAL_GPU
+                !dp_queue.conflict(pa) &&
+#endif
+                !(running_variant && 0x80000000u + pa - running_variant->base < running_variant->size)) {
+                if constexpr (sizeof(T) == 4) {
+                    const uint32_t word = uint32_t(value);
+                    std::memcpy(ram.data()+pa, &word, 4);
+                } else {
+                    for (unsigned i = 0; i < sizeof(T); ++i)
+                        guest_byte(pa+i) = uint8_t(uint64_t(value) >> ((sizeof(T) - 1 - i) * 8));
+                }
+                state = (state & bytes*stale) | bytes*(present | written);
+                std::memcpy(flags.data()+pa, &state, sizeof(T));
+                ++stores;
+                if (sizeof(T) == 4 && value == 0) {
+                    if (!zero_words)
+                        first_zero = zero_end = pa;
+                    if (pa == zero_end)
+                        zero_end += 4;
+                    ++zero_words;
+                }
+                return;
+            }
         }
         for (unsigned i = 0; i < sizeof(T); ++i) check_store(pa+i);
         unbind_imem(pa, sizeof(T));

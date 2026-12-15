@@ -184,63 +184,85 @@ def generate_rsp(words, tasks=()):
             rows += [f"case {key}: again = [this](uint32_t address) -> bool {{",
                      "" if index else "const auto fetched = sp_fetch(address);",
                      "switch (address & 255) {"]
+        fast = index and chainable(i)
         rows += [f"case {pc%256}: L{pc}:"]
         if not index:
             rows.append(f'if (fetched != {word}u) halt("changed RSP code", address);')
-        # Inside idle(), a stalled step spends its tick and retries in place.
-        stall = (f"{{ if (!stall_rsp()) return false; goto L{pc}; }}" if index and chainable(i)
-                 else "return false;")
-        sources = {i.rs} if i.op not in (2, 3, 15, 16, 18) else set()
-        if i.op in (0, 4, 5, 40, 41, 43) or i.op in (16, 18) and i.rs == 4:
-            sources.add(i.rt)
-        for source in sorted(sources - {0}):
-            rows.append(f"if (sp.scalar_ready[{source}] > sp.ticks) {stall}")
-        if i.op == 18 and i.rs >= 16:
-            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks || sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
-            rows.append(f"sp.vector_ready[{i.word >> 6 & 31}] = sp.ticks + 4;")
-        if i.op == 18 and i.rs in (0, 2):
-            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks) {stall}")
-            rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
-        if i.op == 18 and i.rs == 4:
-            rows.append(f"sp.vector_ready[{i.rd}] = sp.ticks + 3;")
-        if i.op == 58:
-            if i.rd == 11:
-                rows.append(f"for (unsigned n = {i.rt & ~7}; n < {(i.rt & ~7)+8}; ++n) "
-                            f"if (sp.vector_ready[n] > sp.ticks) {stall}")
-            else:
-                rows.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
-        if i.op == 16:
-            rows.append(f"if (sp.ticks == sp.last_load + 2) {stall}")
-        if i.op in (32, 33, 35, 36, 37, 16, 50):
-            rows.append("sp.last_load = sp.ticks;")
-        if i.op == 50:
-            if i.rd == 11:
-                rows.append(f"std::fill_n(sp.vector_ready.begin()+{i.rt & ~7}, 8, sp.ticks+4);")
-            else:
-                rows.append(f"sp.vector_ready[{i.rt}] = sp.ticks + 4;")
-        if i.op in (32, 33, 35, 36, 37) or i.op == 16 and i.rs == 0:
-            rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
-        rows += ["sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
-                 "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i)]
-        # A chained step must not read the CPU clock, which idle() settles
-        # after the chain, nor raise an interrupt. After a delay slot, a
-        # taken branch continues at its target after the bubble tick.
-        if index and chainable(i):
+
+        # Inside a chain, a stalled step spends its tick and retries in place.
+        def prelude(label):
+            stall = f"{{ if (!stall_rsp()) return false; goto {label}; }}" if fast else "return false;"
+            out = []
+            sources = {i.rs} if i.op not in (2, 3, 15, 16, 18) else set()
+            if i.op in (0, 4, 5, 40, 41, 43) or i.op in (16, 18) and i.rs == 4:
+                sources.add(i.rt)
+            for source in sorted(sources - {0}):
+                out.append(f"if (sp.scalar_ready[{source}] > sp.ticks) {stall}")
+            if i.op == 18 and i.rs >= 16:
+                out.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks || sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
+                out.append(f"sp.vector_ready[{i.word >> 6 & 31}] = sp.ticks + 4;")
+            if i.op == 18 and i.rs in (0, 2):
+                out.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks) {stall}")
+                out.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
+            if i.op == 18 and i.rs == 4:
+                out.append(f"sp.vector_ready[{i.rd}] = sp.ticks + 3;")
+            if i.op == 58:
+                if i.rd == 11:
+                    out.append(f"for (unsigned n = {i.rt & ~7}; n < {(i.rt & ~7)+8}; ++n) "
+                               f"if (sp.vector_ready[n] > sp.ticks) {stall}")
+                else:
+                    out.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
+            if i.op == 16:
+                out.append(f"if (sp.ticks == sp.last_load + 2) {stall}")
+            if i.op in (32, 33, 35, 36, 37, 16, 50):
+                out.append("sp.last_load = sp.ticks;")
+            if i.op == 50:
+                if i.rd == 11:
+                    out.append(f"std::fill_n(sp.vector_ready.begin()+{i.rt & ~7}, 8, sp.ticks+4);")
+                else:
+                    out.append(f"sp.vector_ready[{i.rt}] = sp.ticks + 4;")
+            if i.op in (32, 33, 35, 36, 37) or i.op == 16 and i.rs == 0:
+                out.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
+            return out
+
+        rows += [*prelude(f"L{pc}"), "sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
+                 "sp.bubble = sp.pc != ((address + 4) & 4095);"]
+        if fast:
+            # A chain arrives here with pc == this word, next == pc+4 and no
+            # bubble: after a sequential step or a resolved taken branch.
+            rows += [f"goto B{pc};", f"F{pc}:", *prelude(f"F{pc}"),
+                     f"sp.pc = {(pc+4) & 4095}; sp.next = {(pc+8) & 4095}; sp.bubble = false;", f"B{pc}:"]
+        rows.append(instruction(i))
+        # A chained step must not read the CPU clock, which the enclosing
+        # loop settles after the chain, nor raise an interrupt. A branch
+        # continues into its delay slot; after a delay slot, a taken branch
+        # continues at its target after the bubble tick.
+        if fast:
             before = Insn(pc-4, present[index, pc-4]) if (index, pc-4) in present else None
             jumps = static_target(i) is not None or i.op == 0 and i.fn in (8, 9)
+            branch_before = before is not None and (static_target(before) is not None or
+                                                    before.op == 0 and before.fn in (8, 9))
             target = static_target(before) if before else None
+            same = (pc+4) // 256 == pc // 256 and pc+4 < 4096
             if jumps:
-                pass
-            elif target is not None and entry(index, target):
-                go = f"address = {target}; goto L{target};" if target // 256 == pc // 256 else "return true;"
-                rows.append(f"if (sp.bubble && sp.pc == {target}u) {{ if (!idle_remaining || "
-                            f"!chain_jump({target}, {index})) break; {go} }}")
+                if entry(index, pc+4) and pc+4 < 4096:
+                    go = f"address = {pc+4}; goto L{pc+4};" if same else "return true;"
+                    rows += [f"if (!chain_rsp({pc+4}, {index})) break;", go]
+                    continue
+                rows.append("break;")
+                continue
+            if target is not None and entry(index, target):
+                go = f"address = {target}; goto F{target};" if target // 256 == pc // 256 else "return true;"
+                rows.append(f"if (sp.bubble && sp.pc == {target}u) {{ if (!chain_jump({target}, {index})) break; {go} }}")
             elif before and before.op == 0 and before.fn in (8, 9):
-                rows.append(f"if (sp.bubble) {{ if (!idle_remaining || !(chain_entry[{index}][sp.pc/256] >> "
+                rows.append(f"if (sp.bubble) {{ if (!(chain_entry[{index}][sp.pc/256] >> "
                             f"(sp.pc/4 % 64) & 1) || !chain_jump(sp.pc, {index})) break; return true; }}")
             if entry(index, pc+4) and pc+4 < 4096:
-                go = f"address = {pc+4}; [[fallthrough]];" if pc % 256 != 252 else "return true;"
-                rows += [f"if (!idle_remaining || !chain_rsp({pc+4}, {index})) break;", go]
+                # Without a branch before it, this step left pc == pc+4.
+                check = (f"chain_seq({pc+4}, {index})" if before is not None and not branch_before
+                         else f"chain_rsp({pc+4}, {index})")
+                go = f"address = {pc+4}; goto F{pc+4};" if same else "return true;"
+                rows += [f"if (!{check}) break;", go]
                 continue
         rows.append("break;")
     if page is not None:

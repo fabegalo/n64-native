@@ -351,6 +351,41 @@ std::pair<std::vector<uint64_t>, std::string> lead_result(bool lead, uint32_t mi
             m.sp.task_instructions, m.sp.bubble, m.sp.next}, memory.finish()};
 }
 
+// A plain RDRAM store must leave bytes, flags and counters exactly as the
+// ordered per-byte path does, for every byte state, width and lane.
+std::string store_result(bool fast) {
+    n64::Sha256 out;
+    constexpr uint8_t states[]{0, n64::Machine::present, n64::Machine::present | n64::Machine::written,
+        n64::Machine::present | n64::Machine::stale, n64::Machine::invalidated,
+        n64::Machine::present | n64::Machine::code, n64::Machine::present | n64::Machine::variant_byte,
+        n64::Machine::pif_token, n64::Machine::present | n64::Machine::executed};
+    for (unsigned width : {1u, 2u, 4u, 8u})
+        for (unsigned lane = 0; lane < 8; lane += width)
+            for (uint8_t state : states) {
+                n64::Machine m;
+                m.allow_fast_store = fast;
+                m.app_started = 1;
+                for (unsigned i = 0; i < 16; ++i) {
+                    m.guest_byte(0x2000+i) = uint8_t(0x11*i);
+                    m.flags[0x2000+i] = i == lane ? state : n64::Machine::present;
+                }
+                const auto at = 0xffffffff80002000ull + lane;
+                const uint64_t value = width == 4 ? 0 : 0x8899aabbccddeeffull;
+                try {
+                    if (width == 1) m.write<uint8_t>(at, uint8_t(value));
+                    if (width == 2) m.write<uint16_t>(at, uint16_t(value));
+                    if (width == 4) m.write<uint32_t>(at, uint32_t(value));
+                    if (width == 8) m.write<uint64_t>(at, value);
+                } catch (const n64::Halt& h) { const std::string_view why(h.reason); out.update(std::span(reinterpret_cast<const uint8_t*>(why.data()), why.size())); }
+                out.update(std::span(m.ram).subspan(0x2000, 16));
+                out.update(std::span(m.flags).subspan(0x2000, 16));
+                const uint32_t counters[]{m.stores, m.zero_words, m.first_zero, m.zero_end, m.discarded_words};
+                out.update(std::span(reinterpret_cast<const uint8_t*>(counters), sizeof counters));
+                out.update(std::span(reinterpret_cast<const uint8_t*>(m.generations.data()), 16));
+            }
+    return out.finish();
+}
+
 void checked_span() {
     n64::Machine m;
     constexpr uint32_t base = 0x80001000, at = 0x1000;
@@ -690,6 +725,7 @@ int main() {
         checked_fetch(true);
         checked_fetch(false, true);
         checked_span();
+        if (store_result(true) != store_result(false)) throw std::runtime_error("Plain RDRAM store changed state");
         for (uint32_t mix : {0u, 3u, 17u})
             if (lead_result(true, mix) != lead_result(false, mix))
                 throw std::runtime_error("RSP lead changed lockstep state in mix " + std::to_string(mix));

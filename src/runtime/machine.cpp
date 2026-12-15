@@ -118,13 +118,13 @@ void n64::Machine::idle() {
         in_slot = !(ticks & 1);
         pc = in_slot ? slot : slot-4;
         sp.phase = sp.phase + 2*distance - 3;
-        // Chained RSP steps only consume idle_remaining. Settle the CPU clock
+        // Chained RSP steps only advance the RSP clock. Settle the CPU clock
         // once afterwards; chained steps never read it (no COP0 accesses).
-        idle_remaining = ticks;
+        open_chain(sp.halted || sp.dma.remaining || sp.single ? 0 : ticks, !sp.halted);
         const auto settle = [&] {
-            advance(ticks - idle_remaining);
-            ticks = idle_remaining;
-            idle_remaining = 0;
+            const auto used = close_chain();
+            advance(used);
+            ticks -= used;
             in_slot = !(ticks & 1);
             pc = in_slot ? slot : slot-4;
         };
@@ -446,20 +446,23 @@ void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes)
 // Advance the RSP over at most `budget` CPU boundaries while each step is
 // chainable. Returns the boundaries consumed; the RSP clock includes them.
 uint64_t n64::Machine::run_lead(uint64_t budget) {
-    idle_remaining = budget;
+    uint64_t left = budget;
     for (;;) {
         const unsigned distance = sp.phase ? 1 : 2;
-        if (idle_remaining < distance || sp.halted || sp.dma.remaining || sp.single) break;
+        if (left < distance || sp.halted || sp.dma.remaining || sp.single) break;
         if (!sp.bubble && !rsp_chainable(sp.pc)) break;
-        idle_remaining -= distance;
+        left -= distance;
         sp.phase = sp.phase + 2*distance - 3;
         ++sp.ticks;
-        if (sp.bubble) sp.bubble = false;
-        else step_rsp();
+        if (sp.bubble) {
+            sp.bubble = false;
+            continue;
+        }
+        open_chain(left, 0);
+        step_rsp();
+        left -= close_chain();
     }
-    const auto used = budget - idle_remaining;
-    idle_remaining = 0;
-    return used;
+    return budget - left;
 }
 
 namespace {
@@ -493,7 +496,7 @@ void n64::Machine::lead_rsp() {
         // A fault or a store that needs CPU context: run that step in
         // lockstep at its own boundary.
         lead_fence = sp.retired;
-        idle_remaining = 0;
+        tick_limit = 0;
         lead_logging = false;
         lead_restore();
         return;
