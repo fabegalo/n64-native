@@ -229,7 +229,45 @@ struct Machine : recomp_context, Memory {
     }
 
     void step_rsp();
+    // Whether a chain may enter the bound task word at pc (generated).
+    bool rsp_chainable(uint32_t pc) const;
     uint64_t idle_remaining = 0;
+
+    // The RSP may run chainable steps ahead of the CPU: they raise no
+    // interrupt, start no DMA or RDP work and never read the CPU clock.
+    // CPU boundaries up to rsp_ahead have already stepped the RSP clock. A
+    // CPU access that can observe or change RSP state first restores the
+    // snapshot taken at lead_start and replays the RSP to the current
+    // boundary, so every observation matches lockstep execution.
+    bool allow_lead = true;
+    uint64_t lead_syncs = 0;
+    static constexpr uint64_t lead_budget = 4096;
+    uint64_t rsp_ahead = 0, lead_start = 0, lead_fence = 0;
+    // A stop between a boundary's retirement and its RSP clock step leaves
+    // that boundary unapplied.
+    bool rsp_open = false;
+    bool lead_logging = false;
+    std::array<uint64_t, 4> lead_dirty{};
+    std::vector<uint8_t> lead_core = std::vector<uint8_t>(sizeof(Rsp));
+    std::vector<uint8_t> lead_bytes = std::vector<uint8_t>(2*4096);
+    struct LeadAbort {};
+    void lead_rsp();
+    N64_NOINLINE void sync_rsp();
+    uint64_t run_lead(uint64_t budget);
+    void lead_restore();
+    // Record a DMEM block before a leading RSP step changes it.
+    N64_INLINE void lead_save(unsigned address, unsigned size) {
+        if (!lead_logging) return;
+        const unsigned last = ((address + size - 1) & 4095) >> 4;
+        for (unsigned b = (address & 4095) >> 4;; b = (b + 1) & 255) {
+            if (!(lead_dirty[b >> 6] >> (b & 63) & 1)) {
+                lead_dirty[b >> 6] |= 1ull << (b & 63);
+                std::memcpy(lead_bytes.data() + b*16, ram.data() + ram_size + b*16, 16);
+                std::memcpy(lead_bytes.data() + 4096 + b*16, flags.data() + ram_size + b*16, 16);
+            }
+            if (b == last) break;
+        }
+    }
     // RSP steps a register span already performed for its leading CPU
     // instructions. enter() skips exactly that many RSP clock updates.
     uint32_t rsp_credit = 0;
@@ -455,6 +493,10 @@ struct Machine : recomp_context, Memory {
     void sp_store(unsigned address, uint32_t value, unsigned size) {
         uint8_t marks = 0;
         for (unsigned i = 0; i < size; ++i) marks |= flags[ram_size + ((address+i) & 4095)];
+        if (lead_logging) {
+            if (marks & (code | variant_byte)) throw LeadAbort{};
+            lead_save(address, size);
+        }
         for (unsigned i = 0; i < size; ++i) {
             const auto index = ram_size + ((address+i) & 4095);
             if (marks & (code | variant_byte)) check_store(index);
@@ -479,6 +521,7 @@ struct Machine : recomp_context, Memory {
             if constexpr (store) {
                 const auto protected_bytes = _mm_and_si128(bits, _mm_set1_epi8(char(code | variant_byte)));
                 if (_mm_movemask_epi8(_mm_cmpeq_epi8(protected_bytes, _mm_setzero_si128())) == 0xffff) {
+                    lead_save(address, 16);
                     _mm_storeu_si128(data, swap(_mm_loadu_si128(lanes)));
                     _mm_storeu_si128(state, _mm_or_si128(_mm_and_si128(bits, _mm_set1_epi8(stale)),
                                                         _mm_set1_epi8(present | written)));
@@ -495,6 +538,10 @@ struct Machine : recomp_context, Memory {
             const auto state = flags[ram_size + ((address+i) & 4095)];
             marks |= state;
             known &= state;
+        }
+        if (store && lead_logging && size) {
+            if (marks & (code | variant_byte)) throw LeadAbort{};
+            lead_save(address, size);
         }
         for (unsigned i = 0; i < size; ++i) {
             const auto byte = (element+i) & 15;
@@ -1352,10 +1399,18 @@ struct Machine : recomp_context, Memory {
         const auto pa = physical(va, store);
         if (pa < ram_size || (width == 4 && pa >= 0x04400000 && pa <= 0x04400034))
             return pa;
-        if (pa >= sp_base && pa < sp_base + 2 * dmem_size)
+        if (pa >= sp_base && pa < sp_base + 2 * dmem_size) {
+            if (retired < rsp_ahead) sync_rsp();
             return ram_size + (pa - sp_base);
-        if (width == 4 && pa >= 0x04100000 && pa <= 0x0410001c) return pa;
-        if (width == 4 && ((pa >= 0x04040000 && pa <= 0x0404001c) || pa == 0x04080000)) return pa;
+        }
+        if (width == 4 && pa >= 0x04100000 && pa <= 0x0410001c) {
+            if (store && retired < rsp_ahead) sync_rsp();
+            return pa;
+        }
+        if (width == 4 && ((pa >= 0x04040000 && pa <= 0x0404001c) || pa == 0x04080000)) {
+            if ((store || pa != 0x04040010) && retired < rsp_ahead) sync_rsp();
+            return pa;
+        }
         // With the 4 MiB board profile no RDRAM chip selects this bank. Keep
         // the bus result distinct from both uninitialised RAM and SP storage.
         if (pa < 2 * ram_size && va >= 0xa0000000 && va < 0xc0000000 && width == 4)

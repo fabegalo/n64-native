@@ -88,6 +88,13 @@ void n64::Machine::idle() {
         advance(ticks);
         return;
     }
+    if (retired < rsp_ahead) {
+        // An even count keeps the loop at its branch.
+        const uint64_t ahead = std::min(ticks, rsp_ahead - retired) & ~1ull;
+        advance(ahead);
+        ticks -= ahead;
+        if (!ticks || retired < rsp_ahead) return;
+    }
     const auto slot = pc;
     if (slot < 0x80000004u || slot >= 0x80000000u + ram_size ||
         slot - relocated_base < relocated.size() || slot - 4 - relocated_base < relocated.size()) return;
@@ -230,6 +237,7 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
         mapped_size || at >= ram_size || (address & 3) || count < 3 ||
         count > (code_page - at%code_page)/4 || pending_bytes != 15 || pending_pif ||
         (reads & ~(known | pending)) || rsp_credit ||
+        (retired < rsp_ahead && retired + count > rsp_ahead) ||
         (pi.remaining && pi.remaining <= count) || (si.remaining && si.remaining <= count))
         return false;
     if (host ? count >= 4096 - (retired & 4095) : retired+count >= (boot ? boot_steps : max_steps))
@@ -277,7 +285,7 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
     // Count or host event falls inside the span. Step the RSP clock at each
     // CPU boundary first. Stop before an RSP step that can raise an
     // interrupt; enter() then repeats only the remaining boundaries.
-    if (!sp.halted || sp.dma.remaining) {
+    if ((!sp.halted || sp.dma.remaining) && retired >= rsp_ahead) {
         const uint64_t base = retired;
         const uint32_t origin = pc;
         for (unsigned k = 0; k < count && (!sp.halted || sp.dma.remaining); ++k) {
@@ -346,6 +354,8 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
 void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes) {
     if (resume_pc && address != resume_pc) halt("invalid block resume", address);
     resume_pc = 0;
+    const bool retiring = started;
+    rsp_open = retiring;
     if (started) {
         ++retired;
         if (pending) {
@@ -369,13 +379,24 @@ void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes)
         !(retired - count_epoch & 1) && uint32_t(*count_write + (retired-count_epoch)/2) == *compare)
         timer_pending = true;
     if (rsp_credit) --rsp_credit;
-    else if (!sp.halted || sp.dma.remaining) {
+    else if (retired < rsp_ahead + retiring) {
+        // An entry that retires nothing (an exception vector) still steps
+        // the RSP clock: it consumes the next lead boundary.
+        if (!retiring) {
+            --rsp_ahead;
+            --lead_start;
+        }
+    } else if (!sp.halted || sp.dma.remaining) {
         sp.phase += 2;
         if (sp.phase >= 3) {
             sp.phase -= 3;
             sp_tick();
+            if (allow_lead && app_started && !sp.halted && !sp.dma.remaining && !sp.single &&
+                sp.retired > lead_fence)
+                lead_rsp();
         }
     }
+    rsp_open = false;
     if (app_started && (status_reg & 7) == 1 && (status_reg & pending_ip())) exception(0);
     // Once a direct fetch has marked this word, verify all four bytes and
     // flags together. First use, aliases and faults follow the ordered path.
@@ -409,14 +430,88 @@ void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes)
     pending_pif = store_pif = false;
     pending_bytes = 15;
     store_known = true;
-    if (direct && allow_quiet && sp.halted && !sp.dma.remaining && !rsp_credit) {
+    const bool rsp_quiet = sp.halted && !sp.dma.remaining;
+    if (direct && allow_quiet && !rsp_credit && (rsp_quiet || retired < rsp_ahead)) {
         fetch_lines[(at >> 2) & (fetch_line_count-1)] =
             {address, running_variant, running_variant ? running_variant->epoch : generations[at / code_page]};
         // A fetch line miss inside the window met no event. Keep its bound.
         if (retired >= quiet_until) {
-            quiet_until = retired + event_free() + 1;
+            quiet_until = retired + (rsp_quiet ? event_free() : std::min(event_free(), rsp_ahead - retired)) + 1;
             quiet_audio = ai.rate || ai.count;
             quiet_video = vi[6] && (vi[7] & 4095);
         }
     } else quiet_until = 0;
+}
+
+// Advance the RSP over at most `budget` CPU boundaries while each step is
+// chainable. Returns the boundaries consumed; the RSP clock includes them.
+uint64_t n64::Machine::run_lead(uint64_t budget) {
+    idle_remaining = budget;
+    for (;;) {
+        const unsigned distance = sp.phase ? 1 : 2;
+        if (idle_remaining < distance || sp.halted || sp.dma.remaining || sp.single) break;
+        if (!sp.bubble && !rsp_chainable(sp.pc)) break;
+        idle_remaining -= distance;
+        sp.phase = sp.phase + 2*distance - 3;
+        ++sp.ticks;
+        if (sp.bubble) sp.bubble = false;
+        else step_rsp();
+    }
+    const auto used = budget - idle_remaining;
+    idle_remaining = 0;
+    return used;
+}
+
+namespace {
+constexpr size_t rsp_head = offsetof(n64::Rsp, image_base);
+constexpr size_t rsp_tail = offsetof(n64::Rsp, task_instructions);
+}
+
+void n64::Machine::lead_restore() {
+    auto* core = reinterpret_cast<uint8_t*>(&sp);
+    std::memcpy(core, lead_core.data(), rsp_head);
+    std::memcpy(core + rsp_tail, lead_core.data() + rsp_tail, sizeof(Rsp) - rsp_tail);
+    for (unsigned word = 0; word < 4; ++word)
+        for (auto bits = lead_dirty[word]; bits; bits &= bits - 1) {
+            const unsigned b = word*64 + std::countr_zero(bits);
+            std::memcpy(ram.data() + ram_size + b*16, lead_bytes.data() + b*16, 16);
+            std::memcpy(flags.data() + ram_size + b*16, lead_bytes.data() + 4096 + b*16, 16);
+        }
+}
+
+void n64::Machine::lead_rsp() {
+    if (!sp.bubble && !rsp_chainable(sp.pc)) return;
+    auto* core = reinterpret_cast<const uint8_t*>(&sp);
+    std::memcpy(lead_core.data(), core, rsp_head);
+    std::memcpy(lead_core.data() + rsp_tail, core + rsp_tail, sizeof(Rsp) - rsp_tail);
+    lead_dirty = {};
+    lead_logging = true;
+    uint64_t used;
+    try {
+        used = run_lead(lead_budget);
+    } catch (...) {
+        // A fault or a store that needs CPU context: run that step in
+        // lockstep at its own boundary.
+        lead_fence = sp.retired;
+        idle_remaining = 0;
+        lead_logging = false;
+        lead_restore();
+        return;
+    }
+    lead_logging = false;
+    lead_start = retired;
+    rsp_ahead = retired + used;
+}
+
+void n64::Machine::sync_rsp() {
+    const uint64_t target = retired - rsp_open;
+    if (target >= rsp_ahead) return;
+    quiet_until = 0;
+    const auto done = target - lead_start;
+    lead_restore();
+    rsp_ahead = 0;
+    // The replay repeats the same chainable steps over fewer boundaries.
+    const auto used = run_lead(done);
+    sp.phase += 2*unsigned(done - used);
+    ++lead_syncs;
 }

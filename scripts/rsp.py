@@ -147,6 +147,9 @@ def generate_rsp(words, tasks=()):
     rows = ['#include "rsp_multiply.hpp"',
             "namespace { constexpr uint64_t chain_entry[][16] = {" +
             ",".join("{" + ",".join(f"0x{bits:x}ull" for bits in row) + "}" for row in table) + "}; }",
+            "bool n64::Machine::rsp_chainable(uint32_t pc) const {",
+            "const unsigned image = sp.variant[pc/4];",
+            "return image && (chain_entry[image][pc/256] >> (pc/4 % 64) & 1); }",
             # The task images stay out of step_rsp's own frame.
             "namespace { N64_NOINLINE void bind_task(n64::Machine& m, uint32_t address) {", *prologue,
             'if (!m.sp.variant[address/4]) m.halt("unprepared RSP task", address);', "} }",

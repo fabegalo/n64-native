@@ -36,7 +36,48 @@ void verify_multiply(std::index_sequence<ops...>) {
     (multiply_cases<ops>(std::make_index_sequence<16>{}), ...);
 }
 
+// Variant 3 words read and write DMEM. Every 50th word signals (BREAK or
+// an interrupt) and never chains; every 17th word is the delay slot of a
+// taken forward branch.
+bool n64::Machine::rsp_chainable(uint32_t pc) const {
+    return sp.variant[pc/4] == 3 && (pc/4) % 50 != 49;
+}
+
+void lead_step(n64::Machine& m) {
+    auto& sp = m.sp;
+    for (;;) {
+        if (sp.ticks % 7 == 3) {
+            if (m.stall_rsp()) continue;
+            return;
+        }
+        const auto pc = sp.pc;
+        if ((pc/4) % 50 == 49) {
+            sp.pc = (pc + 4) & 4095;
+            ++sp.retired;
+            ++sp.task_instructions;
+            if ((pc/200) % 2) sp.halted = sp.broken = true;
+            sp.interrupt = true;
+            return;
+        }
+        const uint32_t value = m.sp_load((pc*3) & 4092, 4) + sp.get(1);
+        m.sp_store(uint32_t(pc*5 + sp.retired) & 4092, value, 4);
+        sp.put(1, value*2654435761u + 1);
+        if ((pc/4) % 17 == 16) {
+            sp.pc = (pc + 64) & 4095;
+            sp.bubble = true;
+            if (m.rsp_chainable(sp.pc) && m.chain_jump(sp.pc, 3)) continue;
+        } else {
+            sp.pc = (pc + 4) & 4095;
+            if (m.rsp_chainable(sp.pc) && m.chain_rsp(sp.pc, 3)) continue;
+        }
+        ++sp.retired;
+        ++sp.task_instructions;
+        return;
+    }
+}
+
 void n64::Machine::step_rsp() {
+    if (sp.variant[sp.pc/4] == 3) return lead_step(*this);
     for (;;) {
         sp.put(1, uint32_t((sp.retired+1)*37));
         if (sp.variant[0] == 2 && sp.ticks % 4 == 1) {
@@ -233,6 +274,81 @@ std::pair<std::vector<uint64_t>, std::string> quiet_result(unsigned mode, bool q
             m.ai_interrupt, m.timer_pending.value_or(false), m.epc.value_or(0), m.cause,
             m.interrupts_taken, host.polls, m.pi.interrupt, m.si.interrupt},
             m.ai.pcm.finish()+memory.finish()};
+}
+
+struct LeadHost : n64::Host {
+    n64::Machine& machine;
+    explicit LeadHost(n64::Machine& m) : machine(m) {}
+    bool poll(n64::Serial&) override { return machine.retired < 1'500'000; }
+    void frame(std::span<const uint8_t>, unsigned, unsigned, uint64_t) override {}
+    void audio(std::span<const uint8_t>, unsigned) override {}
+};
+
+// The RSP lead must match lockstep RSP execution: CPU DMEM reads and writes,
+// SP register accesses, interrupts taken from leading tasks (entries that
+// retire nothing), restarts, idle batching and the final report boundary.
+std::pair<std::vector<uint64_t>, std::string> lead_result(bool lead, uint32_t mix) {
+    n64::Machine m;
+    m.allow_lead = lead;
+    LeadHost host(m);
+    m.host = &host;
+    constexpr uint32_t base = 0x80001000;
+    m.app_started = 1;
+    m.modules.push_back({0x80000180, 16, {}, std::vector<uint8_t>(16)});
+    m.modules.push_back({base, 64, {}, std::vector<uint8_t>(64)});
+    constexpr auto code = uint8_t(n64::Machine::present | n64::Machine::code);
+    std::fill_n(m.flags.begin()+0x180, 16, code);
+    std::fill_n(m.flags.begin()+0x400, 8, code);
+    std::fill_n(m.flags.begin()+0x1000, 64, code);
+    m.status_reg = 0x401;
+    m.mi_mask = 1;
+    for (unsigned i = 0; i < 4096; ++i) {
+        m.guest_byte(m.ram_size+i) = uint8_t(i*29+3);
+        m.flags[m.ram_size+i] = n64::Machine::present;
+    }
+    m.sp.variant.fill(3);
+    m.sp.halted = false;
+    m.sp.put(1, 7);
+    uint64_t seen = 0, ahead = 0, stop = 0;
+    try {
+        for (uint32_t i = 0;; ++i) {
+            try {
+                // A wait loop spins until the next interrupt.
+                if (i % 9001 == 8000 && !m.sp.halted)
+                    for (;;) {
+                        m.enter(0x80000400, 0, 0);
+                        m.in_slot = true;
+                        m.enter(0x80000404, 0, 0);
+                        m.in_slot = false;
+                        m.idle();
+                    }
+                m.enter(base + 4*(i % 16), 0, 0);
+                ahead += m.retired < m.rsp_ahead;
+                if (i % (97 + mix) == 5) seen = seen*31 + m.read<uint32_t>(0xffffffffa4000000ull + (i*8 & 4092));
+                if (i % (389 + mix) == 7) m.write<uint32_t>(0xffffffffa4000000ull + (i*12 & 4092), i);
+                if (i % 53 == 3) seen = seen*31 + m.read<uint32_t>(0xffffffffa4040010ull);
+                if (i % (1201 + mix) == 11) seen = seen*31 + m.read<uint32_t>(0xffffffffa4080000ull);
+                if (m.sp.halted && i % 31 == mix % 31) m.write<uint32_t>(0xffffffffa4040010ull, 1 | 4);
+            } catch (const n64::ExceptionVector&) {
+                m.enter(0x80000180, 0, 0);
+                m.enter(0x80000184, 0, 0);
+                m.write<uint32_t>(0xffffffffa4040010ull, 8);
+                m.enter(0x80000188, 0, 0);
+                m.exception_return();
+            }
+        }
+    } catch (const n64::Halt& halt) {
+        if (std::string_view(halt.reason) != "session closed") throw std::runtime_error(halt.reason);
+        stop = 1;
+    }
+    m.sync_rsp();
+    if (lead && (!ahead || !m.lead_syncs)) throw std::runtime_error("RSP lead was not exercised");
+    n64::Sha256 memory;
+    memory.update(m.ram);
+    memory.update(m.flags);
+    return {{stop, m.retired, m.pc, m.interrupts_taken, m.returns, seen, m.sp.retired, m.sp.ticks,
+            m.sp.pc, m.sp.phase, m.sp.r[1], m.sp.interrupt, m.sp.halted, m.sp.broken,
+            m.sp.task_instructions, m.sp.bubble, m.sp.next}, memory.finish()};
 }
 
 void checked_span() {
@@ -574,6 +690,9 @@ int main() {
         checked_fetch(true);
         checked_fetch(false, true);
         checked_span();
+        for (uint32_t mix : {0u, 3u, 17u})
+            if (lead_result(true, mix) != lead_result(false, mix))
+                throw std::runtime_error("RSP lead changed lockstep state in mix " + std::to_string(mix));
         for (unsigned mode = 0; mode < 64; ++mode)
             if (quiet_result(mode, true) != quiet_result(mode, false))
                 throw std::runtime_error("Quiet enter changed events in case " + std::to_string(mode));

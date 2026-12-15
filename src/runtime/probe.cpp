@@ -75,6 +75,8 @@ int main(int argc, char** argv) {
             execute(state);
             throw std::runtime_error("missing native exit");
         } catch (const n64::Halt& halt) {
+            // Report the RSP at the CPU boundary of the stop.
+            state.sync_rsp();
 #ifdef N64_ORIGINAL_GPU
             state.flush_dp();
 #endif
