@@ -816,9 +816,29 @@ void rdram_plain() {
     }
 }
 
+// Host pacing uses the length of each completed field, not V_SYNC / 2.
+void field_lines() {
+    for (const uint32_t control : {0u, 0x40u}) {
+        n64::Machine m;
+        m.vi[0] = control;
+        m.vi[6] = 525;
+        m.vi[7] = 3093;
+        std::vector<uint32_t> lengths;
+        for (unsigned line = 0; lengths.size() < 4; ++line) {
+            const auto fields = m.vi_fields;
+            m.vi_line();
+            if (m.vi_fields != fields) lengths.push_back(m.last_field_lines);
+        }
+        const std::vector<uint32_t> expected = control ? std::vector<uint32_t>{263, 262, 263, 262}
+                                                       : std::vector<uint32_t>{263, 263, 263, 263};
+        if (lengths != expected) throw std::runtime_error("VI field length");
+    }
+}
+
 int main() {
     try {
         eeprom_packets();
+        field_lines();
         {
             n64::Machine machine;
             auto& sp = machine.sp;

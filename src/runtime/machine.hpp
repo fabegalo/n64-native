@@ -455,10 +455,18 @@ struct Machine : recomp_context, Memory {
         vi_line();
     }
 
+    // Lines of the field in progress, then of the last completed field. A
+    // field starting at half-line 0 or 1 ends at V_SYNC: with V_SYNC 525,
+    // progressive fields have 263 lines and interlaced ones 263 and 262.
+    uint32_t field_lines = 0, last_field_lines = 0;
+
     N64_NOINLINE void vi_line() {
+        ++field_lines;
         vi[4] += 2;
         if (vi[4] >= vi[6]) {
             ++vi_fields;
+            last_field_lines = field_lines;
+            field_lines = 0;
             vi[4] = vi[0] & 0x40 ? vi_fields & 1 : 0;
 #ifdef N64_ORIGINAL_GPU
             if (gpu && (vi_mask & 0x36c7) == 0x36c7) {
@@ -478,7 +486,7 @@ struct Machine : recomp_context, Memory {
                 if (scan_width && scan_height) {
                     ++scans;
                     if (host) host->frame(scan, scan_width, scan_height,
-                        (uint64_t(vi[7] & 4095)+1)*vi[6]*1'000'000'000ull/(2*48'681'818));
+                        (uint64_t(vi[7] & 4095)+1)*last_field_lines*1'000'000'000ull/48'681'818);
                 }
             }
 #endif
