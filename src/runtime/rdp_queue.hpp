@@ -10,7 +10,7 @@ namespace n64 {
 // Pending commands own their words. No asynchronous host access to imported
 // memory escapes submit(). Track dependencies until the next timeline wait.
 struct RdpQueue {
-    static constexpr unsigned page = 4096, capacity = 16384;
+    static constexpr unsigned page = 4096, capacity = 1u << 18;
     std::bitset<Memory::ram_size/page> reads, writes;
     std::vector<uint32_t> pending;
     uint32_t texture = 0, width = 0, size = 0;
