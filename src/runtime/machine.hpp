@@ -578,7 +578,8 @@ struct Machine : recomp_context, Memory {
             const auto swap = [](__m128i x) {
                 return _mm_or_si128(_mm_slli_epi16(x, 8), _mm_srli_epi16(x, 8));
             };
-            alignas(16) uint8_t image[32];
+            // Each path builds its bytes in registers: an unaligned reload
+            // of bytes stored just before cannot be forwarded from the stores.
             // Byte i of a window is selected when first <= i < last.
             alignas(16) static constexpr uint8_t edges[48]{
                 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 255,255,255,255,255,255,255,255,
@@ -594,25 +595,31 @@ struct Machine : recomp_context, Memory {
                 const auto protected_bytes = _mm_and_si128(bits, _mm_set1_epi8(char(code | variant_byte)));
                 if ((unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(protected_bytes, _mm_setzero_si128()))) & mask) == mask) {
                     lead_save(address, size);
-                    const auto bytes = swap(_mm_loadu_si128(lanes));
-                    _mm_store_si128(reinterpret_cast<__m128i*>(image), bytes);
-                    _mm_store_si128(reinterpret_cast<__m128i*>(image+16), bytes);
+                    alignas(16) uint64_t half[2];
+                    _mm_store_si128(reinterpret_cast<__m128i*>(half), swap(_mm_loadu_si128(lanes)));
+                    // Rotate the register's big-endian bytes so that byte i
+                    // holds byte (element + i) & 15.
+                    auto low = half[element >> 3 & 1], high = half[~element >> 3 & 1];
+                    if (const unsigned shift = 8*(element & 7)) {
+                        const auto next = low >> shift | high << (64-shift);
+                        high = high >> shift | low << (64-shift);
+                        low = next;
+                    }
                     // Bytes past the transfer are rewritten with their own values.
                     const auto select = window(0, size);
                     auto* data = reinterpret_cast<__m128i*>(ram.data()+at);
                     auto* state = reinterpret_cast<__m128i*>(flags.data()+at);
-                    _mm_storeu_si128(data, blend(select, _mm_loadu_si128(
-                        reinterpret_cast<const __m128i*>(image+element)), _mm_loadu_si128(data)));
+                    _mm_storeu_si128(data, blend(select, _mm_set_epi64x(int64_t(high), int64_t(low)),
+                                                 _mm_loadu_si128(data)));
                     _mm_storeu_si128(state, blend(select, _mm_or_si128(_mm_and_si128(bits, _mm_set1_epi8(stale)),
                                                                        _mm_set1_epi8(present | written)), bits));
                     return;
                 }
             } else if ((unsigned(_mm_movemask_epi8(_mm_slli_epi16(bits, 7))) & mask) == mask) {
                 const auto current = swap(_mm_loadu_si128(lanes));
-                _mm_store_si128(reinterpret_cast<__m128i*>(image), current);
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(image+element),
-                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(ram.data()+at)));
-                const auto loaded = _mm_load_si128(reinterpret_cast<const __m128i*>(image));
+                // Byte i of the window is DMEM byte i - element. The bytes
+                // read before it lie inside ram and are never selected.
+                const auto loaded = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ram.data()+at-element));
                 _mm_storeu_si128(lanes, swap(blend(window(element, element+size), loaded, current)));
                 return;
             }
