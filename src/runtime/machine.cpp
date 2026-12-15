@@ -144,7 +144,15 @@ void n64::Machine::idle() {
 namespace {
 N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
 #ifdef N64_ORIGINAL_GPU
-    if (s.dp_queue.writes.any()) s.flush_dp();
+    // Deferred RDP output reaches only the pages it targets. The checks
+    // below read and mark the fetched word and, once, a module image. A
+    // fetch through another mapping retires all pending output first.
+    if (s.dp_queue.writes.any()) {
+        if (s.pc - s.mapped_start < s.mapped_size) s.observe(s.mapped_physical + (s.pc - s.mapped_start), 4);
+        else if (s.pc - 0x80000000u < 0x20000000u) s.observe(s.pc - 0x80000000u, 4);
+        else if (s.pc - 0xa0000000u < 0x20000000u) s.observe(s.pc - 0xa0000000u, 4);
+        else s.flush_dp();
+    }
 #endif
     if (s.pc - s.mapped_start < s.mapped_size && s.physical(s.pc, false) != s.mapped_physical + (s.pc - s.mapped_start))
         s.halt("changed code mapping", s.pc);
@@ -183,6 +191,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
         if (m->code.empty()) {
             if (start >= s.ram_size || m->size > s.ram_size - start)
                 s.halt("invalid module extent", m->base);
+            s.observe(start, m->size);
             for (uint32_t i = 0; i < m->size; ++i) s.require_byte(start + i);
             auto bytes = s.snapshot(start, m->size);
             n64::Sha256 hash;
