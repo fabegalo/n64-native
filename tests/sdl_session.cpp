@@ -9,7 +9,8 @@ static_assert(n64::frame_deadline(0, 100, 10) == 110);
 static_assert(n64::frame_deadline(110, 108, 10) == 120);
 static_assert(n64::frame_deadline(110, 119, 10) == 120);
 static_assert(n64::frame_deadline(110, 150, 10) == 120);
-static_assert(n64::frame_deadline(110, 151, 10) == 161);
+static_assert(n64::frame_deadline(110, 710, 10) == 120);
+static_assert(n64::frame_deadline(110, 711, 10) == 721);
 static_assert(n64::frame_deadline(110, 100, 0) == 0);
 
 static void present() {

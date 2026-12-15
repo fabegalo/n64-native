@@ -9,11 +9,13 @@
 #include <string>
 
 namespace n64 {
-// Preserve the VI cadence through short bursts of expensive fields. After
-// a longer pause rebase the deadline instead of replaying an unbounded backlog.
+// Preserve the VI cadence through bursts of expensive fields: later fields
+// catch up without waiting. Draw-heavy CZLE scenes accumulated over 200 ms
+// above the period while averaging under it. After a pause longer than 60
+// fields, rebase the deadline instead of replaying an unbounded backlog.
 constexpr uint64_t frame_deadline(uint64_t previous, uint64_t now, uint64_t period) {
     if (!period) return 0;
-    if (!previous || (now > previous && now-previous > 4*period)) return now+period;
+    if (!previous || (now > previous && now-previous > 60*period)) return now+period;
     return previous+period;
 }
 
