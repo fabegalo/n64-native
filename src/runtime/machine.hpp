@@ -535,6 +535,17 @@ struct Machine : recomp_context, Memory {
                 return _mm_or_si128(_mm_slli_epi16(x, 8), _mm_srli_epi16(x, 8));
             };
             alignas(16) uint8_t image[32];
+            // Byte i of a window is selected when first <= i < last.
+            alignas(16) static constexpr uint8_t edges[48]{
+                0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 255,255,255,255,255,255,255,255,
+                255,255,255,255,255,255,255,255, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+            const auto window = [](unsigned first, unsigned last) {
+                return _mm_and_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(edges+16-first)),
+                                     _mm_loadu_si128(reinterpret_cast<const __m128i*>(edges+32-last)));
+            };
+            const auto blend = [](__m128i select, __m128i a, __m128i b) {
+                return _mm_or_si128(_mm_and_si128(select, a), _mm_andnot_si128(select, b));
+            };
             if constexpr (store) {
                 const auto protected_bytes = _mm_and_si128(bits, _mm_set1_epi8(char(code | variant_byte)));
                 if ((unsigned(_mm_movemask_epi8(_mm_cmpeq_epi8(protected_bytes, _mm_setzero_si128()))) & mask) == mask) {
@@ -542,16 +553,23 @@ struct Machine : recomp_context, Memory {
                     const auto bytes = swap(_mm_loadu_si128(lanes));
                     _mm_store_si128(reinterpret_cast<__m128i*>(image), bytes);
                     _mm_store_si128(reinterpret_cast<__m128i*>(image+16), bytes);
-                    std::memcpy(ram.data()+at, image+element, size);
-                    _mm_store_si128(reinterpret_cast<__m128i*>(image), _mm_or_si128(
-                        _mm_and_si128(bits, _mm_set1_epi8(stale)), _mm_set1_epi8(present | written)));
-                    std::memcpy(flags.data()+at, image, size);
+                    // Bytes past the transfer are rewritten with their own values.
+                    const auto select = window(0, size);
+                    auto* data = reinterpret_cast<__m128i*>(ram.data()+at);
+                    auto* state = reinterpret_cast<__m128i*>(flags.data()+at);
+                    _mm_storeu_si128(data, blend(select, _mm_loadu_si128(
+                        reinterpret_cast<const __m128i*>(image+element)), _mm_loadu_si128(data)));
+                    _mm_storeu_si128(state, blend(select, _mm_or_si128(_mm_and_si128(bits, _mm_set1_epi8(stale)),
+                                                                       _mm_set1_epi8(present | written)), bits));
                     return;
                 }
             } else if ((unsigned(_mm_movemask_epi8(_mm_slli_epi16(bits, 7))) & mask) == mask) {
-                _mm_store_si128(reinterpret_cast<__m128i*>(image), swap(_mm_loadu_si128(lanes)));
-                std::memcpy(image+element, ram.data()+at, size);
-                _mm_storeu_si128(lanes, swap(_mm_load_si128(reinterpret_cast<const __m128i*>(image))));
+                const auto current = swap(_mm_loadu_si128(lanes));
+                _mm_store_si128(reinterpret_cast<__m128i*>(image), current);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(image+element),
+                                 _mm_loadu_si128(reinterpret_cast<const __m128i*>(ram.data()+at)));
+                const auto loaded = _mm_load_si128(reinterpret_cast<const __m128i*>(image));
+                _mm_storeu_si128(lanes, swap(blend(window(element, element+size), loaded, current)));
                 return;
             }
         }

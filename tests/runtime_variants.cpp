@@ -355,6 +355,35 @@ std::pair<std::vector<uint64_t>, std::string> lead_result(bool lead, uint32_t mi
 // ordered per-byte path does, for every byte state, width and lane.
 // Vector DMEM transfers must match the per-byte path for every size,
 // element, alignment, wrap and byte state.
+// SSE2 vector ops must match the per-lane definition for every element,
+// carry, comparison and accumulator state.
+template<unsigned op> std::string simd_result(bool simd) {
+    n64::Sha256 out;
+    std::mt19937 rng(op);
+    n64::Rsp r;
+    constexpr uint16_t edge[]{0, 1, 0x7fff, 0x8000, 0x8001, 0xffff, 0x7ffe, 2};
+    for (unsigned n = 0; n < 4000; ++n) {
+        for (auto& v : r.v)
+            for (auto& lane : v) lane = rng() & 1 ? edge[rng() % 8] : uint16_t(rng());
+        for (auto& a : r.accumulator) a = int64_t(uint64_t(rng()) << 32 | rng()) >> 16;
+        r.carry = uint16_t(rng());
+        r.comparisons = uint16_t(rng());
+        const unsigned d = rng() % 32, s = rng() % 32, t = n % 3 ? rng() % 32 : d, e = rng() % 16;
+        if (simd) r.vector_op<op>(d, s, t, e);
+        else r.vector_op<op, false>(d, s, t, e);
+        out.update(std::span(reinterpret_cast<const uint8_t*>(r.v[d].data()), 16));
+        out.update(std::span(reinterpret_cast<const uint8_t*>(r.accumulator.data()), 64));
+        const uint16_t state[]{r.carry, r.comparisons};
+        out.update(std::span(reinterpret_cast<const uint8_t*>(state), sizeof state));
+    }
+    return out.finish();
+}
+
+template<unsigned... ops> void simd_ops() {
+    ((simd_result<ops>(true) != simd_result<ops>(false)
+        ? throw std::runtime_error("SSE2 RSP vector op " + std::to_string(ops)) : void()), ...);
+}
+
 std::string transfer_result(bool fast) {
     n64::Sha256 out;
     std::mt19937 rng(11);
@@ -770,6 +799,7 @@ int main() {
         checked_span();
         if (store_result(true) != store_result(false)) throw std::runtime_error("Plain RDRAM store changed state");
         if (transfer_result(true) != transfer_result(false)) throw std::runtime_error("Vector DMEM transfer changed state");
+        simd_ops<0x10, 0x11, 0x20, 0x21, 0x22, 0x23, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d>();
         for (uint32_t mix : {0u, 3u, 17u})
             if (lead_result(true, mix) != lead_result(false, mix))
                 throw std::runtime_error("RSP lead changed lockstep state in mix " + std::to_string(mix));

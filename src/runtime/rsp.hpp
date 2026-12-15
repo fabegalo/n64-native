@@ -6,6 +6,15 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#define N64_RSP_SSE2 1
+#endif
+#if defined(_MSC_VER)
+#define N64_RSP_INLINE __forceinline
+#else
+#define N64_RSP_INLINE inline __attribute__((always_inline))
+#endif
 
 namespace n64 {
 struct Rsp {
@@ -41,7 +50,7 @@ struct Rsp {
     bool double_precision = false;
 
     [[noreturn]] static void unknown_register();
-    uint32_t get(unsigned i) const {
+    N64_RSP_INLINE uint32_t get(unsigned i) const {
         if (!(known & (1u << i))) [[unlikely]] unknown_register();
         return r[i];
     }
@@ -114,7 +123,79 @@ struct Rsp {
         }
     }
 
-    template<unsigned op> void vector_op(unsigned d, unsigned s, unsigned t, unsigned e) {
+    // Lanes whose bit is set in mask: all ones, others zero.
+#ifdef N64_RSP_SSE2
+    static __m128i lanes(unsigned mask) {
+        const auto bit = _mm_setr_epi16(1, 2, 4, 8, 16, 32, 64, 128);
+        return _mm_cmpeq_epi16(_mm_and_si128(_mm_set1_epi16(short(mask & 255)), bit), bit);
+    }
+    void accumulate_low(__m128i result) {
+        alignas(16) uint16_t low[8];
+        _mm_store_si128(reinterpret_cast<__m128i*>(low), result);
+        for (unsigned i = 0; i < 8; ++i)
+            accumulator[i] = (accumulator[i] & ~0xffffll) | low[i];
+    }
+#endif
+
+    // simd selects the SSE2 form of add, subtract, select and logic ops;
+    // tests compare it with the per-lane definition below.
+    template<unsigned op, bool simd = true> void vector_op(unsigned d, unsigned s, unsigned t, unsigned e) {
+#ifdef N64_RSP_SSE2
+        if constexpr (simd && (op == 0x10 || op == 0x11 || (op >= 0x20 && op <= 0x23) || op >= 0x27)) {
+            alignas(16) uint16_t broadcast[8];
+            for (unsigned i = 0; i < 8; ++i) broadcast[i] = v[t][lane_index(i, e)];
+            const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(v[s].data()));
+            const auto y = _mm_load_si128(reinterpret_cast<const __m128i*>(broadcast));
+            __m128i result;
+            if constexpr (op == 0x10 || op == 0x11) {
+                // The exact 17-bit sum saturates to 16 bits; the accumulator
+                // keeps its wrapped low half.
+                const auto c = _mm_srli_epi16(lanes(carry), 15);
+                const auto widen_lo = [](__m128i a) { return _mm_srai_epi32(_mm_unpacklo_epi16(a, a), 16); };
+                const auto widen_hi = [](__m128i a) { return _mm_srai_epi32(_mm_unpackhi_epi16(a, a), 16); };
+                const auto addend_lo = _mm_add_epi32(widen_lo(y), _mm_unpacklo_epi16(c, _mm_setzero_si128()));
+                const auto addend_hi = _mm_add_epi32(widen_hi(y), _mm_unpackhi_epi16(c, _mm_setzero_si128()));
+                __m128i sum_lo, sum_hi, low;
+                if constexpr (op == 0x10) {
+                    sum_lo = _mm_add_epi32(widen_lo(x), addend_lo);
+                    sum_hi = _mm_add_epi32(widen_hi(x), addend_hi);
+                    low = _mm_add_epi16(_mm_add_epi16(x, y), c);
+                } else {
+                    sum_lo = _mm_sub_epi32(widen_lo(x), addend_lo);
+                    sum_hi = _mm_sub_epi32(widen_hi(x), addend_hi);
+                    low = _mm_sub_epi16(_mm_sub_epi16(x, y), c);
+                }
+                result = _mm_packs_epi32(sum_lo, sum_hi);
+                accumulate_low(low);
+                carry = 0;
+            } else if constexpr (op <= 0x27) {
+                const auto equal = _mm_cmpeq_epi16(x, y);
+                const auto ne = lanes(carry >> 8);
+                const auto lt = _mm_or_si128(_mm_cmplt_epi16(x, y),
+                    _mm_and_si128(_mm_and_si128(equal, ne), lanes(carry)));
+                __m128i take;
+                if constexpr (op == 0x20) take = lt;
+                else if constexpr (op == 0x21) take = _mm_andnot_si128(ne, equal);
+                else if constexpr (op == 0x22) take = _mm_or_si128(_mm_xor_si128(equal, _mm_set1_epi16(-1)), ne);
+                else if constexpr (op == 0x23) take = _mm_xor_si128(lt, _mm_set1_epi16(-1));
+                else take = lanes(comparisons);
+                result = _mm_or_si128(_mm_and_si128(take, x), _mm_andnot_si128(take, y));
+                accumulate_low(result);
+                carry = 0;
+                if constexpr (op != 0x27)
+                    comparisons = uint16_t(_mm_movemask_epi8(_mm_packs_epi16(take, _mm_setzero_si128())) & 255);
+            } else {
+                static_assert(op >= 0x28 && op <= 0x2d);
+                if constexpr (op < 0x2a) result = _mm_and_si128(x, y);
+                else if constexpr (op < 0x2c) result = _mm_or_si128(x, y);
+                else result = _mm_xor_si128(x, y);
+                if constexpr (op & 1) result = _mm_xor_si128(result, _mm_set1_epi16(-1));
+                accumulate_low(result);
+            }
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(v[d].data()), result);
+            return;
+        }
+#endif
         const auto source = v[t]; // Broadcast may reuse an overwritten lane.
         uint16_t flags = 0;
         uint16_t tests = 0;
