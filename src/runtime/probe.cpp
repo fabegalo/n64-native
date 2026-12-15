@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
         if (play) {
             session = std::make_unique<n64::SdlSession>(false, true);
             state.host = session.get();
-            state.display = session.get();
+            if (session->presents_vulkan()) state.display = session.get();
         }
 #endif
 #ifdef N64_SRAM_SIZE

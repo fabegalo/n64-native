@@ -27,6 +27,7 @@ class SdlSession final : public Host, public VulkanWindow {
     std::array<uint8_t, 4096> pcm{};
     unsigned used = 0;
     bool closed = false;
+    bool vulkan = false;
     uint64_t next_frame = 0, next_pump = 0;
 
     static void check(bool ok) {
@@ -56,17 +57,23 @@ public:
     explicit SdlSession(bool hidden = false, bool direct = false) {
         try {
             check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD));
-            window = SDL_CreateWindow("n64-native | Z A | X B | Space Z | Enter Start | arrows stick",
-                                      960, 720, SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : 0) |
-                                                (direct ? SDL_WINDOW_VULKAN : 0));
+            const auto title = "n64-native | Z A | X B | Space Z | Enter Start | arrows stick";
+            const SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | (hidden ? SDL_WINDOW_HIDDEN : 0);
+            // A video driver without Vulkan presents read-back pixels instead.
+            if (direct && (window = SDL_CreateWindow(title, 960, 720, flags | SDL_WINDOW_VULKAN))) {
+                vulkan = true;
+                return;
+            }
+            window = SDL_CreateWindow(title, 960, 720, flags);
             check(window != nullptr);
-            if (direct) return;
             renderer = SDL_CreateRenderer(window, nullptr);
             check(renderer != nullptr);
             check(SDL_SetRenderLogicalPresentation(renderer, 4, 3, SDL_LOGICAL_PRESENTATION_LETTERBOX));
         } catch (...) { release(); throw; }
     }
     ~SdlSession() override { release(); }
+    // Whether the window accepts a Vulkan surface for direct VI presentation.
+    bool presents_vulkan() const { return vulkan; }
     SdlSession(const SdlSession&) = delete;
     SdlSession& operator=(const SdlSession&) = delete;
 
