@@ -72,32 +72,11 @@ void n64::Machine::idle() {
     // Every active RSP/DMA step retains its clock and precise exception PC.
     if (!app_started || vector_source || in_slot || pending || !started) return;
     if ((status_reg & 7) == 1 && (status_reg & pending_ip())) return;
-    uint64_t ticks;
-    if (host) ticks = 4095 - (retired & 4095);
-    else {
-        const uint64_t limit = boot ? boot_steps : max_steps;
-        if (retired >= limit - 1) return;
-        ticks = limit - retired - 1;
-    }
-    // PI/SI count down once per CPU boundary. Leave the completion
-    // boundary itself to enter(), including its device and interrupt order.
-    if (pi.remaining) ticks = std::min<uint64_t>(ticks, pi.remaining-1);
-    if (si.remaining) ticks = std::min<uint64_t>(ticks, si.remaining-1);
+    uint64_t ticks = event_free() & ~1ull;
+    if (!ticks) return;
     constexpr uint64_t frequency = 48'681'818;
-    const auto before = [&](uint64_t phase, uint64_t period) {
-        ticks = std::min(ticks, phase < period ? (period-1-phase)/frequency : 0);
-    };
     const bool audio = ai.rate || ai.count;
     const bool video = vi[6] && (vi[7] & 4095);
-    if (audio) before(ai.phase, (ai.rate+1)*93'750'000ull);
-    if (video) before(vi_phase, (uint64_t(vi[7] & 4095)+1)*93'750'000);
-    if (count_write && compare) {
-        const auto elapsed = retired - count_epoch;
-        uint64_t distance = uint32_t(*compare - uint32_t(*count_write + elapsed/2));
-        if (!distance) distance = 1ull << 32;
-        ticks = std::min(ticks, 2*distance - (elapsed & 1) - 1);
-    }
-    ticks &= ~1ull;
     const auto advance = [&](uint64_t n) {
         retired += n;
         if (pi.remaining) pi.remaining -= uint32_t(n);
@@ -132,38 +111,27 @@ void n64::Machine::idle() {
         in_slot = !(ticks & 1);
         pc = in_slot ? slot : slot-4;
         sp.phase = sp.phase + 2*distance - 3;
+        // Chained RSP steps only consume idle_remaining. Settle the CPU clock
+        // once afterwards; chained steps never read it (no COP0 accesses).
         idle_remaining = ticks;
-        sp_tick();
-        ticks = idle_remaining;
-        idle_remaining = 0;
+        const auto settle = [&] {
+            advance(ticks - idle_remaining);
+            ticks = idle_remaining;
+            idle_remaining = 0;
+            in_slot = !(ticks & 1);
+            pc = in_slot ? slot : slot-4;
+        };
+        try {
+            sp_tick();
+        } catch (...) {
+            settle();
+            throw;
+        }
+        settle();
         if ((sp.interrupt && (mask & 1)) || (dp_interrupt && (mask & 32))) exception(0);
     }
     pc = slot;
     in_slot = false;
-}
-
-// Only sequential instructions without device writes may fall through.
-// The enclosing idle loop already bounded the window at the next event.
-bool n64::Machine::chain_rsp(unsigned next_pc, unsigned image) {
-    const unsigned distance = sp.phase ? 1 : 2;
-    if (idle_remaining < distance || sp.single || sp.halted || sp.dma.remaining ||
-        sp.pc != next_pc || sp.bubble || sp.variant[next_pc/4] != image || !image) return false;
-    ++sp.retired;
-    ++sp.task_instructions;
-    idle_remaining -= distance;
-    retired += distance;
-    if (pi.remaining) pi.remaining -= distance;
-    if (si.remaining) si.remaining -= distance;
-    if (distance == 1) {
-        pc = in_slot ? pc-4 : pc+4;
-        in_slot = !in_slot;
-    }
-    const auto delta = distance * 48'681'818ull;
-    if (ai.rate || ai.count) ai.phase += delta;
-    if (vi[6] && (vi[7] & 4095)) vi_phase += delta;
-    sp.phase = sp.phase + 2*distance - 3;
-    ++sp.ticks;
-    return true;
 }
 
 namespace {
@@ -261,7 +229,7 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
     if (!started || !app_started || resume_pc || vector_source || in_slot || running_variant ||
         mapped_size || at >= ram_size || (address & 3) || count < 3 ||
         count > (code_page - at%code_page)/4 || pending_bytes != 15 || pending_pif ||
-        (reads & ~(known | pending)) || !sp.halted || sp.dma.remaining ||
+        (reads & ~(known | pending)) || rsp_credit ||
         (pi.remaining && pi.remaining <= count) || (si.remaining && si.remaining <= count))
         return false;
     if (host ? count >= 4096 - (retired & 4095) : retired+count >= (boot ? boot_steps : max_steps))
@@ -305,6 +273,31 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
         if (!matches_bytes(at, expected, 4*count)) return false;
         span = {address, count, generation, owner};
     }
+    // Register operations cannot observe the RSP, and no PI, SI, AI, VI,
+    // Count or host event falls inside the span. Step the RSP clock at each
+    // CPU boundary first. Stop before an RSP step that can raise an
+    // interrupt; enter() then repeats only the remaining boundaries.
+    if (!sp.halted || sp.dma.remaining) {
+        const uint64_t base = retired;
+        const uint32_t origin = pc;
+        for (unsigned k = 0; k < count && (!sp.halted || sp.dma.remaining); ++k) {
+            if (sp.phase && rsp_may_signal()) {
+                retired = base;
+                pc = origin;
+                rsp_credit = k;
+                return false;
+            }
+            retired = base + k + 1;
+            pc = address + 4*k;
+            sp.phase += 2;
+            if (sp.phase >= 3) {
+                sp.phase -= 3;
+                sp_tick();
+            }
+        }
+        retired = base;
+        pc = origin;
+    }
     retired += count;
     if (pi.remaining) pi.remaining -= count;
     if (si.remaining) si.remaining -= count;
@@ -320,6 +313,37 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
 }
 
 void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
+    // Inside a quiet window a verified fetch line stands in for every check
+    // below; event_free() bounded the device, limit and poll boundaries.
+    const auto at = address - 0x80000000u;
+    const auto& line = fetch_lines[(at >> 2) & (fetch_line_count-1)];
+    if (retired + 1 < quiet_until && line.address == address && line.owner == running_variant &&
+        line.generation == (running_variant ? running_variant->epoch : generations[at / code_page]) &&
+        !resume_pc) [[likely]] {
+        ++retired;
+        if (pending) {
+            pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;
+            known = pending_bytes == 15 ? known | pending : known & ~pending;
+            if (pending_bytes != 15)
+                partial[std::countr_zero(pending)] = pending_bytes;
+        }
+        pc = address;
+        if (pi.remaining) --pi.remaining;
+        if (si.remaining) --si.remaining;
+        if (quiet_audio) ai.phase += 48'681'818;
+        if (quiet_video) vi_phase += 48'681'818;
+        if (reads & ~known)
+            halt("unknown initial GPR", std::countr_zero(reads & ~known));
+        pending = writes;
+        pending_pif = store_pif = false;
+        pending_bytes = 15;
+        store_known = true;
+        return;
+    }
+    enter_slow(address, reads, writes);
+}
+
+void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes) {
     if (resume_pc && address != resume_pc) halt("invalid block resume", address);
     resume_pc = 0;
     if (started) {
@@ -344,7 +368,8 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
     if (count_write && compare && retired != count_epoch &&
         !(retired - count_epoch & 1) && uint32_t(*count_write + (retired-count_epoch)/2) == *compare)
         timer_pending = true;
-    if (!sp.halted || sp.dma.remaining) {
+    if (rsp_credit) --rsp_credit;
+    else if (!sp.halted || sp.dma.remaining) {
         sp.phase += 2;
         if (sp.phase >= 3) {
             sp.phase -= 3;
@@ -374,14 +399,24 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
         std::memcpy(&bits, flags.data()+at, 4);
         const uint32_t mask = (running_variant ? present : present | code) * 0x01010101u;
         return (bits & mask) == mask && (flags[at] & (executed | stale)) == executed &&
-               native_word(at) == (uint32_t(expected[0]) << 24 | uint32_t(expected[1]) << 16 |
-                                   uint32_t(expected[2]) << 8 | expected[3]);
+               native_word(at) == big_endian_word(expected);
     };
-    if (!checked()) verify_fetch(*this, address);
+    const bool direct = checked();
+    if (!direct) verify_fetch(*this, address);
     if (reads & ~known)
         halt("unknown initial GPR", std::countr_zero(reads & ~known));
     pending = writes;
     pending_pif = store_pif = false;
     pending_bytes = 15;
     store_known = true;
+    if (direct && allow_quiet && sp.halted && !sp.dma.remaining && !rsp_credit) {
+        fetch_lines[(at >> 2) & (fetch_line_count-1)] =
+            {address, running_variant, running_variant ? running_variant->epoch : generations[at / code_page]};
+        // A fetch line miss inside the window met no event. Keep its bound.
+        if (retired >= quiet_until) {
+            quiet_until = retired + event_free() + 1;
+            quiet_audio = ai.rate || ai.count;
+            quiet_video = vi[6] && (vi[7] & 4095);
+        }
+    } else quiet_until = 0;
 }

@@ -40,8 +40,9 @@ struct Rsp {
     uint8_t clip_equal = 0;
     bool double_precision = false;
 
+    [[noreturn]] static void unknown_register();
     uint32_t get(unsigned i) const {
-        if (!(known & (1u << i))) throw std::runtime_error("unknown RSP register");
+        if (!(known & (1u << i))) [[unlikely]] unknown_register();
         return r[i];
     }
     void or_immediate(unsigned target, unsigned source, uint16_t bits) {
@@ -229,4 +230,10 @@ struct Rsp {
         }
     }
 };
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+inline void Rsp::unknown_register() { throw std::runtime_error("unknown RSP register"); }
 } // namespace n64

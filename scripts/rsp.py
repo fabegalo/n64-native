@@ -106,61 +106,108 @@ def instruction(i):
     return f'halt("unsupported RSP instruction", {i.pc});'
 
 
+def static_target(i):
+    """Target of a branch or jump with an immediate destination, else None."""
+    if i.op in (2, 3):
+        return (i.word << 2) & 0xfff
+    if i.op in (4, 5) or i.op == 1 and i.rt in (0, 1, 16, 17) or i.op in (6, 7) and not i.rt:
+        return (i.pc + 4 + 4 * signed(i.imm)) & 0xfff
+    return None
+
+
+def chainable(i):
+    """Whether idle() may run this step inside a chain: no CPU clock read,
+    no interrupt, DMA or RDP side effect."""
+    if i.op == 16:
+        return i.rs == 0 and not i.word & 0x7ff and i.rd != 12
+    return not (i.op == 0 and i.fn == 13)
+
+
 def generate_rsp(words, tasks=()):
-    rows = ['#include "rsp_multiply.hpp"', "void n64::Machine::step_rsp() {",
-            "const auto address = sp.pc; const auto fetched = sp_fetch(address);",
-            "if (app_started && !sp.variant[address/4]) {"]
     if len(tasks) > 16:
         raise ValueError("Too many RSP task images")
     cases = [(0, pc, word) for pc, word in sorted(words.items())]
+    prologue = []
     for index, (start, code) in enumerate(tasks, 1):
         if (type(start) is not int or start & 3 or start < 0 or not code or start+len(code)*4 > 4096 or
                 any(type(word) is not int or not 0 <= word < 2**32 for word in code)):
             raise ValueError("Invalid RSP task image")
         cases.extend((index, start + 4*i, word) for i, word in enumerate(code))
         values = ",".join(f"{word}u" for word in code)
-        rows.append(f"if (!sp.variant[address/4]) match_task({index}, {start}, {{{values}}});")
-    rows += ['if (!sp.variant[address/4]) halt("unprepared RSP task", address);', "}",
-             "switch (sp.variant[address/4]*16 + address/256) {"]
+        prologue.append(f"if (!m.sp.variant[address/4]) m.match_task({index}, {start}, {{{values}}});")
+    for _, pc, word in cases:
+        if type(pc) is not int or pc & 3 or not 0 <= pc < 4096 or type(word) is not int or not 0 <= word < 2**32:
+            raise ValueError("Invalid RSP code map")
+    present = {(index, pc): word for index, pc, word in cases}
+    # Bit pc/4 of row `index`: a chain may enter this word of the image.
+    table = [[0]*16 for _ in range(len(tasks)+1)]
+    for (index, pc), word in present.items():
+        if index and chainable(Insn(pc, word)):
+            table[index][pc//256] |= 1 << (pc//4 % 64)
+    rows = ['#include "rsp_multiply.hpp"',
+            "namespace { constexpr uint64_t chain_entry[][16] = {" +
+            ",".join("{" + ",".join(f"0x{bits:x}ull" for bits in row) + "}" for row in table) + "}; }",
+            # The task images stay out of step_rsp's own frame.
+            "namespace { N64_NOINLINE void bind_task(n64::Machine& m, uint32_t address) {", *prologue,
+            'if (!m.sp.variant[address/4]) m.halt("unprepared RSP task", address);', "} }",
+            "void n64::Machine::step_rsp() {",
+            # idle() runs chains across pages and branches without returning.
+            "for (;;) {",
+            "const auto address = sp.pc;",
+            "if (app_started && !sp.variant[address/4]) bind_task(*this, address);",
+            "bool again = false;",
+            "switch (sp.variant[address/4]*16 + address/256) {"]
     # Keep each native function small enough for MSVC to optimize. A stall
     # returns from the selected page before any retirement bookkeeping.
     page = None
     finish = ['default: halt("unprepared RSP code", address);',
               "} ++sp.retired; if (app_started) ++sp.task_instructions; if (sp.single) sp.halted = true;",
-              "}(address, fetched);"]
-    for pos, (index, pc, word) in enumerate(cases):
-        if type(pc) is not int or pc & 3 or not 0 <= pc < 4096 or type(word) is not int or not 0 <= word < 2**32:
-            raise ValueError("Invalid RSP code map")
+              "return false; }(address); break;"]
+
+    def entry(index, pc):
+        return (index, pc) in present and chainable(Insn(pc, present[index, pc]))
+
+    for index, pc, word in cases:
         i = Insn(pc, word)
         key = index*16 + pc//256
         if key != page:
             if page is not None:
                 rows.extend(finish)
             page = key
-            rows += [f"case {key}: return [this](uint32_t address, uint32_t fetched) {{",
+            # Task images are verified word by word when bound. Every IMEM
+            # writer (SP DMA, CPU store) unbinds the words it changes, so a
+            # bound word still holds its image. Unbound boot words keep the
+            # fetch comparison.
+            rows += [f"case {key}: again = [this](uint32_t address) -> bool {{",
+                     "" if index else "const auto fetched = sp_fetch(address);",
                      "switch (address & 255) {"]
-        rows += [f"case {pc%256}:", f'if (fetched != {word}u) halt("changed RSP code", address);']
+        rows += [f"case {pc%256}: L{pc}:"]
+        if not index:
+            rows.append(f'if (fetched != {word}u) halt("changed RSP code", address);')
+        # Inside idle(), a stalled step spends its tick and retries in place.
+        stall = (f"{{ if (!stall_rsp()) return false; goto L{pc}; }}" if index and chainable(i)
+                 else "return false;")
         sources = {i.rs} if i.op not in (2, 3, 15, 16, 18) else set()
         if i.op in (0, 4, 5, 40, 41, 43) or i.op in (16, 18) and i.rs == 4:
             sources.add(i.rt)
         for source in sorted(sources - {0}):
-            rows.append(f"if (sp.scalar_ready[{source}] > sp.ticks) return;")
+            rows.append(f"if (sp.scalar_ready[{source}] > sp.ticks) {stall}")
         if i.op == 18 and i.rs >= 16:
-            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks || sp.vector_ready[{i.rt}] > sp.ticks) return;")
+            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks || sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
             rows.append(f"sp.vector_ready[{i.word >> 6 & 31}] = sp.ticks + 4;")
         if i.op == 18 and i.rs in (0, 2):
-            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks) return;")
+            rows.append(f"if (sp.vector_ready[{i.rd}] > sp.ticks) {stall}")
             rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
         if i.op == 18 and i.rs == 4:
             rows.append(f"sp.vector_ready[{i.rd}] = sp.ticks + 3;")
         if i.op == 58:
             if i.rd == 11:
                 rows.append(f"for (unsigned n = {i.rt & ~7}; n < {(i.rt & ~7)+8}; ++n) "
-                            "if (sp.vector_ready[n] > sp.ticks) return;")
+                            f"if (sp.vector_ready[n] > sp.ticks) {stall}")
             else:
-                rows.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) return;")
+                rows.append(f"if (sp.vector_ready[{i.rt}] > sp.ticks) {stall}")
         if i.op == 16:
-            rows.append("if (sp.ticks == sp.last_load + 2) return;")
+            rows.append(f"if (sp.ticks == sp.last_load + 2) {stall}")
         if i.op in (32, 33, 35, 36, 37, 16, 50):
             rows.append("sp.last_load = sp.ticks;")
         if i.op == 50:
@@ -172,13 +219,28 @@ def generate_rsp(words, tasks=()):
             rows.append(f"sp.scalar_ready[{i.rt}] = sp.ticks + 3;")
         rows += ["sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
                  "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i)]
-        if (index and pc % 256 != 252 and pos+1 < len(cases) and cases[pos+1][:2] == (index, pc+4)
-                and not (i.op == 16 and i.rs != 0) and not (i.op == 0 and i.fn == 13)):
-            rows += [f"if (!idle_remaining || !chain_rsp({pc+4}, {index})) break;",
-                     f"address = {pc+4}; fetched = sp_fetch(address);", "[[fallthrough]];"]
-        else:
-            rows.append("break;")
+        # A chained step must not read the CPU clock, which idle() settles
+        # after the chain, nor raise an interrupt. After a delay slot, a
+        # taken branch continues at its target after the bubble tick.
+        if index and chainable(i):
+            before = Insn(pc-4, present[index, pc-4]) if (index, pc-4) in present else None
+            jumps = static_target(i) is not None or i.op == 0 and i.fn in (8, 9)
+            target = static_target(before) if before else None
+            if jumps:
+                pass
+            elif target is not None and entry(index, target):
+                go = f"address = {target}; goto L{target};" if target // 256 == pc // 256 else "return true;"
+                rows.append(f"if (sp.bubble && sp.pc == {target}u) {{ if (!idle_remaining || "
+                            f"!chain_jump({target}, {index})) break; {go} }}")
+            elif before and before.op == 0 and before.fn in (8, 9):
+                rows.append(f"if (sp.bubble) {{ if (!idle_remaining || !(chain_entry[{index}][sp.pc/256] >> "
+                            f"(sp.pc/4 % 64) & 1) || !chain_jump(sp.pc, {index})) break; return true; }}")
+            if entry(index, pc+4) and pc+4 < 4096:
+                go = f"address = {pc+4}; [[fallthrough]];" if pc % 256 != 252 else "return true;"
+                rows += [f"if (!idle_remaining || !chain_rsp({pc+4}, {index})) break;", go]
+                continue
+        rows.append("break;")
     if page is not None:
         rows.extend(finish)
-    rows += ['default: halt("unprepared RSP code", address);', "} }"]
+    rows += ['default: halt("unprepared RSP code", address);', "}", "if (!again) return;", "} }"]
     return rows

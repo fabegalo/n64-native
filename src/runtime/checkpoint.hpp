@@ -71,7 +71,11 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
                   << std::endl;
     }
     data(m.ram.data(), m.ram.size());
-    if (read) std::fill(m.spans.begin(), m.spans.end(), Machine::VerifiedSpan{});
+    if (read) {
+        std::fill(m.spans.begin(), m.spans.end(), Machine::VerifiedSpan{});
+        std::fill(m.fetch_lines.begin(), m.fetch_lines.end(), Machine::FetchLine{});
+        m.quiet_until = 0;
+    }
     array(m.flags);
     array(m.sram);
     array(m.scan);

@@ -39,9 +39,19 @@ void verify_multiply(std::index_sequence<ops...>) {
 void n64::Machine::step_rsp() {
     for (;;) {
         sp.put(1, uint32_t((sp.retired+1)*37));
-        if (sp.variant[0]) {
+        if (sp.variant[0] == 2 && sp.ticks % 4 == 1) {
+            // A stalled step retires nothing and retries on the next tick.
+            if (stall_rsp()) continue;
+            return;
+        }
+        if (sp.variant[0] == 2 && (sp.retired+1) % 3 == 2) {
+            // A delay slot whose branch, taken, returns to the slot's own branch.
+            sp.pc = (sp.pc - 4) & 4095;
+            sp.bubble = true;
+            if (sp.retired+1 < 10 && chain_jump(sp.pc, 2)) continue;
+        } else if (sp.variant[0]) {
             sp.pc += 4;
-            if (sp.retired+1 < 10 && chain_rsp(sp.pc, 1)) continue;
+            if (sp.retired+1 < 10 && chain_rsp(sp.pc, sp.variant[0])) continue;
         }
         ++sp.retired;
         ++sp.task_instructions;
@@ -87,7 +97,7 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
     }
     if (mode == 7) m.host = &host;
     // Timer/SP interrupts occur while both DMA counters are still live.
-    if (mode == 14 || mode == 15) {
+    if (mode >= 14) {
         m.pi.remaining = 83;
         m.si.remaining = 99;
     }
@@ -97,8 +107,8 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
         m.mi_mask = 1;
         if (mode == 9) m.status_reg = 0x401;
         if (mode >= 14) {
-            m.sp.variant.fill(1);
-            m.status_reg = mode == 14 ? 0x401 : 0x8001;
+            m.sp.variant.fill(mode >= 16 ? 2 : 1);
+            m.status_reg = mode % 2 ? 0x8001 : 0x401;
             m.compare = 0xfffffff5;
         }
         if (mode == 13) {
@@ -155,6 +165,76 @@ std::pair<std::vector<uint64_t>, std::string> idle_result(unsigned mode, bool ba
             m.ai.pcm.finish()+memory.finish()};
 }
 
+// The quiet enter() path must retire exactly like the checked path: device
+// phases, DMA countdowns, Count interrupts, host polls, code generations and
+// an MMIO write that unmasks a pending interrupt.
+std::pair<std::vector<uint64_t>, std::string> quiet_result(unsigned mode, bool quiet) {
+    n64::Machine m;
+    m.allow_quiet = quiet;
+    IdleHost host(m);
+    constexpr uint32_t base = 0x80001000, at = 0x1000;
+    m.app_started = 1;
+    m.boot = true;
+    m.boot_steps = 20000;
+    m.modules.push_back({base, 64, {}, std::vector<uint8_t>(64)});
+    std::fill_n(m.flags.begin()+at, 64, uint8_t(n64::Machine::present | n64::Machine::code));
+    m.count_write = 0xffffff00u;
+    m.compare = 0x1000;
+    m.status_reg = mode & 1 ? 0x8001 : 0;
+    if (mode & 2) {
+        m.ai.rate = 1519;
+        m.ai.count = 1; m.ai.enabled = true;
+        m.ai.queue[0] = {0x1ff8, 32};
+        for (unsigned i = 0x1ff8; i < 0x2038; ++i) {
+            m.guest_byte(i) = uint8_t(i*37);
+            m.flags[i] = n64::Machine::present;
+        }
+    }
+    if (mode & 4) {
+        m.vi[3] = 2; m.vi[6] = 525; m.vi[7] = 3093;
+    }
+    if (mode & 8) {
+        // A cartridge read and a PIF read complete inside the run.
+        m.cartridge.assign(m.dmem_size + 64, 0x5a);
+        m.pi.bus = 0x10000000u + m.dmem_size;
+        m.pi.dram = 0x3000;
+        m.pi.length = 8;
+        m.pi.remaining = 777;
+        m.si.reading = true;
+        m.si.dram = 0x4000;
+        m.si.remaining = 1234;
+    }
+    if (mode & 16) m.host = &host;
+    if (mode & 32) {
+        m.status_reg = 0x401;
+        m.vi_interrupt = true;
+    }
+    unsigned stop = 0;
+    bool exercised = !quiet;
+    try {
+        for (unsigned i = 0;; ++i) {
+            m.enter(base + 4*(i % 16), 0, 2u << (i % 3));
+            if (i == 100 && m.quiet_until > m.retired + 1) exercised = true;
+            if (i == 3000) ++m.generations[at / m.code_page];
+            if (mode & 32 && i == 5000) m.write<uint32_t>(0xffffffffa430000cull, 0x80);
+        }
+    } catch (const n64::ExceptionVector&) { stop = 3; }
+    catch (const n64::Halt& halt) {
+        if (std::string_view(halt.reason) == "instruction limit") stop = 1;
+        else if (std::string_view(halt.reason) == "session closed") stop = 2;
+        else throw std::runtime_error(halt.reason);
+    }
+    if (!exercised) throw std::runtime_error("Quiet enter path was not exercised");
+    n64::Sha256 memory;
+    memory.update(m.ram);
+    memory.update(m.flags);
+    return {{stop, m.retired, m.pi.remaining, m.si.remaining, m.pc, m.known, m.pending,
+            m.vi_phase, m.vi[4], m.vi_fields, m.vi_interrupt, m.ai.phase, m.ai.samples, m.ai.count,
+            m.ai_interrupt, m.timer_pending.value_or(false), m.epc.value_or(0), m.cause,
+            m.interrupts_taken, host.polls, m.pi.interrupt, m.si.interrupt},
+            m.ai.pcm.finish()+memory.finish()};
+}
+
 void checked_span() {
     n64::Machine m;
     constexpr uint32_t base = 0x80001000, at = 0x1000;
@@ -193,8 +273,55 @@ void checked_span() {
         throw std::runtime_error("SP DMA failed to invalidate cached CPU span");
 }
 
+// Register spans step an active RSP before their CPU boundaries. Stop
+// before an RSP word that can interrupt. The trace must match per-instruction
+// execution, including the interrupted boundary and the RSP clock.
+std::vector<uint64_t> rsp_span_trace(bool grouped, uint32_t status) {
+    n64::Machine m;
+    constexpr uint32_t base = 0x80001000, at = 0x1000;
+    m.app_started = 1;
+    m.modules.push_back({base, 16, {}, std::vector<uint8_t>(16)});
+    std::fill_n(m.flags.begin()+at, 16, m.present);
+    const auto imem = m.ram_size + m.dmem_size;
+    std::fill_n(m.flags.begin()+imem, 4096, m.present);
+    const auto word = [&](unsigned index, uint32_t value) {
+        for (unsigned i = 0; i < 4; ++i) m.guest_byte(imem + 4*index + i) = uint8_t(value >> (24 - 8*i));
+    };
+    word(9, 0x0000000d);  // BREAK at the step that raises SP
+    word(12, 0x40825800); // MTC0 at the step that raises DP
+    for (unsigned i = 0; i < 4; ++i) m.enter(base+4*i, 0, 0);
+    m.sp.halted = false;
+    m.sp.variant[0] = 1;
+    m.status_reg = status;
+    m.mi_mask = 33;
+    std::vector<uint64_t> trace;
+    uint64_t spans = 0, partial = 0;
+    while (m.retired < 120) {
+        try {
+            if (grouped && m.enter_span(base, 4, 0, 0, 0)) {
+                ++spans;
+                continue;
+            }
+            if (m.rsp_credit) ++partial;
+            for (unsigned i = 0; i < 4; ++i) m.enter(base+4*i, 0, 0);
+        } catch (const n64::ExceptionVector&) {
+            trace.insert(trace.end(), {m.retired, uint64_t(m.epc.value_or(0)), m.sp.retired, uint64_t(m.sp.phase), uint64_t(m.status_reg)});
+            m.status_reg &= ~2u;
+            m.sp.interrupt = m.dp_interrupt = false;
+        }
+    }
+    trace.insert(trace.end(), {m.retired, uint64_t(m.pc), m.sp.retired, m.sp.ticks, uint64_t(m.sp.phase),
+                               uint64_t(m.sp.halted), uint64_t(m.interrupts_taken), uint64_t(m.rsp_credit)});
+    if (grouped && (!spans || (status == 0x401 && !partial)))
+        throw std::runtime_error("RSP span test did not exercise both paths");
+    return trace;
+}
+
 void checked_fetch(bool overlay, bool resident = false) {
     n64::Machine m;
+    // These edits bypass check_store, which every guest writer uses, so
+    // only the checked fetch path can see them.
+    m.allow_quiet = false;
     constexpr uint32_t base = 0x80001000, at = 0x1000;
     m.app_started = 1;
     auto& images = overlay ? m.variants : m.modules;
@@ -421,6 +548,17 @@ int main() {
             if (machine.match_task(1, 0, {0, 1}) || !machine.match_task(2, 0, {42, 13}) ||
                 sp.variant[0] != 1 || sp.variant[1] != 2)
                 throw std::runtime_error("Incorrect IMEM revalidation");
+            // Bound task words skip the fetch comparison, so a CPU store
+            // must unbind exactly the IMEM words it touches.
+            machine.write<uint32_t>(0xffffffffa4001004ull, 13);
+            if (sp.variant[0] != 1 || sp.variant[1])
+                throw std::runtime_error("CPU IMEM store kept its binding");
+            machine.write<uint8_t>(0xffffffffa4001003ull, 0);
+            if (sp.variant[0]) throw std::runtime_error("CPU IMEM byte store kept its binding");
+            sp.variant[0] = sp.variant[1] = 1;
+            machine.known = ~0u;
+            machine.partial_word<true, true>(0xffffffffa4001006ull, 1, 0);
+            if (sp.variant[0] != 1 || sp.variant[1]) throw std::runtime_error("CPU SWL kept its IMEM binding");
         }
         n64::Rsp scalar;
         scalar.put(2, 42);
@@ -436,7 +574,13 @@ int main() {
         checked_fetch(true);
         checked_fetch(false, true);
         checked_span();
-        for (unsigned mode = 0; mode < 16; ++mode)
+        for (unsigned mode = 0; mode < 64; ++mode)
+            if (quiet_result(mode, true) != quiet_result(mode, false))
+                throw std::runtime_error("Quiet enter changed events in case " + std::to_string(mode));
+        for (uint32_t status : {0u, 0x401u})
+            if (rsp_span_trace(false, status) != rsp_span_trace(true, status))
+                throw std::runtime_error("RSP span changed CPU or RSP timing");
+        for (unsigned mode = 0; mode < 18; ++mode)
             for (unsigned phase = 0; phase < (mode >= 8 ? 3u : 1u); ++phase)
                 if (idle_result(mode, false, phase) != idle_result(mode, true, phase))
                     throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));

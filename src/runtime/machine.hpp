@@ -13,6 +13,7 @@
 #include "host.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -31,12 +32,25 @@
 
 #if defined(_MSC_VER)
 #define N64_NOINLINE __declspec(noinline)
+#define N64_INLINE __forceinline
 #else
 #define N64_NOINLINE __attribute__((noinline))
+#define N64_INLINE inline __attribute__((always_inline))
 #endif
 
 namespace n64 {
 struct ExceptionVector {};
+
+inline uint32_t big_endian_word(const uint8_t* bytes) {
+    uint32_t word;
+    std::memcpy(&word, bytes, 4);
+    if constexpr (std::endian::native == std::endian::big) return word;
+#if defined(_MSC_VER)
+    return _byteswap_ulong(word);
+#else
+    return __builtin_bswap32(word);
+#endif
+}
 
 struct Halt {
     const char* reason;
@@ -102,6 +116,8 @@ struct Machine : recomp_context, Memory {
         // data. Only its fetched words bind; enter() compares every fetch.
         // A text overlay binds every byte of its verified text.
         bool retained = false, holds_data = false;
+        // Counts identity losses. A fetch line of this overlay records it.
+        uint64_t epoch = 0;
     };
     std::vector<Module> modules;
     std::vector<Module> variants;
@@ -186,7 +202,10 @@ struct Machine : recomp_context, Memory {
         if (flags[offset] & variant_byte)
             for (auto& variant : variants)
                 if (0x80000000u + offset - variant.base < variant.size) {
-                    if (fetched || !variant.holds_data) variant.identity_valid = false;
+                    if (fetched || !variant.holds_data) {
+                        variant.identity_valid = false;
+                        ++variant.epoch;
+                    }
                     else variant.retained |= variant.identity_valid;
                 }
         if (!(flags[offset] & code)) return;
@@ -211,7 +230,50 @@ struct Machine : recomp_context, Memory {
 
     void step_rsp();
     uint64_t idle_remaining = 0;
-    bool chain_rsp(unsigned next_pc, unsigned image);
+    // RSP steps a register span already performed for its leading CPU
+    // instructions. enter() skips exactly that many RSP clock updates.
+    uint32_t rsp_credit = 0;
+    // Only sequential instructions without device writes may fall through.
+    // The enclosing idle loop already bounded the window at the next event
+    // and settles the CPU clock, PC and device counters after the chain.
+    N64_INLINE bool chain_rsp(unsigned next_pc, unsigned image) {
+        const unsigned distance = sp.phase ? 1 : 2;
+        if (idle_remaining < distance || sp.single || sp.halted || sp.dma.remaining ||
+            sp.pc != next_pc || sp.bubble || sp.variant[next_pc/4] != image || !image) return false;
+        ++sp.retired;
+        ++sp.task_instructions;
+        idle_remaining -= distance;
+        sp.phase = sp.phase + 2*distance - 3;
+        ++sp.ticks;
+        return true;
+    }
+
+    // A stalled step inside idle() spends one tick without retiring.
+    N64_INLINE bool stall_rsp() {
+        const unsigned distance = sp.phase ? 1 : 2;
+        if (idle_remaining < distance || sp.single || sp.halted || sp.dma.remaining) return false;
+        idle_remaining -= distance;
+        sp.phase = sp.phase + 2*distance - 3;
+        ++sp.ticks;
+        return true;
+    }
+
+    // After a taken branch's delay slot: the bubble tick, then the target's
+    // tick, under the same conditions as a sequential chain.
+    N64_INLINE bool chain_jump(unsigned target, unsigned image) {
+        const unsigned bubble = sp.phase ? 1 : 2;
+        const unsigned between = sp.phase + 2*bubble - 3;
+        const unsigned step = between ? 1 : 2;
+        if (idle_remaining < bubble + step || sp.single || sp.halted || sp.dma.remaining ||
+            sp.pc != target || !sp.bubble || sp.variant[target/4] != image || !image) return false;
+        ++sp.retired;
+        ++sp.task_instructions;
+        idle_remaining -= bubble + step;
+        sp.phase = between + 2*step - 3;
+        sp.ticks += 2;
+        sp.bubble = false;
+        return true;
+    }
 
     void ai_write(uint32_t pa, uint32_t value) {
         switch (pa) {
@@ -299,7 +361,7 @@ struct Machine : recomp_context, Memory {
 #endif
     }
 
-    uint32_t interrupts() const {
+    N64_INLINE uint32_t interrupts() const {
         return (sp.interrupt ? 1u : 0u) | (si.interrupt ? 2u : 0u)
              | (ai_interrupt ? 4u : 0u) | (vi_interrupt ? 8u : 0u)
              | (pi.interrupt ? 16u : 0u) | (dp_interrupt ? 32u : 0u);
@@ -346,8 +408,13 @@ struct Machine : recomp_context, Memory {
                guest_byte(index+2) << 8 | guest_byte(index+3);
     }
 
-    uint32_t sp_fetch(uint32_t address) const {
-        return checked_word(ram_size + dmem_size + address);
+    // Every RSP step fetches one aligned IMEM word in guest byte order.
+    N64_INLINE uint32_t sp_fetch(uint32_t address) const {
+        const auto index = ram_size + dmem_size + address;
+        uint32_t state;
+        std::memcpy(&state, flags.data()+index, 4);
+        if ((state & 0x01010101u) != 0x01010101u || (address & 3)) return checked_word(index);
+        return big_endian_word(ram.data()+index);
     }
 
     bool match_task(unsigned id, unsigned start, std::initializer_list<uint32_t> words) {
@@ -370,20 +437,27 @@ struct Machine : recomp_context, Memory {
         return true;
     }
 
+    // DMEM never aliases RDRAM or the RDP queue. Absent bytes fault in
+    // order; protected bytes take the ordered check_store path.
     uint32_t sp_load(uint32_t address, unsigned size) const {
         uint32_t word = 0;
+        uint8_t known = present;
         for (unsigned i = 0; i < size; ++i) {
             const auto index = ram_size + ((address + i) & 4095);
-            require_byte(index);
+            known &= flags[index];
             word = (word << 8) | guest_byte(index);
         }
+        if (!(known & present))
+            for (unsigned i = 0; i < size; ++i) require_byte(ram_size + ((address + i) & 4095));
         return word;
     }
 
     void sp_store(unsigned address, uint32_t value, unsigned size) {
+        uint8_t marks = 0;
+        for (unsigned i = 0; i < size; ++i) marks |= flags[ram_size + ((address+i) & 4095)];
         for (unsigned i = 0; i < size; ++i) {
             const auto index = ram_size + ((address+i) & 4095);
-            check_store(index);
+            if (marks & (code | variant_byte)) check_store(index);
             guest_byte(index) = uint8_t(value >> (8*(size-1-i)));
             mark_byte(index, present | written);
         }
@@ -416,12 +490,25 @@ struct Machine : recomp_context, Memory {
             }
         }
 #endif
+        uint8_t marks = 0, known = present;
+        for (unsigned i = 0; i < size; ++i) {
+            const auto state = flags[ram_size + ((address+i) & 4095)];
+            marks |= state;
+            known &= state;
+        }
         for (unsigned i = 0; i < size; ++i) {
             const auto byte = (element+i) & 15;
             auto& lane = sp.v[reg][byte/2];
             const auto shift = byte & 1 ? 0 : 8;
-            if constexpr (store) sp_store(address+i, lane >> shift, 1);
-            else lane = uint16_t((lane & ~(255u << shift)) | (sp_load(address+i, 1) << shift));
+            const auto index = ram_size + ((address+i) & 4095);
+            if constexpr (store) {
+                if (marks & (code | variant_byte)) check_store(index);
+                guest_byte(index) = uint8_t(lane >> shift);
+                mark_byte(index, present | written);
+            } else {
+                if (!(known & present)) require_byte(index);
+                lane = uint16_t((lane & ~(255u << shift)) | (guest_byte(index) << shift));
+            }
         }
     }
 
@@ -538,12 +625,25 @@ struct Machine : recomp_context, Memory {
 
     void copy_sp_beat(uint32_t dest, uint32_t src);
 
-    uint32_t pending_ip() const {
+    // Whether the next RSP step may raise an interrupt: BREAK, or a COP0
+    // write (SP status, DP end and its FullSync). Unknown words count too.
+    bool rsp_may_signal() const {
+        if (sp.halted || sp.bubble) return false;
+        const auto index = ram_size + dmem_size + (sp.pc & 4092);
+        uint32_t state;
+        std::memcpy(&state, flags.data()+index, 4);
+        if ((state & 0x01010101u) != 0x01010101u) return true;
+        const auto word = sp_fetch(sp.pc & 4092);
+        return (word >> 26 == 16 && (word >> 21 & 31) == 4) || (word >> 26 == 0 && (word & 63) == 13);
+    }
+
+    N64_INLINE uint32_t pending_ip() const {
         return software_interrupts.value_or(0) | ((interrupts() & mi_mask) ? 0x400u : 0u)
              | (timer_pending.value_or(false) ? 0x8000u : 0u);
     }
 
     [[noreturn]] void exception(uint32_t reason, bool refill = false) {
+        quiet_until = 0;
         if (!app_started || (status_reg & 0x400006)) halt("unsupported exception state", status_reg);
         epc = pc - (in_slot ? 4 : 0);
         cause = reason | (in_slot ? 0x80000000u : 0u);
@@ -575,6 +675,7 @@ struct Machine : recomp_context, Memory {
     }
 
     unsigned select_variant(uint32_t address) {
+        quiet_until = 0;
         running_variant = nullptr;
         if (!app_started) return 0;
         unsigned selected = 0, kept = 0;
@@ -629,6 +730,7 @@ struct Machine : recomp_context, Memory {
         if (kept) {
             if (selected) {
                 variants[kept-1].identity_valid = variants[kept-1].retained = false;
+                ++variants[kept-1].epoch;
             } else {
                 running_variant = &variants[kept-1];
                 selected = kept;
@@ -638,16 +740,64 @@ struct Machine : recomp_context, Memory {
         return selected;
     }
 
+    // Prepared modules never overlap, so the last hit is the only match.
+    uint32_t last_module = 0;
+    // enter() skips its per-boundary checks while retired+1 < quiet_until:
+    // the RSP is halted, no device event is due, and every MMIO access,
+    // COP0 write, exception, return or overlay switch ends the window.
+    // A fetch line proves the word passed the direct fetch check at its
+    // page generation; every code writer bumps that generation.
+    uint64_t quiet_until = 0;
+    bool quiet_audio = false, quiet_video = false;
+    struct FetchLine { uint32_t address = 0; const Module* owner = nullptr; uint64_t generation = 0; };
+    bool allow_quiet = true;
+    static constexpr uint32_t fetch_line_count = 16384;
+    std::vector<FetchLine> fetch_lines = std::vector<FetchLine>(fetch_line_count);
     Module* loaded_module(uint32_t address) {
         if (!app_started || modules.empty() || address < modules.front().base) return nullptr;
-        for (auto& m : modules)
-            if (address - m.base < m.size) return &m;
+        if (last_module < modules.size() && address - modules[last_module].base < modules[last_module].size)
+            return &modules[last_module];
+        for (uint32_t i = 0; i < modules.size(); ++i)
+            if (address - modules[i].base < modules[i].size) {
+                last_module = i;
+                return &modules[i];
+            }
         return nullptr;
     }
 
     void idle();
 
     N64_NOINLINE void enter(uint32_t address, uint32_t reads, uint32_t writes);
+    N64_NOINLINE void enter_slow(uint32_t address, uint32_t reads, uint32_t writes);
+
+    // CPU boundaries that pass without a device event, instruction limit or
+    // host poll. enter() handles the boundary after them.
+    uint64_t event_free() const {
+        uint64_t ticks;
+        if (host) ticks = 4095 - (retired & 4095);
+        else {
+            const uint64_t limit = boot ? boot_steps : max_steps;
+            if (retired >= limit - 1) return 0;
+            ticks = limit - retired - 1;
+        }
+        // PI/SI count down once per CPU boundary. Leave the completion
+        // boundary itself to enter(), including its device and interrupt order.
+        if (pi.remaining) ticks = std::min<uint64_t>(ticks, pi.remaining-1);
+        if (si.remaining) ticks = std::min<uint64_t>(ticks, si.remaining-1);
+        constexpr uint64_t frequency = 48'681'818;
+        const auto before = [&](uint64_t phase, uint64_t period) {
+            ticks = std::min(ticks, phase < period ? (period-1-phase)/frequency : 0);
+        };
+        if (ai.rate || ai.count) before(ai.phase, (ai.rate+1)*93'750'000ull);
+        if (vi[6] && (vi[7] & 4095)) before(vi_phase, (uint64_t(vi[7] & 4095)+1)*93'750'000);
+        if (count_write && compare) {
+            const auto elapsed = retired - count_epoch;
+            uint64_t distance = uint32_t(*compare - uint32_t(*count_write + elapsed/2));
+            if (!distance) distance = 1ull << 32;
+            ticks = std::min(ticks, 2*distance - (elapsed & 1) - 1);
+        }
+        return ticks;
+    }
 
     void store_source(unsigned reg) {
         store_known = (known & (1u << reg)) != 0;
@@ -691,6 +841,7 @@ struct Machine : recomp_context, Memory {
     }
 
     uint32_t exception_return() {
+        quiet_until = 0;
         if (!epc || (status_reg & 6) != 2) halt("unsupported exception return");
         if (*epc & 3) halt("unaligned EPC", *epc);
         status_reg &= ~2u;
@@ -889,6 +1040,7 @@ struct Machine : recomp_context, Memory {
     }
 
     void write_cp0(unsigned rd, unsigned reg, gpr value) {
+        quiet_until = 0;
         const auto field = [&](uint32_t mask) -> Field {
             if (!(known & (1u << reg))) return std::nullopt;
             return uint32_t(value) & mask;
@@ -1333,6 +1485,13 @@ struct Machine : recomp_context, Memory {
     }
 
     // Big-endian LWL/LWR and SWL/SWR touch only the selected part of one word.
+    // Bound RSP task words skip the fetch comparison, so every CPU store
+    // into IMEM unbinds the words it touches.
+    void unbind_imem(uint32_t pa, unsigned count) {
+        if (pa - (ram_size + dmem_size) < dmem_size)
+            for (unsigned i = 0; i < count; ++i) sp.variant[((pa + i - ram_size) & 4095)/4] = 0;
+    }
+
     template<bool store, bool left> gpr partial_word(gpr address, unsigned reg, gpr value) {
         const uint32_t pa = translate(address, 1, store);
         const unsigned offset = pa & 3, count = left ? 4 - offset : offset + 1;
@@ -1341,6 +1500,7 @@ struct Machine : recomp_context, Memory {
         if constexpr (store) {
             for (unsigned i = 0; i < count; ++i)
                 check_store(first+i);
+            unbind_imem(first, count);
             ++stores;
         } else if (!(known & (1u << reg))) {
             pending_bytes = partial[reg];
@@ -1368,6 +1528,7 @@ struct Machine : recomp_context, Memory {
             return;
         }
         if (pa >= memory_size) {
+            quiet_until = 0;
             if (pa == 0x1fc007fc) {
                 if (pif_terminated || !store_pif || value != 8) halt("unsupported PIF command", pa);
                 pif_terminated = true;
@@ -1473,6 +1634,7 @@ struct Machine : recomp_context, Memory {
             return;
         }
         for (unsigned i = 0; i < sizeof(T); ++i) check_store(pa+i);
+        unbind_imem(pa, sizeof(T));
         if (sizeof(T) == 4 && store_pif) {
             for (unsigned i = 0; i < 4; ++i) mark_byte(pa+i, pif_token);
             guest_byte(pa+3) = uint8_t(value);
