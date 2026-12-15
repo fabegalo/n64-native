@@ -250,8 +250,6 @@ def generate_rsp(words, tasks=()):
         if fast:
             before = Insn(pc-4, present[index, pc-4]) if (index, pc-4) in present else None
             jumps = static_target(i) is not None or i.op == 0 and i.fn in (8, 9)
-            branch_before = before is not None and (static_target(before) is not None or
-                                                    before.op == 0 and before.fn in (8, 9))
             target = static_target(before) if before else None
             same = (pc+4) // 256 == pc // 256 and pc+4 < 4096
             if jumps:
@@ -271,9 +269,10 @@ def generate_rsp(words, tasks=()):
                 rows.append(f"if (sp.bubble) {{ if (!(chain_entry[{index}][sp.pc/256] >> "
                             f"(sp.pc/4 % 64) & 1) || !chain_jump(sp.pc, {index})) break; return true; }}")
             if entry(index, pc+4) and pc+4 < 4096:
-                # Without a branch before it, this step left pc == pc+4.
-                check = (f"ticks >= limit || sp.variant[{(pc+4)//4}] != {index}" if before is not None and not branch_before
-                         else f"ticks >= limit || sp.pc != {pc+4} || sp.bubble || sp.variant[{(pc+4)//4}] != {index}")
+                # The preceding IMEM word may belong to another image, such as
+                # an overlay ending with a branch: only the pc and bubble this
+                # step left show whether it ran in a delay slot.
+                check = f"ticks >= limit || sp.pc != {pc+4} || sp.bubble || sp.variant[{(pc+4)//4}] != {index}"
                 go = f"address = {pc+4}; goto F{pc+4};" if same else "return true;"
                 rows += [f"if ({check}) break;", advance, go]
                 continue

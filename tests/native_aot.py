@@ -374,15 +374,25 @@ class Native(unittest.TestCase):
         self.assertEqual(state["tlb_writes"], 33)
         self.assertEqual((state["v0"], state["v1"]), (7, 49))
 
-    def run_task(self, code, *, original_gpu=False):
-        # DMA a new task into the same IMEM address as the boot program.
-        words = [0x3c08a404, 0x3c09a408, 0xad200000, 0x240a1000, 0xad0a0000,
-                 0x240a0460, 0xad0a0004, 0x240a0000 + len(code)*4-1, 0xad0a0008,
-                 0x8d0a0018, 0x1540fffe, 0, 0, 0x240a0005,
-                 0xad0a0010, 0x8d020010, 0x30420001, 0x1040fffd, 0, 0x3c0ba400,
-                 0x8d630020, 13, 0, 0] + code
+    def run_task(self, code, *, original_gpu=False, overlay=None):
+        # DMA a new task into the same IMEM address as the boot program and
+        # run it. An overlay (IMEM offset, words) then replaces part of the
+        # task for a second run from IMEM 0.
+        def load(offset, source, words):
+            return [0x240a1000 + offset, 0xad0a0000, 0x240a0000 + source, 0xad0a0004,
+                    0x240a0000 + len(words)*4-1, 0xad0a0008, 0x8d0a0018, 0x1540fffe, 0, 0]
+        start = [0x240a0005, 0xad0a0010, 0x8d020010, 0x30420001, 0x1040fffd, 0]
+        runs = [(0, code)] + ([overlay] if overlay else [])
+        finish = [0x3c0ba400, 0x8d630020, 13, 0, 0]
+        size = 3 + len(runs)*(len(start) + 10) + len(runs)-1 + len(finish)
+        finish += [0] * (size % 2)
+        words, source = [0x3c08a404, 0x3c09a408, 0xad200000], 0x400 + 4*(size + size % 2)
+        for n, (offset, chunk) in enumerate(runs):
+            words += [0xad200000] * bool(n) + load(offset, source, chunk) + start
+            source += 4*len(chunk)
+        words += finish + [word for _, chunk in runs for word in chunk]
         self.boot_image(struct.pack(f">{len(words)}I", *words))
-        return aot.run_passes("run", self.rom, ipl3=True, passes=4, original_gpu=original_gpu)
+        return aot.run_passes("run", self.rom, ipl3=True, passes=3 + len(runs), original_gpu=original_gpu)
 
     def test_rsp_task_replaces_boot_imem(self):
         # VNXOR, VOR and a vector store/load round trip, followed by a
@@ -412,6 +422,18 @@ class Native(unittest.TestCase):
         state = result["execution"]
         self.assertEqual(status, 0, state)
         self.assertEqual(state["v1"], (12 << 8) | 7)
+
+    def test_rsp_delay_slot_after_overlay_branch(self):
+        # The base task first runs through its NOP at IMEM 0x0c and stores
+        # 0x107. An overlay then ends with JALR $ra, $s8 at 0x0c, so the base
+        # task's 0x10 becomes a delay slot: the second run must continue at
+        # 0x20 and store 7, not fall through to 0x14.
+        code = [0x241e0020, 0, 0, 0, 0x24020007, 0x24420100, 0xac020020, 13,
+                0xac020020, 13, 0, 0]
+        status, result = self.run_task(code, overlay=(8, [0, 0x03c0f809]))
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["sp_dma"], state["v1"]), (2, 7))
 
     def test_rsp_transpose(self):
         # DMEM 0x40..0x4f contains 01..10. LTV starts at byte 2 and
