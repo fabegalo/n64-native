@@ -256,6 +256,21 @@ std::pair<std::vector<uint64_t>, std::string> quiet_result(unsigned mode, bool q
         for (unsigned i = 0;; ++i) {
             m.enter(base + 4*(i % 16), 0, 2u << (i % 3));
             if (i == 100 && m.quiet_until > m.retired + 1) exercised = true;
+            // A partial result can carry PIF provenance. An instruction
+            // without a destination must preserve it until a full overwrite.
+            if (i == 101) {
+                m.pending_pif = true;
+                m.pending_bytes = 3;
+            }
+            if (i == 102) {
+                if ((m.known & 8) || !(m.pif_gprs & 8) || m.partial[3] != 3)
+                    throw std::runtime_error("Partial register result lost");
+                m.pending = 0;
+            }
+            if (i == 103 && ((m.known & 8) || !(m.pif_gprs & 8)))
+                throw std::runtime_error("Empty destination modified a register");
+            if (i == 105 && (!(m.known & 8) || (m.pif_gprs & 8)))
+                throw std::runtime_error("Full register result kept PIF provenance");
             if (i == 3000) ++m.generations[at / m.code_page];
             if (mode & 32 && i == 5000) m.write<uint32_t>(0xffffffffa430000cull, 0x80);
         }

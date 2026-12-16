@@ -332,6 +332,23 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
     return true;
 }
 
+namespace {
+inline void retire_gpr(n64::Machine& m) {
+    // Most instructions produce either a complete register or no result.
+    // A zero destination mask makes the same updates a no-op in both maps.
+    const auto mask = m.pending;
+    if (m.pending_bytes == 15 && !m.pending_pif) [[likely]] {
+        m.known |= mask;
+        m.pif_gprs &= ~mask;
+    } else if (mask) {
+        m.pif_gprs = m.pending_pif ? m.pif_gprs | mask : m.pif_gprs & ~mask;
+        m.known = m.pending_bytes == 15 ? m.known | mask : m.known & ~mask;
+        if (m.pending_bytes != 15)
+            m.partial[std::countr_zero(mask)] = m.pending_bytes;
+    }
+}
+}
+
 void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
     // Inside a quiet window a verified fetch line stands in for every check
     // below; event_free() bounded the device, limit and poll boundaries.
@@ -341,12 +358,7 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
         line.generation == (running_variant ? running_variant->epoch : generations[at / code_page]) &&
         !resume_pc) [[likely]] {
         ++retired;
-        if (pending) {
-            pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;
-            known = pending_bytes == 15 ? known | pending : known & ~pending;
-            if (pending_bytes != 15)
-                partial[std::countr_zero(pending)] = pending_bytes;
-        }
+        retire_gpr(*this);
         pc = address;
         if (pi.remaining) --pi.remaining;
         if (si.remaining) --si.remaining;
@@ -370,12 +382,7 @@ void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes)
     rsp_open = retiring;
     if (started) {
         ++retired;
-        if (pending) {
-            pif_gprs = pending_pif ? pif_gprs | pending : pif_gprs & ~pending;
-            known = pending_bytes == 15 ? known | pending : known & ~pending;
-            if (pending_bytes != 15)
-                partial[std::countr_zero(pending)] = pending_bytes;
-        }
+        retire_gpr(*this);
     }
     started = true;
     if (address - vector_source >= 16) vector_source = 0;
