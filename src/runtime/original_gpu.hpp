@@ -40,8 +40,6 @@ public:
     bool defers_scanout() const;
     void start_scanout(const std::array<uint32_t, 14>& vi, unsigned& width, unsigned& height,
                        uint32_t& offset, uint32_t& length);
-    // The bytes start_scanout would read for these registers.
-    static void scan_range(const std::array<uint32_t, 14>& vi, uint32_t& offset, uint32_t& length);
     void finish_scanout();
     // The last started field's read-back pixels, or none for a blank or
     // presented field. Finishes that scanout first.

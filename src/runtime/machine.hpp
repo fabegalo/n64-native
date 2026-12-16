@@ -201,7 +201,10 @@ struct Machine : recomp_context, Memory {
 
     void observe(uint32_t at, uint32_t length = 1) {
 #ifdef N64_ORIGINAL_GPU
-        if (dp_queue.written(at, length)) flush_dp();
+        if (at >= ram_size || !length) return;
+        const auto end = at + std::min(length, ram_size-at);
+        for (auto i = at/RdpQueue::page; i <= (end-1)/RdpQueue::page; ++i)
+            if (dp_queue.writes[i]) return flush_dp();
 #endif
     }
 
@@ -467,17 +470,11 @@ struct Machine : recomp_context, Memory {
             vi[4] = vi[0] & 0x40 ? vi_fields & 1 : 0;
 #ifdef N64_ORIGINAL_GPU
             if (gpu && (vi_mask & 0x36c7) == 0x36c7) {
+                flush_dp();
                 if (gpu->defers_scanout() && !(host && host->wants_pixels())) {
-                    // Queued draws reach the VI only through the pages they
-                    // target. The others stay queued; a later submission
-                    // first waits for this field's VI reads.
-                    uint32_t offset, length;
-                    OriginalGpu::scan_range(vi, offset, length);
-                    const auto wrapped = uint64_t(offset) + length > ram_size;
-                    if (dp_queue.written(offset, length) || (wrapped && dp_queue.written(0, uint32_t(uint64_t(offset) + length - ram_size))))
-                        flush_dp();
                     // Writes to the scanned pages wait for the field's VI reads.
                     finish_scan();
+                    uint32_t offset, length;
                     gpu->start_scanout(vi, scan_width, scan_height, offset, length);
                     const uint64_t end = uint64_t(offset) + length;
                     for (uint64_t at = offset & ~uint64_t(RdpQueue::page-1); at < end; at += RdpQueue::page)
@@ -485,10 +482,7 @@ struct Machine : recomp_context, Memory {
                     scan_pending = true;
                     scan.clear();
                     ++deferred_scans;
-                } else {
-                    flush_dp();
-                    scan = gpu->scanout(vi, scan_width, scan_height);
-                }
+                } else scan = gpu->scanout(vi, scan_width, scan_height);
                 if (scan_width && scan_height) {
                     ++scans;
                     if (host) host->frame(scan, scan_width, scan_height,
@@ -1816,7 +1810,7 @@ struct Machine : recomp_context, Memory {
             std::memcpy(&state, flags.data()+pa, sizeof(T));
             if (!(state & bytes*(code | variant_byte | pif_token)) &&
 #ifdef N64_ORIGINAL_GPU
-                !dp_queue.conflict(pa, sizeof(T)) &&
+                !dp_queue.conflict(pa) &&
 #endif
                 !(running_variant && 0x80000000u + pa - running_variant->base < running_variant->size)) {
                 if constexpr (sizeof(T) == 4) {
