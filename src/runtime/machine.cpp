@@ -7,7 +7,7 @@ void n64::Machine::flush_dp() {
     // reported RDP writes clear of the scanned pages.
     if (dp_queue.scanned.any()) finish_scan();
     dp_queue.reads.reset();
-    dp_queue.writes.reset();
+    dp_queue.clear_writes();
     gpu->submit(dp_queue.pending, [](void* opaque, uint32_t at) {
         auto& machine = *static_cast<Machine*>(opaque);
         machine.check_store(at);

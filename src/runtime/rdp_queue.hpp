@@ -2,7 +2,10 @@
 
 #include "original_gpu.hpp"
 #include "memory.hpp"
+#include <algorithm>
 #include <bitset>
+#include <utility>
+#include <vector>
 #include <array>
 #include <stdexcept>
 
@@ -12,6 +15,11 @@ namespace n64 {
 struct RdpQueue {
     static constexpr unsigned page = 4096, capacity = 1u << 18;
     std::bitset<Memory::ram_size/page> reads, writes;
+    // Byte extents of the queued draw targets; the page bits filter them.
+    // A verified page had every flag checked by target() and no other byte
+    // of it was used since, so a later target may skip it.
+    std::vector<std::pair<uint32_t, uint32_t>> extents;
+    std::bitset<Memory::ram_size/page> verified;
     // Pages an unfinished VI scanout reads. Only writes to them must wait.
     std::bitset<Memory::ram_size/page> scanned;
     std::vector<uint32_t> pending;
@@ -20,9 +28,28 @@ struct RdpQueue {
     uint32_t color = 0, depth = 0, stride = 0, bytes = 0, height = 0;
     bool depth_bound = false;
 
-    bool output(uint32_t address) const {
-        return address < Memory::ram_size && writes[address/page];
+    void clear_writes() {
+        writes.reset();
+        verified.reset();
+        extents.clear();
     }
+
+    // Whether a queued draw may write a byte of [address, address+length).
+    // Another byte of a target page is used now: target() checks that page
+    // again before it merges more output into it.
+    bool written(uint32_t address, uint32_t length = 1) {
+        if (address >= Memory::ram_size || !length) return false;
+        const auto end = address + std::min(length, Memory::ram_size-address);
+        bool hit = false;
+        for (auto i = address/page; i <= (end-1)/page; ++i) hit |= writes[i];
+        if (!hit) return false;
+        for (const auto& [first, last] : extents)
+            if (address < last && first < end) return true;
+        for (auto i = address/page; i <= (end-1)/page; ++i) verified.reset(i);
+        return false;
+    }
+
+    bool output(uint32_t address) { return written(address); }
 
     // Renderer::update_deduced_height clamps every primitive to scissor.yhi.
     // Reject wrapped or misaligned targets. Only merge writes without code
@@ -36,20 +63,23 @@ struct RdpQueue {
         const uint64_t all = 0x0101010101010101ull;
         for (auto i = address/page; i <= (address+length-1)/page; ++i) {
             if (reads[i]) return false;
-            if (writes[i]) continue;
+            if (writes[i] && verified[i]) continue;
             for (unsigned at = i*page; at < (i+1)*page; at += 8) {
                 uint64_t state;
                 std::memcpy(&state, flags.data()+at, 8);
                 if ((state | all*mark) != all*ready) return false;
             }
             writes.set(i);
+            verified.set(i);
         }
+        if (std::find(extents.begin(), extents.end(), std::pair(address, address+length)) == extents.end())
+            extents.emplace_back(address, address+length);
         return true;
     }
 
-    bool conflict(uint32_t address) const {
+    bool conflict(uint32_t address, uint32_t length = 1) {
         return address < Memory::ram_size &&
-               (reads[address/page] || writes[address/page] || scanned[address/page]);
+               (reads[address/page] || scanned[address/page] || written(address, length));
     }
 
     void track(unsigned op, uint32_t a, uint32_t b) {
@@ -115,7 +145,7 @@ struct RdpQueue {
                     words = words.subspan(count);
                     continue;
                 }
-                writes.reset();
+                clear_writes();
                 fence = total - words.size() + count;
                 load = false;
                 reads.reset();

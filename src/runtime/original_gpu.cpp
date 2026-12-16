@@ -444,6 +444,15 @@ bool OriginalGpu::defers_scanout() const {
     return impl->coherent;
 }
 
+void OriginalGpu::scan_range(const std::array<uint32_t, 14>& vi, uint32_t& offset, uint32_t& length) {
+    RDP::VideoInterface range{};
+    for (unsigned i = 0; i < vi.size(); ++i) range.set_vi_register(RDP::VIRegister(i), vi[i]);
+    unsigned first, count;
+    range.scanout_memory_range(first, count);
+    offset = first;
+    length = count;
+}
+
 void OriginalGpu::start_scanout(const std::array<uint32_t, 14>& vi, unsigned& width, unsigned& height,
                                 uint32_t& offset, uint32_t& length) {
     if (!defers_scanout()) throw std::runtime_error("Deferred VI requires coherent RDRAM");
@@ -452,15 +461,8 @@ void OriginalGpu::start_scanout(const std::array<uint32_t, 14>& vi, unsigned& wi
     finish_scanout();
     auto& processor = *gpu.processor;
     processor.begin_frame_context();
-    RDP::VideoInterface range{};
-    for (unsigned i = 0; i < vi.size(); ++i) {
-        processor.set_vi_register(RDP::VIRegister(i), vi[i]);
-        range.set_vi_register(RDP::VIRegister(i), vi[i]);
-    }
-    unsigned first, count;
-    range.scanout_memory_range(first, count);
-    offset = first;
-    length = count;
+    for (unsigned i = 0; i < vi.size(); ++i) processor.set_vi_register(RDP::VIRegister(i), vi[i]);
+    scan_range(vi, offset, length);
     gpu.dirty.reset();
     gpu.track_changes = false;
     processor.end_write_rdram();

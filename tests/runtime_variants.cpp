@@ -785,6 +785,19 @@ void texture_dependencies() {
     m.flags[0x4100] |= m.invalidated;
     m.queue_dp(rect);
     if (!m.dp_queue.pending.empty()) throw std::runtime_error("Invalidated byte joined a batch");
+    // Bytes beside a target share its page but not its output.
+    std::fill_n(m.flags.begin()+0x4000, 0x3000, uint8_t(m.present | m.written));
+    m.queue_dp(setup);
+    m.queue_dp(rect);
+    const auto queued = m.dp_queue.pending.size();
+    m.read<uint32_t>(0xffffffffa0004200ull);
+    m.check_store(0x4300);
+    m.copy_sp_beat(m.ram_size, 0x6200);
+    if (m.dp_queue.pending.size() != queued) throw std::runtime_error("A byte beside the target retired a draw");
+    // Such a byte may change, so its page passes the flag check again.
+    m.flags[0x4300] |= m.code;
+    m.queue_dp(rect);
+    if (!m.dp_queue.pending.empty()) throw std::runtime_error("A changed page skipped the target check");
 #endif
 }
 
