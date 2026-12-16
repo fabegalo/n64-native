@@ -130,22 +130,36 @@ struct Rsp {
         return _mm_cmpeq_epi16(_mm_and_si128(_mm_set1_epi16(short(mask & 255)), bit), bit);
     }
     void accumulate_low(__m128i result) {
-        alignas(16) uint16_t low[8];
-        _mm_store_si128(reinterpret_cast<__m128i*>(low), result);
-        for (unsigned i = 0; i < 8; ++i)
-            accumulator[i] = (accumulator[i] & ~0xffffll) | low[i];
+        const auto zero = _mm_setzero_si128(), keep = _mm_set1_epi64x(~0xffffll);
+        const auto low = _mm_unpacklo_epi16(result, zero), high = _mm_unpackhi_epi16(result, zero);
+        const __m128i parts[]{_mm_unpacklo_epi32(low, zero), _mm_unpackhi_epi32(low, zero),
+                              _mm_unpacklo_epi32(high, zero), _mm_unpackhi_epi32(high, zero)};
+        for (unsigned i = 0; i < 4; ++i) {
+            auto* pair = reinterpret_cast<__m128i*>(accumulator.data()+2*i);
+            _mm_storeu_si128(pair, _mm_or_si128(_mm_and_si128(_mm_loadu_si128(pair), keep), parts[i]));
+        }
+    }
+    // Lanes of v[t] selected by an element known at compile time.
+    template<unsigned e> __m128i broadcast(unsigned t) const {
+        if constexpr (e >= 8) return _mm_set1_epi16(short(v[t][e-8]));
+        const auto y = _mm_loadu_si128(reinterpret_cast<const __m128i*>(v[t].data()));
+        if constexpr (e >= 2) {
+            constexpr int mask = e < 4 ? (e == 2 ? 0xa0 : 0xf5) : (e & 3)*0x55;
+            return _mm_shufflehi_epi16(_mm_shufflelo_epi16(y, mask), mask);
+        } else return y;
     }
 #endif
+    template<unsigned op> static constexpr bool simd_form =
+        op == 0x10 || op == 0x11 || (op >= 0x20 && op <= 0x23) || (op >= 0x27 && op <= 0x2d);
 
     // simd selects the SSE2 form of add, subtract, select and logic ops;
     // tests compare it with the per-lane definition below.
-    template<unsigned op, bool simd = true> void vector_op(unsigned d, unsigned s, unsigned t, unsigned e) {
 #ifdef N64_RSP_SSE2
-        if constexpr (simd && (op == 0x10 || op == 0x11 || (op >= 0x20 && op <= 0x23) || op >= 0x27)) {
-            alignas(16) uint16_t broadcast[8];
-            for (unsigned i = 0; i < 8; ++i) broadcast[i] = v[t][lane_index(i, e)];
+    // y holds the broadcast lanes of the second source.
+    template<unsigned op> void simd_vector(unsigned d, unsigned s, __m128i y) {
+        static_assert(simd_form<op>);
+        {
             const auto x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(v[s].data()));
-            const auto y = _mm_load_si128(reinterpret_cast<const __m128i*>(broadcast));
             __m128i result;
             if constexpr (op == 0x10 || op == 0x11) {
                 // The exact 17-bit sum saturates to 16 bits; the accumulator
@@ -193,7 +207,24 @@ struct Rsp {
                 accumulate_low(result);
             }
             _mm_storeu_si128(reinterpret_cast<__m128i*>(v[d].data()), result);
-            return;
+        }
+    }
+#endif
+
+    // The element selector is an immediate in the original instruction.
+    template<unsigned op, unsigned e> void vector_imm(unsigned d, unsigned s, unsigned t) {
+#ifdef N64_RSP_SSE2
+        if constexpr (simd_form<op>) return simd_vector<op>(d, s, broadcast<e>(t));
+#endif
+        vector_op<op>(d, s, t, e);
+    }
+
+    template<unsigned op, bool simd = true> void vector_op(unsigned d, unsigned s, unsigned t, unsigned e) {
+#ifdef N64_RSP_SSE2
+        if constexpr (simd && simd_form<op>) {
+            alignas(16) uint16_t lanes[8];
+            for (unsigned i = 0; i < 8; ++i) lanes[i] = v[t][lane_index(i, e)];
+            return simd_vector<op>(d, s, _mm_load_si128(reinterpret_cast<const __m128i*>(lanes)));
         }
 #endif
         const auto source = v[t]; // Broadcast may reuse an overwritten lane.

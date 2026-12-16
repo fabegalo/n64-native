@@ -100,7 +100,7 @@ def instruction(i):
     if i.op == 18 and i.rs >= 16 and (i.fn in (0, 1, 8, 9) or 4 <= i.fn <= 7 or 12 <= i.fn <= 15):
         return f"rsp_multiply<{i.fn}, {i.rs & 15}>(sp, {i.word >> 6 & 31}, {i.rd}, {i.rt});"
     if i.op == 18 and i.rs >= 16 and (i.fn in (16, 17, 19, 20, 21) or 32 <= i.fn <= 45):
-        return f"sp.vector_op<{i.fn}>({i.word >> 6 & 31}, {i.rd}, {i.rt}, {i.rs & 15});"
+        return f"sp.vector_imm<{i.fn}, {i.rs & 15}>({i.word >> 6 & 31}, {i.rd}, {i.rt});"
     if i.op == 0 and i.fn == 13:
         return "sp.broken = sp.halted = true; sp.interrupt |= sp.on_break;"
     return f'halt("unsupported RSP instruction", {i.pc});'

@@ -357,7 +357,16 @@ std::pair<std::vector<uint64_t>, std::string> lead_result(bool lead, uint32_t mi
 // element, alignment, wrap and byte state.
 // SSE2 vector ops must match the per-lane definition for every element,
 // carry, comparison and accumulator state.
-template<unsigned op> std::string simd_result(bool simd) {
+template<unsigned op, size_t... elements>
+void immediate_op(n64::Rsp& r, unsigned d, unsigned s, unsigned t, unsigned e, std::index_sequence<elements...>) {
+    using Run = void (n64::Rsp::*)(unsigned, unsigned, unsigned);
+    constexpr Run run[]{&n64::Rsp::vector_imm<op, elements>...};
+    (r.*run[e])(d, s, t);
+}
+
+// Form 0 is the per-lane definition, 1 the SSE2 op with a run-time element
+// and 2 the translated form with an immediate element.
+template<unsigned op> std::string simd_result(int form) {
     n64::Sha256 out;
     std::mt19937 rng(op);
     n64::Rsp r;
@@ -369,7 +378,8 @@ template<unsigned op> std::string simd_result(bool simd) {
         r.carry = uint16_t(rng());
         r.comparisons = uint16_t(rng());
         const unsigned d = rng() % 32, s = rng() % 32, t = n % 3 ? rng() % 32 : d, e = rng() % 16;
-        if (simd) r.vector_op<op>(d, s, t, e);
+        if (form == 2) immediate_op<op>(r, d, s, t, e, std::make_index_sequence<16>{});
+        else if (form) r.vector_op<op>(d, s, t, e);
         else r.vector_op<op, false>(d, s, t, e);
         out.update(std::span(reinterpret_cast<const uint8_t*>(r.v[d].data()), 16));
         out.update(std::span(reinterpret_cast<const uint8_t*>(r.accumulator.data()), 64));
@@ -380,7 +390,7 @@ template<unsigned op> std::string simd_result(bool simd) {
 }
 
 template<unsigned... ops> void simd_ops() {
-    ((simd_result<ops>(true) != simd_result<ops>(false)
+    ((simd_result<ops>(1) != simd_result<ops>(0) || simd_result<ops>(2) != simd_result<ops>(0)
         ? throw std::runtime_error("SSE2 RSP vector op " + std::to_string(ops)) : void()), ...);
 }
 
