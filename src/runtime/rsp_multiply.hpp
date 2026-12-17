@@ -38,9 +38,10 @@ void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
             value = _mm_slli_epi64(value, 1);
             if constexpr (!(op & 8)) value = _mm_add_epi64(value, _mm_set1_epi64x(32768));
         } else if constexpr (kind == 3) value = _mm_slli_epi64(value, 16);
-        if constexpr (op & 8) value = _mm_add_epi64(value, _mm_loadu_si128(dest));
-        if constexpr ((op & 8) || kind == 3) {
-            // Wrap at 48 bits, then sign-extend the accumulator for VSAR.
+        if constexpr (op & 8) {
+            value = _mm_add_epi64(value, _mm_loadu_si128(dest));
+            // Only accumulation can overflow 48 bits. VMUDH starts with a
+            // sign-extended 32-bit product shifted left by exactly 16.
             const auto sign = _mm_set1_epi64x(1ll << 47);
             value = _mm_sub_epi64(_mm_xor_si128(_mm_and_si128(value,
                 _mm_set1_epi64x((1ll << 48)-1)), sign), sign);
@@ -53,7 +54,9 @@ void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
         const auto a = pair(lane, _mm_unpacklo_epi32(product, sign));
         const auto b = pair(lane+2, _mm_unpackhi_epi32(product, sign));
         auto gather = [](__m128i p, __m128i q) {
-            return _mm_unpacklo_epi64(_mm_shuffle_epi32(p, 0x88), _mm_shuffle_epi32(q, 0x88));
+            // Select dwords 0 and 2 from both inputs without converting
+            // any bits to floating point.
+            return _mm_castps_si128(_mm_shuffle_ps(_mm_castsi128_ps(p), _mm_castsi128_ps(q), 0x88));
         };
         const auto middle = gather(_mm_srli_epi64(a, 16), _mm_srli_epi64(b, 16));
         if constexpr (!(op & 4)) {
@@ -68,7 +71,12 @@ void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {
     };
     const auto first = four(0, _mm_unpacklo_epi16(lo, hi));
     const auto last = four(4, _mm_unpackhi_epi16(lo, hi));
-    _mm_storeu_si128(reinterpret_cast<__m128i*>(sp.v[d].data()), _mm_packs_epi32(first, last));
+    // VMUDL already selected the unsigned high half into lo. Both mixed
+    // products fit signed 32 bits, so VMUDM and VMUDN never saturate.
+    auto* result = reinterpret_cast<__m128i*>(sp.v[d].data());
+    if constexpr (op == 4 || op == 6) _mm_storeu_si128(result, lo);
+    else if constexpr (op == 5) _mm_storeu_si128(result, hi);
+    else _mm_storeu_si128(result, _mm_packs_epi32(first, last));
 #else
     sp.vector_op<op>(d, s, t, e);
 #endif

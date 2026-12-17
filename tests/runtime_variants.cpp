@@ -11,11 +11,18 @@ void multiply_cases(std::index_sequence<elements...>) {
     constexpr Multiply run[]{n64::rsp_multiply<op, elements>...};
     std::mt19937 random(0x6400+op);
     n64::Rsp scalar, packed;
-    for (unsigned i = 0; i < 1024; ++i) {
+    for (unsigned i = 0; i < 1024 + 4*16; ++i) {
         for (unsigned j = 0; j < 8; ++j) {
             constexpr uint16_t edge[]{0, 1, 0x7fff, 0x8000, 0xffff, 0x8001, 2, 0x4000};
             scalar.v[0][j] = i < 128 ? edge[j] : uint16_t(random());
             scalar.v[1][j] = i < 128 ? edge[(j+i/16)%8] : uint16_t(random());
+            // Exercise both mixed-sign extrema and the largest positive
+            // VMUDH product in every lane, including broadcast selectors.
+            if (i >= 1024) {
+                const unsigned group = (i-1024)/16;
+                scalar.v[0][j] = group < 2 ? 0xffff : 0x8000;
+                scalar.v[1][j] = group == 0 ? 0x7fff : group == 2 ? 0xffff : 0x8000;
+            }
             constexpr int64_t sign = 1ll << 47;
             scalar.accumulator[j] = i < 128 ? (j & 1 ? -sign : sign-1) :
                 int64_t((uint64_t(random()) << 16) | (random() & 65535))-sign;

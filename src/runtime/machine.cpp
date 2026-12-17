@@ -65,8 +65,10 @@ void n64::Machine::copy_sp_beat(uint32_t dest, uint32_t src) {
     std::memcpy(&valid, flags.data()+src, 8);
     valid &= bytes * present;
     state = (state & (bytes * stale)) | (valid * (present | written)) | ((bytes ^ valid) * invalidated);
-    // An SP beat crosses between native RDRAM and big-endian SP memory.
-    for (unsigned i = 0; i < 8; ++i) guest_byte(dest+i) = guest_byte(src+i);
+    // Each aligned DMA beat crosses between native RDRAM and big-endian
+    // SP memory. The word conversion is its own inverse in either direction.
+    const uint32_t words[]{big_endian_word(ram.data()+src), big_endian_word(ram.data()+src+4)};
+    std::memcpy(ram.data()+dest, words, sizeof words);
     std::memcpy(flags.data()+dest, &state, 8);
 }
 
@@ -333,7 +335,7 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
 }
 
 namespace {
-inline void retire_gpr(n64::Machine& m) {
+N64_INLINE void retire_gpr(n64::Machine& m) {
     // Most instructions produce either a complete register or no result.
     // A zero destination mask makes the same updates a no-op in both maps.
     const auto mask = m.pending;

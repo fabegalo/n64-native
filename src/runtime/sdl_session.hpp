@@ -26,7 +26,9 @@ class SdlSession final : public Host, public VulkanWindow {
     SDL_AudioStream* stream = nullptr;
     SDL_Gamepad* pad = nullptr;
     unsigned width = 0, height = 0, frequency = 0;
-    std::array<uint8_t, 4096> pcm{};
+    // At 32 kHz, feed 8 ms of stereo PCM at a time. After an underrun,
+    // refilling a full queue in 32 ms bursts can block two VI fields.
+    std::array<uint8_t, 256 * 4> pcm{};
     unsigned used = 0;
     bool closed = false;
     bool vulkan = false;
