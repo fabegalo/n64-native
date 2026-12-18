@@ -75,7 +75,42 @@ Each cell gives retired instructions and the first unresolved effect for an inde
 | Ocarina of Time · CZLE 2 | 11,923 · expansion memory at `0x00400000` | 1 · unknown SP IMEM at `0x04001000` |
 | Turok 3 · NTKE 0 | 729 · PI status after a verified TLB transfer | 32,164 · MI revision |
 
-## Next action
+## Current local evidence · Windows x64 · 2026-12-18
+
+CZLE rev 2, RTX 4070, Release, Original GPU, visible SDL Vulkan window, WASAPI and scripted port 1. No physical gamepad was detected. On top of `5cd64a7`, `04e46d1` provides opt-in vector reductions and linked register spans (B, `N64_RSP_HLE=1` and `N64_OVERLAY_SPANS=1`). A used the same binary with both disabled. The coordinated worker stayed off after the short test showed higher CPU cost. A temporary Host replayed Start at 900, A at 1,100 and 1,300 then 20 of every 60 scans from 1,500, X=65 at offsets 420–509 of every 600 scans from 9,000. Each process received the same SRAM copy (`e4ca343d…`). Preparation, startup, profiling and pixel readback are excluded from timed pairs.
+
+| Pair order | A seconds / external CPU | B seconds / external CPU |
+| --- | ---: | ---: |
+| A B | 598.920 / 94.90% | 572.801 / 89.77% |
+| B A | 385.042 / 90.73% | 600.844 / 91.57% |
+| A B | 421.573 / 62.07% | 379.834 / 68.57% |
+
+The original clock advanced 330.942 s over 19,799 intervals. External CPU estimates subtract idle and probe CPU time from system time. Host contention varied within each pair. Neither improvement nor sustained real time was established. Experiments remain disabled by default.
+
+| Mode / scan endpoints | Speed | VI P50 / P95 / P99 ms | End lag s | Lost periods | Median queued bytes | Short requests |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A 1–19,800 | 78.50% | 18.89 / 58.38 / 102.16 | 90.631 | 5,496 | 20,756 | 12,056 |
+| B 1–19,800 | 57.78% | 17.27 / 96.51 / 158.22 | 241.858 | 14,618 | 3,608 | 29,993 |
+| A 4,200–6,000 | 38.52% | 36.74 / 106.59 / 146.44 | 48.019 | 2,386 | 1,052 | 6,393 |
+| B 4,200–6,000 | 37.64% | 35.83 / 104.50 / 144.43 | 49.853 | 2,523 | 1,052 | 6,584 |
+| A 4,800–5,400 | 33.67% | 46.92 / 106.83 / 132.27 | 19.755 | 976 | 28 | 2,635 |
+| B 4,800–5,400 | 27.46% | 59.42 / 120.79 / 173.22 | 26.489 | 1,375 | 28 | 3,337 |
+| A 9,600–11,400 | 63.76% | 24.16 / 54.63 / 118.15 | 17.103 | 1,005 | 1,052 | 2,651 |
+| B 9,600–11,400 | 86.50% | 18.53 / 39.03 / 46.37 | 4.694 | 282 | 2,076 | 972 |
+
+Each cell is the median of three per-run statistics. Intervals end after SDL pacing. Lost periods sum `max(0, floor(interval / VI period) - 1)`. Short requests count SDL get callbacks requiring additional input after the first scan in the range. Device underruns were not directly measured. Overlapping ranges are independent. A separate 500 ms pause at scan 1,500 yielded 11 intervals over two periods, zero short requests and 20.063 s for 20.058 s in scans 1,801–3,000.
+
+A separate profile sampled the main thread 19,979 times across 4,200–6,000 and 9,600–11,400. RSP pages accounted for 17.6%, CPU entry 11.5%, vector multiplies 5.1%, SP transfers 5.0% and SP DMA beat copies 1.1%. External samples (11.5%) include driver calls. In 4,800–5,400, 18.91 process CPU seconds and 19.048 wall seconds elapsed for 10.029 console seconds. Audio batch submission took 1.8 ms there. RDP idle waits across the whole profile took 13.29 s. CPU demand and host contention both matter.
+
+All six reports matched, including 31,081,283,584 CPU and 4,652,099,141 RSP instructions, 6,952 FullSyncs, 197,238 interrupts, DMA, PCM and SRAM. Separate A/B readbacks matched final RGBA (`20e5f44c…`) and all reported fields. All 19,799 adjacent VI pixel buffers differed, with 6,950 framebuffer address changes (595, 200 and 600 in the three ranges). Neither count identifies unique game renders. No frame skipping was used.
+
+**Persistence.** The initial route made three SRAM reads and no writes. Leaving Link's house stopped at `0x801f339c` on scan 22,747. Verified offline discovery and `--precompile-overlays` (468 images) passed that transition. `fe9fbf6` applied bounded publication retries to generated sources after Windows denied a rename. In Kokiri Forest, Link collected one rupee and the original Start → B → Yes menu displayed “Game saved.” Two SRAM writes, normal close at scan 25,843 and a fresh process with the isolated 32 KiB image (`b39070fb…`) restored Link at home with 01 rupee at scan 2,800. A separate blank boot displayed three empty slots. Personal SRAM remained unchanged.
+
+**Headless control.** At 800 million CPU instructions (476 scans), the cached `5cd64a7` probe, A, each experiment individually and all three combined matched every reported field and final pixels (`2dd58d5f…`). This checks equivalence at the diagnostic limit only.
+
+**NFXE rev 1.** A visible Original GPU session with SDL readback and WASAPI reached Corneria with programmed Start, A and horizontal stick input. At scan 7,200 the aircraft position differed and the HUD showed 004 versus 000 with neutral input from scan 4,500. The scripted run reached 009 and 4,648,849 nonzero stereo pairs by scan 9,000. Direct Vulkan matched common state and PCM in 202.188 s for 150.419 s (74.40%, 1,489 lost periods, 83.88% external CPU). No physical input or listening test was performed.
+
+## Historical window diagnostics
 
 On CZLE rev 2 (Windows x64, RTX 4070), the 19,800-scan scripted route took 1,102.63 s at `7da4086`, 1,139.48 s with revised readback and 952.32 s with direct Vulkan presentation (hidden SDL window, virtual audio). The last run reached 34.8% of the diagnostic clock. The runs matched at 165 sampled CPU boundaries and on PCM, SRAM and all common final state fields. Readback runs also matched the final pixels. Host load varied and direct presentation had no pixel capture. The route read SRAM three times without a write.
 
@@ -83,4 +118,8 @@ With native-word RDRAM, dependency batching, local AOT register spans and bounde
 
 Windowed CZLE with inlined register retirement, word SP DMA and revised SSE2 multiplies took 331.178 s for 330.942 s from first to last scan (19,800 scans). After reducing SDL audio batches from 1,024 to 256 stereo pairs, two runs with competing workloads took 352.309 and 360.844 s. All three execution reports matched. Load varied too much to attribute the speed difference to batching. After a controlled 500 ms pause at scan 1,500, intervals over two field periods in scans 1,801–3,000 fell from 132 to 2 with smaller batches. High SDL thread priority did not eliminate drops.
 
-Profile CPU and RSP work in scans 4,200–6,000 and 9,600–11,400 under comparable load. In scans 4,800–5,400 the main thread alone used 13.03 and 12.84 CPU seconds for 10.03 console seconds. Check individual field intervals as well as total speed. Play CZLE and NFXE with a physical controller and real audio. Verify in-game SRAM write and restart. Reset, Turok 3, other revisions and platforms remain unverified.
+In scans 4,800–5,400 the main thread alone previously used 13.03 and 12.84 CPU seconds for 10.03 console seconds.
+
+## Next action
+
+Profile instruction dispatch inside the busiest RSP pages and CPU entry checks at matched host load. Verify unchanged exception and DMA boundaries before enabling any faster path. Repeat CZLE and NFXE with a physical controller, check audio at the output device and distinguish game renders from VI pixel noise. Reset, Turok 3, other revisions and platforms remain unverified.
