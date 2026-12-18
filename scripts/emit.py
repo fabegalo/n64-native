@@ -6,6 +6,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -217,6 +218,18 @@ def local_registers(source):
     return "".join(lines)
 
 
+def publish_directory(stage, target):
+    """Atomically rename a staged directory. On Windows a scanner or indexer
+    can briefly hold a new file and deny the rename. Retry only that case."""
+    for attempt in range(8):
+        try:
+            return stage.rename(target)
+        except PermissionError:
+            if attempt == 7 or target.exists():
+                raise
+            time.sleep(0.05 * 2**attempt)
+
+
 def generated_code(work, files, image, hooks, cache):
     generated = work / "generated/funcs_0.c"
     key = hashlib.sha256(("headers-v1:" + sha(GENERATOR) + json.dumps(files, sort_keys=True)).encode() + image).hexdigest()
@@ -242,7 +255,7 @@ def generated_code(work, files, image, hooks, cache):
             shutil.copyfile(generated.parent/"funcs.h", stage/"funcs.h")
             (stage/"hashes.json").write_text(json.dumps({name: sha(stage/name) for name in ("code.c", "funcs.h")}),
                                             encoding="ascii")
-            stage.rename(saved)
+            publish_directory(stage, saved)
 
 
 def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,

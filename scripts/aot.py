@@ -10,13 +10,12 @@ import struct
 import subprocess
 import sys
 import tempfile
-import time
 import zlib
 import sram
 import overlays
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
-from emit import generate
+from emit import generate, publish_directory
 from mips import DMEM_SIZE, EXTRA_LIMIT, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, WORD_LIMIT
 from mips import discover, mapped_window, summary, text_entries, vector_stubs
 
@@ -158,18 +157,6 @@ def write_boot(path, observed):
         staged = Path(tmp) / "boot.json"
         staged.write_text(json.dumps(boot_record(path, observed)), encoding="ascii")
         staged.replace(path)
-
-
-def publish_directory(stage, target):
-    """Atomically rename a staged directory. On Windows a scanner or indexer
-    can briefly hold a new file and deny the rename. Retry only that case."""
-    for attempt in range(8):
-        try:
-            return stage.rename(target)
-        except PermissionError:
-            if attempt == 7 or target.exists():
-                raise
-            time.sleep(0.05 * 2**attempt)
 
 
 def native_unit(compiler, spec, unit, includes, defines, timeout, *, renderer=False):

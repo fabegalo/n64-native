@@ -370,6 +370,35 @@ class Discovery(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mips.mapped_window(ENTRY, 12, bad)
 
+    def test_generated_cache_publication_retries_transient_denial(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(emit.time, "sleep") as sleep:
+            work = Path(tmp)
+            generated = work/"generated"
+            generated.mkdir()
+            (generated/"funcs_0.c").write_bytes(b"MACHINE.enter(")
+            (generated/"funcs.h").write_bytes(b"header")
+            rename = Path.rename
+            def delayed(stage, target):
+                if not sleep.called:
+                    raise PermissionError()
+                return rename(stage, target)
+
+            with patch.object(emit, "GENERATOR", generated/"funcs.h"), \
+                    patch.object(emit.subprocess, "run"), patch.object(Path, "rename", delayed):
+                emit.generated_code(work, {}, b"image", 1, work/"cache")
+                sleep.assert_called_once()
+                (generated/"funcs_0.c").write_bytes(b"")
+                emit.generated_code(work, {}, b"image", 1, work/"cache")
+                self.assertEqual((generated/"funcs_0.c").read_bytes(), b"MACHINE.enter(")
+            with patch.object(Path, "rename", side_effect=PermissionError):
+                sleep.reset_mock()
+                with self.assertRaises(PermissionError):
+                    emit.publish_directory(work/"cache", generated)
+                sleep.assert_not_called()
+                with self.assertRaises(PermissionError):
+                    emit.publish_directory(work/"cache", work/"absent")
+                self.assertEqual(sleep.call_count, 7)
+
     def test_concurrent_native_publication(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(aot, "CACHE", Path(tmp)):
             source = Path(tmp)/"unit.cpp"
