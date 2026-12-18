@@ -54,6 +54,9 @@ class Discovery(unittest.TestCase):
         self.assertEqual(lowered.count("MACHINE.enter("), 3)
         self.assertIn("resume_1004:", lowered)
         self.assertTrue(lowered.endswith("span_end_1000: ;\n"))
+        relocated = source.replace("enter_span(4096u,", "enter_span((MACHINE.running_variant->base + 16u),")
+        self.assertIn("goto span_end_10;", emit.local_registers(relocated))
+        self.assertIn("MACHINE.running_variant->base + 16u", emit.local_registers(relocated))
         unknown = source.replace("ctx->r3 =", "ctx->f3 =")
         self.assertEqual(emit.local_registers(unknown), unknown)
 

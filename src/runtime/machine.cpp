@@ -247,7 +247,9 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
 bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
                               uint32_t completed, uint32_t last) {
     const auto at = address - 0x80000000u;
-    if (!started || !app_started || resume_pc || vector_source || in_slot || running_variant ||
+    if (!started || !app_started || resume_pc || vector_source || in_slot ||
+        (running_variant && (!allow_overlay_spans || !running_slot || running_variant->holds_data ||
+                             !running_variant->identity_valid)) ||
         mapped_size || at >= ram_size || (address & 3) || count < 3 ||
         count > (code_page - at%code_page)/4 || pending_bytes != 15 || pending_pif ||
         (reads & ~(known | pending)) || rsp_credit ||
@@ -268,32 +270,37 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
     if ((audio && ai.phase+delta >= (ai.rate+1)*93'750'000ull) ||
         (video && vi_phase+delta >= (uint64_t(vi[7] & 4095)+1)*93'750'000)) return false;
 
-    const auto generation = generations[at/code_page];
+    // A linked translation can move or be replaced at the same address.
+    // Use its stable slot and epoch, never a pointer into the growing vector.
+    const auto generation = running_variant ? running_variant->epoch : generations[at/code_page];
     auto& span = spans[(at >> 2) % spans.size()];
-    const auto* owner = loaded_module(address);
-    if (span.address != address || span.count != count || span.generation != generation || span.owner != owner) {
+    const auto* owner = running_variant ? nullptr : loaded_module(address);
+    if (span.address != address || span.count != count || span.generation != generation ||
+        span.owner != owner || span.slot != running_slot) {
         // The first execution must establish code and executed flags in order.
         // Every writer of a code byte goes through check_store, including SP DMA.
         for (unsigned i = 0; i < count*4; i += 4) {
-            if (loaded_module(address+i) != owner || address+i-relocated_base < relocated.size() ||
+            if ((!running_variant && loaded_module(address+i) != owner) ||
+                address+i-relocated_base < relocated.size() ||
                 (flags[at+i] & (executed | stale)) != executed) return false;
             uint32_t state;
             std::memcpy(&state, flags.data()+at+i, 4);
-            constexpr auto mask = (present | code)*0x01010101u;
+            const auto mask = (present | (running_variant ? variant_byte : code))*0x01010101u;
             if ((state & mask) != mask) return false;
         }
-        const auto offset = address - (owner ? owner->base : app_entry);
+        const auto* backing = running_variant ? running_variant : owner;
+        const auto offset = address - (backing ? backing->base : app_entry);
         const uint8_t* expected;
-        if (owner) {
-            if (uint64_t(offset)+4*count > owner->code.size()) return false;
-            expected = owner->code.data()+offset;
+        if (backing) {
+            if (uint64_t(offset)+4*count > backing->code.size()) return false;
+            expected = backing->code.data()+offset;
         } else {
             if (!app_entry || uint64_t(offset)+4*count > app_size ||
                 uint64_t(offset)+4*count+dmem_size > cartridge.size()) return false;
             expected = cartridge.data()+dmem_size+offset;
         }
         if (!matches_bytes(at, expected, 4*count)) return false;
-        span = {address, count, generation, owner};
+        span = {address, count, generation, owner, running_slot};
     }
     // Register operations cannot observe the RSP, and no PI, SI, AI, VI,
     // Count or host event falls inside the span. Step the RSP clock at each
@@ -320,6 +327,7 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
         retired = base;
         pc = origin;
     }
+    if (running_variant) overlay_words += count;
     retired += count;
     if (pi.remaining) pi.remaining -= count;
     if (si.remaining) si.remaining -= count;

@@ -532,6 +532,35 @@ std::string store_result(bool fast) {
     return out.finish();
 }
 
+void overlay_span() {
+    n64::Machine m;
+    m.app_started = 1;
+    constexpr uint32_t base = 0x80001000, at = 4096;
+    m.variants.push_back({base, 16, {}, std::vector<uint8_t>(16), true});
+    std::fill_n(m.flags.begin()+at, 16, uint8_t(m.present | m.variant_byte));
+    if (m.select_variant(base) != 1) throw std::runtime_error("Missing span variant");
+    const auto run = [&] { return m.enter_span(base, 4, 0, 0, 0); };
+    for (unsigned i = 0; i < 4; ++i) m.enter(base + i*4, 0, 0);
+    if (run()) throw std::runtime_error("Overlay grouping was not opt-in");
+    m.allow_overlay_spans = true;
+    if (!run() || !run() || m.overlay_words != 8) throw std::runtime_error("Missing verified overlay span");
+    m.running_variant->holds_data = true;
+    if (run()) throw std::runtime_error("Raw PI image used a text span");
+    m.running_variant->holds_data = false;
+    m.select_variant(0x80000400);
+    m.check_store(at+8);
+    m.guest_byte(at+8) = 42;
+    m.mark_byte(at+8, m.present | m.written);
+    m.variants.push_back({base, 16, {}, m.snapshot(at, 16), true});
+    if (m.select_variant(base) != 2 || run()) throw std::runtime_error("Another overlay reused a span");
+    m.enter(base+8, 0, 0);
+    if (!run()) throw std::runtime_error("Reverified span refused");
+    m.select_variant(0x80000400);
+    m.check_store(at+4);
+    m.mark_byte(at+4, m.present | m.written);
+    if (m.select_variant(base) != 2 || run()) throw std::runtime_error("Stale overlay epoch reused a span");
+}
+
 void checked_span() {
     n64::Machine m;
     constexpr uint32_t base = 0x80001000, at = 0x1000;
@@ -913,6 +942,7 @@ int main() {
         checked_fetch(true);
         checked_fetch(false, true);
         checked_span();
+        overlay_span();
         if (store_result(true) != store_result(false)) throw std::runtime_error("Plain RDRAM store changed state");
         if (read_result(true) != read_result(false)) throw std::runtime_error("RDRAM read fast path changed state");
         if (transfer_result(true) != transfer_result(false)) throw std::runtime_error("Vector DMEM transfer changed state");

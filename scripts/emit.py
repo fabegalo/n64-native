@@ -46,7 +46,7 @@ def instruction_entry(origin):
     return enter
 
 
-def register_spans(instructions):
+def register_spans(instructions, origin=None):
     """Guard pure scalar runs without crossing memory accesses or arithmetic traps."""
     guards = {}
     start = 0
@@ -65,7 +65,8 @@ def register_spans(instructions):
                 last = mask([dest])
                 guards[op.pc] = ""
             pc = instructions[start].pc
-            guards[pc] = (f"grouped = MACHINE.enter_span({pc}u, {index-start}u, "
+            address = f"{pc}u" if origin is None else guest(pc, origin)
+            guards[pc] = (f"grouped = MACHINE.enter_span({address}, {index-start}u, "
                           f"{reads}u, {completed}u, {last}u); ")
         start = index+1
     return guards
@@ -178,7 +179,7 @@ def merge_blocks(boot, application):
 def local_registers(source):
     """Specialize verified straight-line N64Recomp assignments, keeping resume labels intact."""
     lines = source.splitlines(keepends=True)
-    start = re.compile(r"grouped = MACHINE\.enter_span\((\d+)u, (\d+)u, .*?\); ")
+    start = re.compile(r"grouped = MACHINE\.enter_span\((?:\(MACHINE\.running_variant->base \+ )?(\d+)u\)?, (\d+)u, .*?\); ")
     assignment = re.compile(r"    ctx->r([1-9]\d?) = ([^;{}]+);\s*")
     register = re.compile(r"ctx->r(\d+)\b")
     for i, line in enumerate(lines):
@@ -301,7 +302,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         emitted.add(start)
         section_index = 3 if aliased(start) else 2 if in_app(start) else mapped(start)
         funcs[section_index].append(f'{{name="{name}",vram={start},size={len(instructions)*4}}}')
-        groups = register_spans(instructions) if not tag and len(instructions) >= 3 else {}
+        groups = register_spans(instructions, origin) if (not tag or origin is not None) and len(instructions) >= 3 else {}
         for ins in instructions:
             guard = enter(ins.pc, *ins.operands())
             if ins.op in (40, 41, 43):
@@ -552,7 +553,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     payload_image = data + image if app else data
     (work / "image.bin").write_bytes(payload_image)
     generated_code(work, files, payload_image, len(hooks), cache)
-    if not tag:
+    if not tag or origin is not None:
         generated = work / "generated/funcs_0.c"
         generated.write_text(local_registers(generated.read_text(encoding="ascii")), encoding="ascii")
     payload = data + imem

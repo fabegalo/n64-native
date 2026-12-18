@@ -143,7 +143,10 @@ struct Machine : recomp_context, Memory {
         uint32_t address = 0, count = 0;
         uint64_t generation = 0;
         const Module* owner = nullptr;
+        uint32_t slot = 0;
     };
+    bool allow_overlay_spans = false;
+    uint64_t overlay_words = 0;
     static constexpr unsigned code_page = 4096;
     std::array<uint64_t, ram_size/code_page> generations{};
     std::vector<VerifiedSpan> spans = std::vector<VerifiedSpan>(4096);
