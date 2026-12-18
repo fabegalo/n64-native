@@ -29,6 +29,21 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_rsp_dot_contract(self):
+        def word(fn, s=1, d=3):
+            return (18 << 26) | (16 << 21) | (2 << 16) | (s << 11) | (d << 6) | fn
+        def generated(words):
+            return "\n".join(rsp.generate_rsp({}, [(0, words)]))
+        for op in (0, 7):
+            prefix = [word(op), word(op+8)]
+            code = generated(prefix+[word(op+8)])
+            self.assertIn("allow_rsp_hle && rsp_dot", code)
+            self.assertIn(f"rsp_multiply<{op}, 0>", code)
+            for stop in (word(op+8, s=3), word(op+8, d=4), word(op), 13):
+                self.assertNotIn("rsp_dot", generated(prefix+[stop]))
+            self.assertNotIn("rsp_dot", "\n".join(rsp.generate_rsp(
+                {4*i: w for i,w in enumerate(prefix+[word(op+8)])})))
+
     def test_register_span_dependencies(self):
         # r2 <- r8, r3 <- r2, r2 <- r3. Neither intermediate is an input.
         run = [0x25020001, 0x24430002, 0x24620003]

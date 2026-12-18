@@ -1,4 +1,6 @@
 #include "machine.hpp"
+#include <semaphore>
+#include <thread>
 
 #ifdef N64_ORIGINAL_GPU
 void n64::Machine::flush_dp() {
@@ -73,6 +75,7 @@ void n64::Machine::copy_sp_beat(uint32_t dest, uint32_t src) {
 }
 
 void n64::Machine::idle() {
+    if (worker_pending) finish_parallel_rsp();
     // Called only after a verified self-branch with an empty delay slot.
     // Every active RSP/DMA step retains its clock and precise exception PC.
     if (!app_started || vector_source || in_slot || pending || !started) return;
@@ -246,6 +249,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
 // leave the instruction-by-instruction path at the original boundary.
 bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
                               uint32_t completed, uint32_t last) {
+    if (worker_pending && retired >= rsp_ahead) finish_parallel_rsp();
     const auto at = address - 0x80000000u;
     if (!started || !app_started || resume_pc || vector_source || in_slot ||
         (running_variant && (!allow_overlay_spans || !running_slot || running_variant->holds_data ||
@@ -386,6 +390,7 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
 }
 
 void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes) {
+    if (worker_pending) finish_parallel_rsp();
     if (resume_pc && address != resume_pc) halt("invalid block resume", address);
     resume_pc = 0;
     const bool retiring = started;
@@ -452,7 +457,10 @@ void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes)
                native_word(at) == big_endian_word(expected);
     };
     const bool direct = checked();
-    if (!direct) verify_fetch(*this, address);
+    if (!direct) {
+        if (worker_pending) finish_parallel_rsp();
+        verify_fetch(*this, address);
+    }
     if (reads & ~known)
         halt("unknown initial GPR", std::countr_zero(reads & ~known));
     pending = writes;
@@ -511,6 +519,62 @@ void n64::Machine::lead_restore() {
         }
 }
 
+// Only a bound, non-signalling chain may run here. The host CPU owns
+// RDRAM and all devices. The worker owns RSP execution registers and DMEM
+// until done; interrupt/status bits and IMEM bindings remain read-only.
+struct n64::Machine::RspWorker {
+    static constexpr uint64_t prefix = 384;
+    Machine& m;
+    std::binary_semaphore start{0}, done{0};
+    uint64_t budget = 0, used = 0;
+    bool failed = false;
+    std::thread thread;
+
+    explicit RspWorker(Machine& machine) : m(machine), thread([this] {
+        for (;;) {
+            start.acquire();
+            if (!budget) return;
+            failed = false;
+            try { used = m.run_lead(budget); }
+            catch (...) { failed = true; }
+            done.release();
+        }
+    }) {}
+
+    ~RspWorker() {
+        if (m.worker_pending) done.acquire();
+        budget = 0;
+        start.release();
+        thread.join();
+    }
+};
+
+void n64::Machine::StopWorker::operator()(RspWorker* p) const { delete p; }
+
+void n64::Machine::enable_parallel_rsp() {
+    if (!worker) worker.reset(new RspWorker(*this));
+}
+
+void n64::Machine::finish_parallel_rsp() {
+    if (!worker_pending) return;
+    worker->done.acquire();
+    worker_pending = false;
+    if (worker->failed) {
+        // The CPU could only consume the already proven prefix. Restore
+        // that prefix and let the ordinary path deliver any later fault.
+        ++worker_aborts;
+        tick_limit = 0;
+        lead_restore();
+        lead_dirty = {};
+        const auto prefix = rsp_ahead - lead_start;
+        if (run_lead(prefix) != prefix) throw std::logic_error("RSP prefix replay diverged");
+    } else {
+        rsp_ahead += worker->used;
+        worker_boundaries += worker->used;
+    }
+    lead_logging = false;
+}
+
 void n64::Machine::lead_rsp() {
     if (!sp.bubble && !rsp_chainable(sp.pc)) return;
     auto* core = reinterpret_cast<const uint8_t*>(&sp);
@@ -520,7 +584,7 @@ void n64::Machine::lead_rsp() {
     lead_logging = true;
     uint64_t used;
     try {
-        used = run_lead(lead_budget);
+        used = run_lead(worker ? RspWorker::prefix : lead_budget);
     } catch (...) {
         // A fault or a store that needs CPU context: run that step in
         // lockstep at its own boundary.
@@ -530,12 +594,20 @@ void n64::Machine::lead_rsp() {
         lead_restore();
         return;
     }
-    lead_logging = false;
     lead_start = retired;
     rsp_ahead = retired + used;
+    // Never promise the CPU a speculative deadline. A long chain already
+    // covers a CPU window; overlap its continuation with that window only.
+    if (worker && used + 1 >= RspWorker::prefix && (sp.bubble || rsp_chainable(sp.pc))) {
+        worker->budget = lead_budget - used;
+        worker_pending = true;
+        ++worker_jobs;
+        worker->start.release();
+    } else lead_logging = false;
 }
 
 void n64::Machine::sync_rsp() {
+    if (worker_pending) finish_parallel_rsp();
     const uint64_t target = retired - rsp_open;
     if (target >= rsp_ahead) return;
     quiet_until = 0;

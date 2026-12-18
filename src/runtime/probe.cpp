@@ -53,6 +53,14 @@ int main(int argc, char** argv) {
         std::unique_ptr<n64::SdlSession> session;
 #endif
         n64::Machine state;
+        const auto experiment = [](const char* name) {
+            const auto* value = std::getenv(name);
+            return value && std::string_view(value) == "1";
+        };
+        state.allow_rsp_hle = experiment("N64_RSP_HLE");
+        state.allow_overlay_spans = experiment("N64_OVERLAY_SPANS");
+        const bool parallel = experiment("N64_RSP_PARALLEL");
+        if (parallel) state.enable_parallel_rsp();
 #ifdef N64_EEPROM_SIZE
         auto& eeprom = state.si.eeprom;
         static_assert(N64_EEPROM_SIZE == std::tuple_size_v<decltype(eeprom.bytes)>);
@@ -77,6 +85,13 @@ int main(int argc, char** argv) {
         } catch (const n64::Halt& halt) {
             // Report the RSP at the CPU boundary of the stop.
             state.sync_rsp();
+            if (state.allow_overlay_spans)
+                std::cerr << "Overlay span instructions " << state.overlay_words << '\n';
+            if (parallel || state.allow_rsp_hle)
+                std::cerr << "RSP experiments: HLE groups " << state.hle_groups
+                          << ", worker jobs " << state.worker_jobs
+                          << ", advanced boundaries " << state.worker_boundaries
+                          << ", rollbacks " << state.worker_aborts << '\n';
 #ifdef N64_ORIGINAL_GPU
             state.flush_dp();
             if (state.gpu) state.collect_scan();

@@ -197,6 +197,7 @@ struct Machine : recomp_context, Memory {
     uint32_t relocated_base = 0;
 
     Machine() : recomp_context{}, flags(memory_size) {}
+    Machine(Machine&&) = delete; // A running RSP worker holds this machine's address.
 
     [[noreturn]] void halt(const char* why, uint32_t detail = 0) const {
         throw Halt{why, detail};
@@ -267,6 +268,12 @@ struct Machine : recomp_context, Memory {
     // snapshot taken at lead_start and replays the RSP to the current
     // boundary, so every observation matches lockstep execution.
     bool allow_lead = true;
+    // Experimental host execution only. Neither scheduling nor diagnostic
+    // counters are part of guest state or a checkpoint.
+    bool allow_rsp_hle = false, worker_pending = false;
+    uint64_t hle_groups = 0, worker_jobs = 0, worker_boundaries = 0, worker_aborts = 0;
+    void enable_parallel_rsp();
+    void finish_parallel_rsp();
     uint64_t lead_syncs = 0;
     static constexpr uint64_t lead_budget = 4096;
     uint64_t rsp_ahead = 0, lead_start = 0, lead_fence = 0;
@@ -574,7 +581,10 @@ struct Machine : recomp_context, Memory {
         // stored bytes are all unprotected, moves through a big-endian image
         // of the register. Stores wrap around the register's 16 bytes.
         const auto at = ram_size + (address & 4095);
-        if (allow_fast_transfer && size && (address & 4095) + size <= 4096) {
+        // A masked SIMD load before the first DMEM byte would still read
+        // RDRAM concurrently with the CPU. Use the byte path at that edge.
+        if (allow_fast_transfer && size && (address & 4095) + size <= 4096 &&
+            (store || (address & 4095) >= element)) {
             const unsigned mask = (1u << size) - 1;
             const auto bits = _mm_loadu_si128(reinterpret_cast<const __m128i*>(flags.data()+at));
             auto* lanes = reinterpret_cast<__m128i*>(sp.v[reg].data());
@@ -666,6 +676,13 @@ struct Machine : recomp_context, Memory {
             if constexpr (store) sp_store(address+i, sp.v[reg][i] >> shift, 1);
             else sp.v[reg][i] = uint16_t(sp_load(address+i, 1) << shift);
         }
+    }
+
+    // Only an RSP instruction may abort speculative execution. CPU reads of
+    // DP registers use sp_read directly, with independent CPU ownership.
+    uint32_t rsp_cop0_read(unsigned reg) {
+        if (worker_pending && reg >= 8) throw LeadAbort{};
+        return sp_read(reg);
     }
 
     uint32_t sp_read(unsigned reg) {
@@ -1502,15 +1519,15 @@ struct Machine : recomp_context, Memory {
         if (pa < ram_size || (width == 4 && pa >= 0x04400000 && pa <= 0x04400034))
             return pa;
         if (pa >= sp_base && pa < sp_base + 2 * dmem_size) {
-            if (retired < rsp_ahead) sync_rsp();
+            if (worker_pending || retired < rsp_ahead) sync_rsp();
             return ram_size + (pa - sp_base);
         }
         if (width == 4 && pa >= 0x04100000 && pa <= 0x0410001c) {
-            if (store && retired < rsp_ahead) sync_rsp();
+            if (store && (worker_pending || retired < rsp_ahead)) sync_rsp();
             return pa;
         }
         if (width == 4 && ((pa >= 0x04040000 && pa <= 0x0404001c) || pa == 0x04080000)) {
-            if ((store || pa != 0x04040010) && retired < rsp_ahead) sync_rsp();
+            if ((store || pa != 0x04040010) && (worker_pending || retired < rsp_ahead)) sync_rsp();
             return pa;
         }
         // With the 4 MiB board profile no RDRAM chip selects this bank. Keep
@@ -2060,6 +2077,12 @@ struct Machine : recomp_context, Memory {
         }
         std::cout << "}\n";
     }
+
+private:
+    // Destroy the worker before any memory it can access, even on exceptions.
+    struct RspWorker;
+    struct StopWorker { void operator()(RspWorker*) const; };
+    std::unique_ptr<RspWorker, StopWorker> worker;
 };
 
 // Rebind the generated scalar lvalues to a checked big-endian guest bus.

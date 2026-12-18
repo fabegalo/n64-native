@@ -47,6 +47,7 @@ void verify_multiply(std::index_sequence<ops...>) {
 // an interrupt) and never chains; every 17th word is the delay slot of a
 // taken forward branch.
 bool n64::Machine::rsp_chainable(uint32_t pc) const {
+    if (sp.variant[pc/4] == 4) return pc < 3200;
     return sp.variant[pc/4] == 3 && (pc/4) % 50 != 49;
 }
 
@@ -84,6 +85,19 @@ void lead_step(n64::Machine& m) {
 }
 
 void n64::Machine::step_rsp() {
+    if (sp.variant[sp.pc/4] == 4) {
+        if (sp.pc == 3200) {
+            sp.halted = sp.interrupt = true;
+        } else {
+            if (sp.signals && sp.pc == 1200) sp.put(1, rsp_cop0_read(8));
+            sp.put(1, sp.get(1)*37 + sp.pc);
+            sp_store(sp.pc, sp.get(1), 4);
+        }
+        sp.pc += 4;
+        ++sp.retired;
+        ++sp.task_instructions;
+        return;
+    }
     if (sp.variant[sp.pc/4] == 3) return lead_step(*this);
     for (;;) {
         sp.put(1, uint32_t((sp.retired+1)*37));
@@ -107,6 +121,77 @@ void n64::Machine::step_rsp() {
         if (sp.retired == 13) dp_interrupt = true;
         if (sp.retired == 20) sp.halted = true;
         return;
+    }
+}
+
+// Drive a long DMEM-writing task through a CPU observation before, at
+// and after the prefix. A DP read forces an abort only on the worker.
+auto parallel_trace(bool parallel, bool abort, unsigned observe_at) {
+    n64::Machine m;
+    if (parallel) m.enable_parallel_rsp();
+    m.allow_lead = parallel;
+    m.app_started = 1;
+    constexpr uint32_t base = 0x80001000;
+    m.modules.push_back({base, 16, {}, std::vector<uint8_t>(16)});
+    std::fill_n(m.flags.begin()+0x1000, 16, uint8_t(m.present | m.code));
+    m.sp.variant.fill(4);
+    m.sp.signals = abort;
+    m.sp.halted = false;
+    m.sp.put(1, 3);
+    m.dp_start = 177;
+    uint32_t observed = 0;
+    for (unsigned i = 0; i < 1400; ++i) {
+        m.enter(base+4*(i%4), 0, 0);
+        if (m.worker_pending && m.read<uint32_t>(0xffffffffa4100000ull) != m.dp_start)
+            throw std::runtime_error("CPU DP read changed while the worker ran");
+        if (i == observe_at) {
+            observed = m.read<uint32_t>(0xffffffffa4080000ull);
+            m.write<uint32_t>(0xffffffffa40004f0ull, 42);
+        }
+    }
+    m.sync_rsp();
+    if (parallel && (!m.worker_jobs || (!abort && !m.worker_boundaries) ||
+                     (abort && !m.worker_aborts)))
+        throw std::runtime_error("Missing RSP worker coverage");
+    n64::Sha256 hash;
+    hash.update(m.ram.subspan(m.ram_size, 4096));
+    hash.update(std::span(m.flags).subspan(m.ram_size, 4096));
+    return std::pair{std::vector<uint64_t>{observed, m.sp.pc, m.sp.get(1), m.sp.phase,
+        m.sp.ticks, m.sp.retired, m.sp.interrupt, m.sp.halted, m.retired}, hash.finish()};
+}
+
+template<bool fractional>
+void dot_cases() {
+    std::mt19937 rng(0x6400);
+    std::array<n64::DotTerm, 16> terms{};
+    for (unsigned i = 0; i < terms.size(); ++i) terms[i] = {i, 16+i, i};
+    for (unsigned test = 0; test < 256; ++test) {
+        n64::Rsp sp;
+        sp.halted = false;
+        sp.variant.fill(2);
+        sp.ticks = 8;
+        for (auto& v : sp.v)
+            for (auto& x : v) x = test == 0 ? 0x8000 : uint16_t(rng());
+        auto ref = sp;
+        for (unsigned i = 0; i < terms.size(); ++i) {
+            if (!i) ref.vector_op<fractional ? 0 : 7, false>(0, i, 16+i, i);
+            else ref.vector_op<fractional ? 8 : 15, false>(0, i, 16+i, i);
+        }
+        const auto run = [&](uint64_t limit) { return n64::rsp_dot<fractional>(sp, 2, 0, limit, 0, terms); };
+        if (run(22)) throw std::runtime_error("HLE crossed tick limit");
+        sp.variant[8] = 0;
+        if (run(23)) throw std::runtime_error("HLE crossed unbound word");
+        sp.variant[8] = 2;
+        sp.vector_ready[6] = 15;
+        if (run(23)) throw std::runtime_error("HLE crossed register hazard");
+        sp.vector_ready[6] = 14;
+        sp.next = 80;
+        if (run(23)) throw std::runtime_error("HLE crossed taken branch");
+        sp.next = 4;
+        if (!run(23) || sp.v != ref.v || sp.accumulator != ref.accumulator ||
+            sp.ticks != 23 || sp.vector_ready[0] != 27 || sp.pc != 64 || sp.next != 68 ||
+            sp.retired != 16 || sp.task_instructions != 16)
+            throw std::runtime_error("RSP dot product or clock mismatch");
     }
 }
 
@@ -936,6 +1021,12 @@ int main() {
         scalar.or_immediate(2, 0, 42);
         if (scalar.get(2) != 42) throw std::runtime_error("RSP ORI overwrite");
         verify_multiply(std::index_sequence<0, 1, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15>{});
+        dot_cases<false>();
+        dot_cases<true>();
+        for (bool abort : {false, true})
+            for (unsigned at : {51u, 386u, 900u, 1300u})
+                if (parallel_trace(true, abort, at) != parallel_trace(false, abort, at))
+                    throw std::runtime_error("Parallel RSP differed from lockstep");
         texture_dependencies();
         sp_memory();
         checked_fetch(false);

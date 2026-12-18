@@ -470,6 +470,34 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 0, result["execution"])
         self.assertEqual(result["execution"]["v1"], 0x00020002)
 
+    def test_rsp_experiments_against_aot(self):
+        # A long straight-line task leaves enough room for a worker lead.
+        # Its signed dot product straddles a generated dispatch page.
+        code = [0x4a01086d] + [0]*445 + [0x4a010887, 0x4a01088f, 0x4a01088f,
+                                          0xe8022002, 13, 0]
+        with patch.dict(os.environ, N64_RSP_HLE="0", N64_RSP_PARALLEL="0"):
+            status, ref = self.run_task(code)
+        self.assertEqual(status, 0, ref)
+        self.assertEqual(ref["execution"]["v1"], 0x00030003)
+        run = subprocess.run
+        for hle, worker in ((1, 0), (0, 1), (1, 1)):
+            diagnostics = []
+            def capture(cmd, *args, **kwargs):
+                if Path(cmd[0]).name != aot.BINARY:
+                    return run(cmd, *args, **kwargs)
+                result = run(cmd, *args, **kwargs, stderr=subprocess.PIPE)
+                diagnostics.append(result.stderr.decode(errors="replace"))
+                return result
+            with patch.dict(os.environ, N64_RSP_HLE=str(hle), N64_RSP_PARALLEL=str(worker)), \
+                    patch.object(subprocess, "run", capture):
+                status, test = aot.probe("run", self.rom, ipl3=True)
+            self.assertEqual(status, 0, diagnostics)
+            self.assertEqual(test["execution"], ref["execution"])
+            if hle:
+                self.assertRegex(diagnostics[-1], r"HLE groups [1-9]")
+            if worker:
+                self.assertRegex(diagnostics[-1], r"advanced boundaries [1-9]")
+
     def test_rsp_reciprocal(self):
         # Reciprocal of zero returns 0x7fffffff. Read the latched high
         # half into lane 1, preserving the low result in lane 0.

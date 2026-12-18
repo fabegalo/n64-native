@@ -6,6 +6,45 @@
 #endif
 
 namespace n64 {
+// A verified VMULF/VMACF or VMUDH/VMADH reduction with one destination.
+// No intermediate result is consumed. Keep a single wide sum per lane,
+// then apply the hardware's 48-bit wrap and signed output saturation once.
+struct DotTerm { unsigned left, right, element; };
+
+template<bool fractional, size_t N>
+bool rsp_dot(Rsp& sp, unsigned image, unsigned pc, uint64_t limit, unsigned dest,
+             const std::array<DotTerm, N>& terms) {
+    static_assert(N >= 3 && N <= 16);
+    if (!image || sp.pc != pc || sp.next != ((pc+4)&4095) || sp.bubble ||
+        sp.single || sp.halted || sp.dma.remaining || pc > 4096-4*N ||
+        limit < sp.ticks || limit-sp.ticks < N-1) return false;
+    for (unsigned i = 0; i < N; ++i) {
+        const auto [s,t,e] = terms[i];
+        if (sp.variant[pc/4+i] != image || (i && (s == dest || t == dest)) ||
+            sp.vector_ready[s] > sp.ticks+i || sp.vector_ready[t] > sp.ticks+i)
+            return false;
+    }
+    std::array<int64_t, 8> sum{};
+    for (auto [s,t,e] : terms)
+        for (unsigned i = 0; i < 8; ++i)
+            sum[i] += int64_t(int16_t(sp.v[s][i])) * int16_t(sp.v[t][Rsp::lane_index(i,e)]);
+    constexpr int64_t sign = 1ll << 47;
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto value = fractional ? sum[i]*2 + 32768 : sum[i]*65536;
+        const int64_t acc = ((value+sign) & (2*sign-1)) - sign;
+        sp.accumulator[i] = acc;
+        sp.v[dest][i] = uint16_t(std::clamp<int64_t>(acc >> 16, -32768, 32767));
+    }
+    // The caller charged the first tick before entering the task page.
+    sp.ticks += N-1;
+    sp.vector_ready[dest] = sp.ticks+4;
+    sp.retired += N;
+    sp.task_instructions += N;
+    sp.pc = (pc+4*N)&4095;
+    sp.next = (sp.pc+4)&4095;
+    return true;
+}
+
 // The element selector is an immediate in the original instruction.
 template<unsigned op, unsigned e>
 void rsp_multiply(Rsp& sp, unsigned d, unsigned s, unsigned t) {

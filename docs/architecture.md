@@ -4,6 +4,8 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 ## Scope and ownership
 
+**Maintainer-approved experiments (2026-12-17).** Evaluate selective HLE of verified microcode operations and coordinated CPU/RSP execution within the same machine. Keep original AOT as the reference and the path for unmatched code. Require matching register, memory, DMA, interrupt and timing effects before enabling a fast path by default. Keep host scheduling and performance measurements separate from guest time.
+
 **AOT block verification approved on 2026-12-13.** Cache verified instruction ranges by code page generation, invalidate on CPU, DMA and GPU writes, and chain native work only up to a proven event boundary. Preserve precise faults, delay slots and the shared clock. Verification caches are disposable and must start cold after restore.
 
 **Approved by the maintainer on 2026-12-12.** Use N64Recomp for offline AOT, an independently written BSD-3-Clause runtime and selective HLE. N64ModernRuntime is a behavioral reference only. No GPL code enters the BSD implementation. Evaluate RT64 for Native and paraLLEl-RDP for Original subject to technical and license checks. CPU, RSP, RDP, memory, audio, input and storage share one console state. Derive code maps from each ROM. Symbols and ELF are validation aids only.

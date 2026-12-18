@@ -29,7 +29,7 @@ def instruction(i):
         return f"{{ const uint32_t target = {rs} & 4092; sp.put({i.rd}, {(i.pc+8) & 4095}); sp.next = target; }}"
     if i.op == 16 and not i.word & 0x7ff:
         if i.rs == 0:
-            return put(f"sp_read({i.rd})")
+            return put(f"rsp_cop0_read({i.rd})")
         if i.rs == 4:
             return f"sp_write({i.rd}, {rt});"
     if i.op in (2, 3):
@@ -123,6 +123,29 @@ def chainable(i):
     return not (i.op == 0 and i.fn == 13)
 
 
+def dot_kernel(index, first, present):
+    """Recognize a signed vector dot product in a verified task image."""
+    if not index or first.op != 18 or first.rs < 16 or first.fn not in (0, 7):
+        return None
+    dest = first.word >> 6 & 31
+    terms = [(first.rd, first.rt, first.rs & 15)]
+    for n in range(1, 16):
+        pc = first.pc + n*4
+        if (index, pc) not in present:
+            break
+        i = Insn(pc, present[index, pc])
+        if (i.op != 18 or i.rs < 16 or i.fn != first.fn+8 or
+                (i.word >> 6 & 31) != dest or dest in (i.rd, i.rt)):
+            break
+        terms.append((i.rd, i.rt, i.rs & 15))
+    if len(terms) < 3:
+        return None
+    args = ','.join(f'{{{s},{t},{e}}}' for s, t, e in terms)
+    return (f'if (allow_rsp_hle && rsp_dot<{int(first.fn == 0)}>(sp, {index}, {first.pc}, limit, '
+            f'{dest}, std::array<DotTerm, {len(terms)}>{{{{{args}}}}})) '
+            '{ ++hle_groups; return false; }')
+
+
 def generate_rsp(words, tasks=()):
     if len(tasks) > 16:
         raise ValueError("Too many RSP task images")
@@ -195,6 +218,9 @@ def generate_rsp(words, tasks=()):
                      counters, "switch (address & 255) {"]
         fast = index and chainable(i)
         rows += [f"case {pc%256}: L{pc}:"]
+        kernel = dot_kernel(index, i, present)
+        if kernel:
+            rows.append(kernel)
         if not index:
             rows.append(f'if (fetched != {word}u) halt("changed RSP code", address);')
 
@@ -240,7 +266,7 @@ def generate_rsp(words, tasks=()):
         if fast:
             # A chain arrives here with pc == this word, next == pc+4 and no
             # bubble: after a sequential step or a resolved taken branch.
-            rows += [f"goto B{pc};", f"F{pc}:", *prelude(f"F{pc}"),
+            rows += [f"goto B{pc};", f"F{pc}:", *([kernel] if kernel else []), *prelude(f"F{pc}"),
                      f"sp.pc = {(pc+4) & 4095}; sp.next = {(pc+8) & 4095}; sp.bubble = false;", f"B{pc}:"]
         rows.append(instruction(i))
         # A chained step must not read the CPU clock, which the enclosing
