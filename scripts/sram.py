@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import tempfile
+import time
 
 from bootstrap_aot import ROOT
 
@@ -45,8 +46,17 @@ def save(path: Path, original, data, size=SIZE):
                 stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if read(path, size) != original:
-                raise ValueError("Cartridge save changed during execution")
-            staged.replace(path)
+            # Windows readers can briefly deny replacement. Check the
+            # original again after every wait, including first publication.
+            for attempt in range(6):
+                try:
+                    if read(path, size) != original:
+                        raise ValueError("Cartridge save changed during execution")
+                    staged.replace(path)
+                    break
+                except PermissionError as error:
+                    if attempt == 5 or getattr(error, "winerror", None) not in (5, 32, 33):
+                        raise
+                    time.sleep(0.05 * 2**attempt)
     finally:
         lock.unlink()

@@ -555,6 +555,19 @@ class Discovery(unittest.TestCase):
                 aot.save_scanout(frame, rgba)
             self.assertEqual(path.read_bytes(), b"user")
 
+    def test_session_exit_and_binary_payload(self):
+        def child(code, report):
+            return aot.subprocess.CompletedProcess(["probe"], code, report)
+
+        for code, reason in ((0, "session closed"), (0, "breakpoint"), (3, "instruction limit")):
+            report = json.dumps({"reason": reason}).encode()
+            data = report + b"\n\0\n\xff"
+            self.assertEqual(aot.session_output(child(code, data)), ({"reason": reason}, b"\0\n\xff"))
+            for invalid in (child(3-code, data), child(-1, data), child(code, report),
+                            child(code, b"{}\n"), child(code, b"[]\n")):
+                with self.assertRaises(ValueError):
+                    aot.session_output(invalid)
+
     def test_atomic_sram(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "isolated.sra"
@@ -572,6 +585,40 @@ class Discovery(unittest.TestCase):
             path.write_bytes(b"truncated")
             with self.assertRaisesRegex(ValueError, "Invalid SRAM"):
                 aot.sram.read(path)
+
+    def test_save_after_reader_releases_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for size, suffix in ((32768, ".sra"), (512, ".eep")):
+                path = Path(tmp) / ("isolated" + suffix)
+                original, updated = bytes(size), b"x" * size
+                path.write_bytes(original)
+                with path.open("rb") as reader, patch.object(
+                        aot.sram.time, "sleep", side_effect=lambda _: reader.close()) as wait:
+                    aot.sram.save(path, original, updated, size)
+                    if os.name == "nt":
+                        self.assertTrue(wait.called)
+                    else:
+                        wait.assert_not_called()
+                        self.assertEqual(reader.read(), original)
+                self.assertEqual(path.read_bytes(), updated)
+
+    def test_save_retry_preserves_other_writer_and_bounds_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "isolated.eep"
+            busy = PermissionError("busy")
+            busy.winerror = 32
+            other = b"y" * 512
+            with patch.object(Path, "replace", side_effect=busy), patch.object(
+                    aot.sram.time, "sleep") as wait:
+                with self.assertRaises(PermissionError):
+                    aot.sram.save(path, None, bytes(512), 512)
+                self.assertEqual(wait.call_count, 5)
+                self.assertEqual(list(Path(tmp).iterdir()), [])
+                wait.side_effect = lambda _: path.write_bytes(other)
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    aot.sram.save(path, None, bytes(512), 512)
+            self.assertEqual(path.read_bytes(), other)
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
 
     def test_overlapping_predecessor_and_delay(self):
         # One path lands on the instruction executed in another jump's slot.

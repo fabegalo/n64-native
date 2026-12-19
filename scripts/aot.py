@@ -838,6 +838,22 @@ def save_scanout(state, rgba):
     return str(path)
 
 
+def session_output(native):
+    """Validate the child exit and report before accepting saves or discovery data."""
+    if native.returncode not in (0, 3):
+        raise ValueError(f"Native probe failed with exit code {native.returncode}")
+    report, delimiter, payload = native.stdout.partition(b"\n")
+    if not delimiter:
+        raise ValueError("Incomplete native session report")
+    stop = json.loads(report)
+    reason = stop.get("reason") if isinstance(stop, dict) else None
+    if not isinstance(reason, str) or not reason:
+        raise ValueError("Missing native stop reason")
+    if (native.returncode == 0) != (reason in ("breakpoint", "session closed")):
+        raise ValueError("Native exit code disagrees with stop reason")
+    return stop, payload
+
+
 def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False,
           checkpoint=None, final=True, precompile_overlays=False):
     if precompile_overlays and (not ipl3 or action == "analyze"):
@@ -997,10 +1013,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
     else:
         native = subprocess.run(args, input=payload, stdout=subprocess.PIPE,
                                 timeout=None if play else timeout, cwd=exe.parent)
-    if native.returncode not in (0, 3):
-        raise ValueError(f"Native probe failed with exit code {native.returncode}")
-    report, _, pixels = native.stdout.partition(b"\n")
-    stop = result["execution"] = json.loads(report)
+    stop, pixels = session_output(native)
+    result["execution"] = stop
     if media:
         updated = media
         if stop[kind+"_writes"]:

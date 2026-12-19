@@ -10,7 +10,7 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **Approved by the maintainer on 2026-12-12.** Use N64Recomp for offline AOT, an independently written BSD-3-Clause runtime and selective HLE. N64ModernRuntime is a behavioral reference only. No GPL code enters the BSD implementation. Evaluate RT64 for Native and paraLLEl-RDP for Original subject to technical and license checks. CPU, RSP, RDP, memory, audio, input and storage share one console state. Derive code maps from each ROM. Symbols and ELF are validation aids only.
 
-**Boot decision approved on 2026-12-12.** Use selective PIF HLE for the IPL1/IPL2 handoff, then execute the unmodified cartridge IPL3 by AOT on the same machine. Validate each handoff effect independently. Individual HLE contracts, graphics integration and the production process model still require evidence and validation.
+**Boot decision approved on 2026-12-12.** Use selective PIF HLE for the IPL1/IPL2 handoff, then execute the unmodified cartridge IPL3 by AOT on the same machine. Validate each handoff effect independently. Individual HLE contracts and graphics integration still require evidence and validation.
 
 **RSP decision approved on 2026-12-12.** Translate original microcode offline for both boot and subsequent cartridge tasks. Identify loads by content, verify bytes at execution and share SP memory, DMA and interrupts with the CPU. Validate each instruction subset and task outcome separately. Renderer integrations still need validation.
 
@@ -19,6 +19,8 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 **Storage decision approved on 2026-12-12.** Use persistent 32 KiB SRAM on [PI domain 2](https://n64.readthedocs.io/), with DMA, interrupts and one atomic raw save per normalized ROM SHA-256. Isolate tests from personal saves. The local CZLE revision 2 image matches the MD5 and both CRCs of the [documented SRAM board](https://github.com/mupen64plus/mupen64plus-core/blob/eb403312affbf1e17ad3338367e9a998b2dc90a0/data/mupen64plus.ini#L8305-L8310). This is hardware metadata only. Unidentified boards remain unsupported. New diagnostic media start zeroed and only the guest creates save records.
 
 **Original GPU decision approved on 2026-12-12.** Integrate [paraLLEl-RDP](https://github.com/Themaister/parallel-rdp/tree/1cecd042b2619bc505c12bfdc713808386f2b54d) with its pinned [Granite](https://github.com/Themaister/Granite/tree/cf71dee71fb00110749a9a3fcbd87b0297e49b6a) dependency subject to source, license and technical verification. Check RDRAM alignment and byte order, command range ownership, CPU and GPU synchronization, interrupt delivery and VI scanout before claiming output. RT64 remains a candidate for Native.
+
+**Session supervision approved on 2026-12-19.** Follow [x360-native at f0a36fc](https://github.com/fabegalo/x360-native/blob/f0a36fc/docs/architecture.md) on all six targets. Management stays outside the supervised native cartridge process. The supervisor verifies the prepared executable and handles termination and recovery. A crash or timeout ends the attempt. Reset is an event inside the console, and return to management is a host action. The N64 has no dashboard.
 
 **Interactive session approved on 2026-12-12.** Use SDL for the cross-platform host adapter. Keep the translated CPU, RSP, RDP, memory and devices in one process and one machine state. Present verified VI output, submit original AI stereo samples and sample keyboard and gamepad input into the existing SI ports. Closing the window ends the session. SDL owns host devices and supplies no guest hardware implementation.
 
@@ -36,7 +38,7 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 | 4. Compatibility runtime + HLE | One logical machine owns registers, CP0, TLB, exceptions, caches, RDRAM, MMIO, event timing, DMA, interrupts, tasks, storage, input and audio. Original code and any approved HLE must observe the same state. |
 | 5. Original GPU / Native GPU | Share RSP tasks, RDP command effects, memory, VI and synchronization. Original targets fidelity. Native may enhance resolution, aspect ratio and presentation where verified. Neither may skip effects, alter simulation speed or fork saves. |
 | 6. Original system and games | Power on, initialize hardware, boot the user cartridge, run, reset or power off. No synthetic console UI. Leave 64DD for a later extension. |
-| 7. Session supervisor / host adapters | The diagnostic runner selects the host compiler and limits native runs. Future supervision owns startup, settings, process lifetime, reset requests, recovery and host return to management. The process boundary needs approval and supplies no security guarantee. |
+| 7. Session supervisor / host adapters | The diagnostic runner selects the host compiler and limits native runs. Future supervision owns startup, settings, process lifetime, reset requests, recovery and host return to management. Process separation supplies no security guarantee. |
 
 ### What the catalog establishes
 
@@ -48,7 +50,7 @@ Each `<canonical SHA-256>/<record SHA-256>.json` holds the source identity and a
 
 1. **Offline compiler.** The MIT N64Recomp offline target lowers verified scalar spans. Project code handles transfers, delay slots and guarded operations. The original BSD homebrew in `tests/homebrew/` uses its own assembled MIPS III code. Its optional ELF checks entry and text bytes. The tool derives its own symbols from the image without per-game configuration.
 2. **Runtime and boot.** The independent BSD runtime starts at a diagnostic application entry or the original IPL3. Selective HLE requires evidence for every observable effect. N64ModernRuntime provides behavioral comparisons for service contracts such as task submission and VI events. Its GPL implementation stays separate.
-3. **RSP and RDP.** Original RSP task code produces the command stream. The Original renderer must observe the same memory and command order as a future Native path. Never acknowledge unconsumed work as completed. Task interception and the production process model remain open.
+3. **RSP and RDP.** Original RSP task code produces the command stream. The Original renderer must observe the same memory and command order as a future Native path. Never acknowledge unconsumed work as completed. Task interception remains open.
 
 The diagnostic uses the [SP DMA registers](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp/io.cpp) and [AI FIFO behavior](https://github.com/ares-emulator/ares/blob/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/ai/ai.cpp) as behavioral references. It counts stereo pairs and hashes guest PCM before any host processing. The NTSC clocks currently advance with retired CPU instructions. Cycle accuracy and audio playback remain unverified.
 
