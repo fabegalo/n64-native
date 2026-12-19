@@ -63,7 +63,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: |
-          call scripts\devshell.cmd cmake --preset release || exit /b 1
+          python scripts\bootstrap_aot.py --runtime-header || exit /b 1
+          call scripts\devshell.cmd cmake --preset release -DN64_TEST_RUNTIME=ON || exit /b 1
           call scripts\devshell.cmd cmake --build --preset release || exit /b 1
           ctest --preset release || exit /b 1
           call scripts\devshell.cmd python scripts\package.py %PLATFORM% || exit /b 1
@@ -77,7 +78,8 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          cmake --preset release
+          python3 scripts/bootstrap_aot.py --runtime-header
+          cmake --preset release -DN64_TEST_RUNTIME=ON
           cmake --build --preset release
           ctest --preset release
           python3 scripts/package.py "$PLATFORM"

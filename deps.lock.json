@@ -29,7 +29,19 @@
       "sha256": "d3c2d6bd2ee725cde7ca64c27c803b9fbb72b9c715aaa5049cfe9241a637c830",
       "license": "MIT",
       "license_file": "LICENSE",
-      "license_sha256": "d439b523a90a07f87182b0cf8fab9b09e385642f9f573b7ae67306d3fb68af88"
+      "license_sha256": "d439b523a90a07f87182b0cf8fab9b09e385642f9f573b7ae67306d3fb68af88",
+      "patches": [
+        {
+          "path": "patches/n64recomp-msvc-multiply.patch",
+          "sha256": "16bd8bcd09820e58e51e87012fc637a0a8274b3fd87068a50c8bed75ced6ec46",
+          "files": {
+            "include/recomp.h": {
+              "before": "190dd64184df17e3f24a78b761cda8bbfe639f9106d0d98ecc760ee84fe0616a",
+              "after": "ffaafae2b8296bb636e1e89aaa50eb6658043965bb4b17b6bbbcaa05609ba7fd"
+            }
+          }
+        }
+      ]
     },
     {
       "project": "serge1/ELFIO",

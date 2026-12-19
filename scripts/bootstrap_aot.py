@@ -1,4 +1,5 @@
 """Materialize the locked offline compiler. No global installation or live recompiler build."""
+import argparse
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -113,8 +114,16 @@ def compiler_identity():
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runtime-header", action="store_true",
+                        help="verify and prepare only the runtime ABI header and license")
+    args = parser.parse_args()
     sources = json.loads(LOCK.read_bytes())["n64recomp_sources"]
     validate_sources(sources)
+    if args.runtime_header:
+        files = {"include/recomp.h", sources[0]["license_file"]}
+        materialize(sources[0], include=lambda path: path.as_posix() in files)
+        return
     for spec in sources:
         materialize(spec)
     subprocess.run(["cmake", "-S", SOURCE, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",

@@ -981,8 +981,20 @@ void field_lines() {
     }
 }
 
+static void multiply_halves() {
+    int64_t lo, hi;
+    DMULT(INT64_MIN, -1, &lo, &hi);
+    if (lo != INT64_MIN || hi != 0) throw std::runtime_error("DMULT minimum");
+    DMULT(INT64_MIN, 3, &lo, &hi);
+    if (lo != INT64_MIN || hi != -2) throw std::runtime_error("DMULT sign");
+    uint64_t ulo, uhi;
+    DMULTU(UINT64_MAX, UINT64_MAX, &ulo, &uhi);
+    if (ulo != 1 || uhi != UINT64_MAX - 1) throw std::runtime_error("DMULTU carry");
+}
+
 int main() {
     try {
+        multiply_halves();
         eeprom_packets();
         field_lines();
         {

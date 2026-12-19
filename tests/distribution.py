@@ -36,10 +36,12 @@ class Distribution(unittest.TestCase):
 
     def test_lock(self):
         validate_lock()
-        lock = json.loads((ROOT/"deps.lock.json").read_bytes())
-        lock["original_gpu_sources"][0]["patches"][0]["sha256"] = "0"*64
-        with patch("package.json.loads", return_value=lock), self.assertRaisesRegex(ValueError, "Invalid GPU patch"):
-            validate_lock()
+        for group in ("original_gpu_sources", "n64recomp_sources"):
+            lock = json.loads((ROOT/"deps.lock.json").read_bytes())
+            lock[group][0]["patches"][0]["sha256"] = "0"*64
+            with self.subTest(group=group), patch("package.json.loads", return_value=lock), \
+                    self.assertRaisesRegex(ValueError, "Invalid source patch"):
+                validate_lock()
 
     @patch("package.subprocess.check_output")
     def test_linux_system_libraries(self, readelf):

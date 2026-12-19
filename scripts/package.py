@@ -39,12 +39,12 @@ def validate_lock(online=False):
     require(lock["schema_version"] == 1 and lock["dependencies"] == [] and lock["patches"] == [],
             "Unreviewed runtime dependency or patch")
     registered = {ROOT/"patches"/".gitattributes"}
-    for source in lock["original_gpu_sources"]:
+    for source in lock["n64recomp_sources"] + lock["original_gpu_sources"]:
         for patch in source.get("patches", []):
             path = ROOT/patch["path"]
             require(path.parent == ROOT/"patches" and path.suffix == ".patch" and path not in registered
                     and not path.is_symlink() and path.is_file() and digest(path.read_bytes()) == patch["sha256"],
-                    "Invalid GPU patch")
+                    "Invalid source patch")
             registered.add(path)
     for folder, allowed in (("external", {ROOT/"external"/".gitignore"}), ("patches", registered)):
         require(set((ROOT / folder).iterdir()) == allowed,
