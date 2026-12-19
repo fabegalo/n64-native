@@ -20,7 +20,8 @@ O objetivo é oferecer um único processo de recompilação antecipada (AOT) par
 | Alvo | Evidência |
 |---|---|
 | Windows x64 | CLI em Release, testes de instalação limpa e diagnósticos AOT sem interface gráfica. |
-| Windows ARM64, Linux x64/ARM64, macOS Intel/Apple Silicon | Alvos nativos do CI. Consulte a [execução da revisão desejada](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) para saber quais builds e testes passaram. |
+| Linux x64 | CLI em Release, AOT sem janela e Vulkan por software testados no Ubuntu via WSL. |
+| Windows ARM64, Linux ARM64, macOS Intel/Apple Silicon | Alvos nativos do CI. Consulte a [execução da revisão desejada](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) para saber quais builds e testes passaram. |
 | Steam Deck | Alvo Linux x64. Nenhuma sessão verificada no aparelho. |
 
 O [estado do projeto](STATUS.md) separa compilação, testes automatizados, operação interativa, qualificação para distribuição e gameplay. Ainda não há evidências de compatibilidade comercial ou desempenho em jogos.
@@ -65,7 +66,9 @@ n64-native list .local/catalog
 
 O inspetor reconhece as assinaturas padrão Z64, V64 e N64 independentemente da extensão. Aceita arquivos comuns de 64 bytes a 256 MiB, em palavras completas de quatro bytes. Esse limite de inspeção permite cabeçalhos sintéticos. Ele não comprova que o cartucho inicializa. Caracteres fora do ASCII exibível viram `?`. Códigos de país desconhecidos mantêm o valor numérico. Arquivos compactados, verificação de CRC, identificação do CIC, detecção de save, mapas completos de código e descoberta automática de dependências ficam para etapas futuras.
 
-## Como testar a recompilação offline no Windows x64
+## Como testar a recompilação offline
+
+No Linux x64, use uma cópia de trabalho separada e a compilação Release acima. Execute `python3 scripts/bootstrap_aot.py` e depois `python3 tests/native_aot.py Native.test_homebrew Native.test_sram_dma_and_restart Native.test_eeprom_dma_and_restart`. Nos comandos do Windows abaixo, substitua `.\scripts\devshell.cmd python` por `python3` no Linux. Mantenha as pastas de compilação e os recibos do compilador separados por sistema.
 
 Após a compilação em Release, execute os comandos na raiz do projeto. O primeiro baixa e verifica as fontes nas revisões fixadas e compila o N64Recomp localmente. O segundo executa o homebrew original e confere cada byte do framebuffer.
 
@@ -87,6 +90,8 @@ O código de saída 3 indica o limite encontrado. Um breakpoint retorna 0 e exig
 
 No Windows x64, este teste requer o `glslc` do Vulkan SDK 1.4.363.0 com o hash registrado e uma GPU Vulkan com importação direta da memória do computador. Após preparar o compilador AOT, compile a biblioteca local do paraLLEl-RDP e execute os testes de hardware. O diagnóstico roda sem janela e informa separadamente os comandos gráficos, as sincronizações completas e as leituras de vídeo da VI.
 
+O Linux x64 também exige importação direta da memória pelo Vulkan. Gere `.local/aot/gpu/shaders/slangmosh.hpp` com o procedimento do Windows abaixo e coloque apenas esse arquivo no mesmo caminho relativo no Linux. Execute `python3 scripts/bootstrap_gpu.py` para verificar o SHA-256 registrado e compilar o renderizador Linux. Teste com `cmake --build --preset release --target n64-rdp-test` e `./.local/build/release/n64-rdp-test`.
+
 ```powershell
 .\scripts\devshell.cmd python scripts/bootstrap_gpu.py
 .\scripts\devshell.cmd cmake --build --preset release --target n64-vulkan-memory n64-rdp-test
@@ -102,7 +107,7 @@ Cartuchos com SRAM de 32 KiB confirmada usam arquivos brutos em `.local/saves/<s
 
 ### Sessão interativa
 
-Após preparar o compilador AOT e o Original GPU, compile o adaptador SDL fixado com `scripts/devshell.cmd python scripts/bootstrap_session.py`. Execute `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "caminho/para/pif.bin" --original-gpu --play`. A integração atual do Original GPU atende ao Windows x64. A sessão para explicitamente diante de código ainda não preparado ou de hardware não implementado.
+Após preparar o compilador AOT e o Original GPU, compile o adaptador SDL fixado com `scripts/devshell.cmd python scripts/bootstrap_session.py`. Execute `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "caminho/para/pif.bin" --original-gpu --play`. No Linux x64, use os mesmos scripts com `python3` após instalar os pré-requisitos de compilação do SDL para seu sistema de janelas e áudio. A sessão para explicitamente diante de código ainda não preparado ou de hardware não implementado.
 
 A janela apresenta a saída VI e o áudio estéreo da AI. Use as setas para o analógico, Z/X para A/B, Espaço para Z, Enter para Start, Q/E para L/R, WASD para o direcional e IJKL para os botões C. Controles SDL usam o analógico esquerdo, os botões inferior/esquerdo, o gatilho esquerdo, Start, os botões superiores, o direcional e o analógico direito. Fechar a janela encerra a sessão e preserva as escritas concluídas na SRAM e na EEPROM.
 

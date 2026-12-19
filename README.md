@@ -20,7 +20,8 @@ The goal is a shared ahead-of-time (AOT) pipeline for user-supplied software. An
 | Target | Evidence |
 |---|---|
 | Windows x64 | Release CLI, clean installation tests and headless AOT diagnostics. |
-| Windows ARM64, Linux x64/ARM64, macOS Intel/Apple Silicon | Native CI targets. Check the [exact run](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) for build and test results. |
+| Linux x64 | Release CLI, headless AOT and software Vulkan tests under Ubuntu on WSL. |
+| Windows ARM64, Linux ARM64, macOS Intel/Apple Silicon | Native CI targets. Check the [exact run](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) for build and test results. |
 | Steam Deck | Linux x64 target. No device session verified. |
 
 [Project status](STATUS.md) separates compilation, automated tests, interactive operation, distribution qualification and gameplay. No commercial compatibility or performance is claimed.
@@ -65,7 +66,9 @@ n64-native list .local/catalog
 
 The inspector recognizes standard Z64, V64 and N64 signatures regardless of extension. It accepts regular files from 64 bytes through 256 MiB in complete four-byte words. This inspection limit allows synthetic headers. It does not establish a valid boot image. Non-ASCII display bytes become `?`. Unknown country codes retain their numeric value. Archives, CRC verification, CIC identification, save detection, complete code maps and automatic dependency discovery remain open.
 
-## Try the offline compiler on Windows x64
+## Try the offline compiler
+
+On Linux x64, use a separate Linux checkout and the Release build above. Run `python3 scripts/bootstrap_aot.py` followed by `python3 tests/native_aot.py Native.test_homebrew Native.test_sram_dma_and_restart Native.test_eeprom_dma_and_restart`. For the Windows commands below, use `python3` in place of `.\scripts\devshell.cmd python` on Linux. Keep build directories and compiler receipts local to each host.
 
 After the Release build, run these from the checkout. The first command downloads and verifies pinned sources and builds N64Recomp locally. The second runs the original homebrew and checks every framebuffer byte.
 
@@ -95,6 +98,8 @@ On Windows x64, add `--checkpoints` to an offline `run --ipl3 --original-gpu --p
 
 Windows x64 currently requires the locked `glslc` from Vulkan SDK 1.4.363.0 and a Vulkan device with direct host memory import. After the offline compiler setup, build the local paraLLEl-RDP library and run the hardware checks. This path is headless. Graphics commands, completed full syncs and VI readbacks are reported separately.
 
+Linux x64 also requires direct Vulkan host memory import. Generate `.local/aot/gpu/shaders/slangmosh.hpp` with the Windows setup below and place just that file at the same relative path in the Linux checkout. Run `python3 scripts/bootstrap_gpu.py` to verify its pinned SHA-256 and build the Linux renderer. Test it with `cmake --build --preset release --target n64-rdp-test` and `./.local/build/release/n64-rdp-test`.
+
 ```powershell
 .\scripts\devshell.cmd python scripts/bootstrap_gpu.py
 .\scripts\devshell.cmd cmake --build --preset release --target n64-vulkan-memory n64-rdp-test
@@ -110,7 +115,7 @@ Verified 32 KiB SRAM boards use raw files under `.local/saves/<normalized-sha256
 
 ### Interactive session
 
-After both offline compiler and Original GPU setup, build the pinned SDL adapter with `scripts/devshell.cmd python scripts/bootstrap_session.py`. Then use `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path/to/pif.bin" --original-gpu --play`. The current Original GPU integration supports Windows x64. A session stops explicitly on unprepared code or unsupported hardware.
+After both offline compiler and Original GPU setup, build the pinned SDL adapter with `scripts/devshell.cmd python scripts/bootstrap_session.py`. Then use `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path/to/pif.bin" --original-gpu --play`. On Linux x64, run the same scripts with `python3` after installing the SDL build prerequisites for your window and audio systems. A session stops explicitly on unprepared code or unsupported hardware.
 
 The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM and EEPROM writes.
 

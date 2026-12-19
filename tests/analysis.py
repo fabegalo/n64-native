@@ -20,6 +20,7 @@ import overlays
 import rsp
 import emit
 import bootstrap_aot
+import bootstrap_gpu
 from checkpoint import Checkpoint
 from bootstrap_aot import LOCK, validate_sources
 
@@ -29,6 +30,21 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_portable_shader_header(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap_gpu, "GPU", Path(tmp)), \
+                patch.object(bootstrap_gpu, "WIN", False):
+            header = Path(tmp) / "shaders/slangmosh.hpp"
+            header.parent.mkdir()
+            lock = {"original_gpu_shader_header_sha256": hashlib.sha256(b"verified").hexdigest()}
+            with self.assertRaisesRegex(ValueError, "Missing or invalid"):
+                bootstrap_gpu.prepare_shaders(lock)
+            header.write_bytes(b"verified")
+            bootstrap_gpu.prepare_shaders(lock)
+            header.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Missing or invalid"):
+                bootstrap_gpu.prepare_shaders(lock)
+            self.assertEqual(header.read_bytes(), b"changed")
+
     def test_rsp_dot_contract(self):
         def word(fn, s=1, d=3):
             return (18 << 26) | (16 << 21) | (2 << 16) | (s << 11) | (d << 6) | fn

@@ -158,6 +158,7 @@
       "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
     }
   ],
+  "original_gpu_shader_header_sha256": "228be7b5c452483264ef64c03bed23bf85c4e01cdd9fd333042ffe62753cbbbd",
   "original_gpu_glslc": {
     "windows-x64": "644fe20877b3f54bc8ec7b421632db56f04555f3251bd053919d87e157ad856f"
   },

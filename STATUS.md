@@ -8,7 +8,8 @@ Windows x64 is the local reference. MSVC 19.52, CMake 3.31.6, Ninja 1.13.1 and P
 |---|---|---|---|---|
 | Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title, file selection and save creation | No | Scripted input only (CZLE, NFXE) |
 | Windows ARM64 | Planned, CI target | No | No | No |
-| Linux x64 / ARM64 | Planned, separate CI targets | No | No | No |
+| Linux x64 | Ubuntu WSL, Release CLI, AOT framebuffer, SRAM and EEPROM restart, llvmpipe RDP/VI and hidden SDL X11 resize | No | No | No |
+| Linux ARM64 | Planned, separate CI target | No | No | No |
 | macOS Intel / Apple Silicon | Planned, separate CI targets | No | No | No |
 | Steam Deck | Planned via Linux x64, no hardware check | No | No | No |
 
@@ -121,5 +122,7 @@ Windowed CZLE with inlined register retirement, word SP DMA and revised SSE2 mul
 In scans 4,800–5,400 the main thread alone previously used 13.03 and 12.84 CPU seconds for 10.03 console seconds.
 
 ## Next action
+
+On Ubuntu WSL, hidden SDL Vulkan presentation passed on X11 but timed out on Wayland. Check surface visibility and presentation before claiming interactive support. The NSME rev 0 CPU unit also exceeded the 600 s GCC 15.2 build limit. Windows and Linux matched at 1,000,000 retired instructions without graphics.
 
 Profile instruction dispatch inside the busiest RSP pages and CPU entry checks at matched host load. Verify unchanged exception and DMA boundaries before enabling any faster path. Repeat CZLE and NFXE with a physical controller, check audio at the output device and distinguish game renders from VI pixel noise. Reset, Turok 3, other revisions and platforms remain unverified.

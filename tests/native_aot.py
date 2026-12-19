@@ -1,4 +1,4 @@
-"""Windows x64 integration. Requires the Release CLI and the locked offline generator."""
+"""Native integration. Requires the Release CLI and the locked offline generator."""
 import hashlib
 import json
 import os
@@ -14,6 +14,7 @@ from homebrew.bands import TEXT, image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import aot
+import bootstrap_session
 import emit
 
 CAPTURE = "--save-frame" in sys.argv
@@ -105,7 +106,7 @@ class Native(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "compiler invoked"):
                 aot.native_unit(compiler, changed, unit, includes, [], 60)
 
-    @unittest.skipUnless(GPU, "requires the verified Original GPU")
+    @unittest.skipUnless(GPU and aot.WIN, "requires Windows checkpoint compression and Original GPU")
     def test_checkpoint_renderer_cache(self):
         from checkpoint import Checkpoint
         self.rom.write_bytes(image())
@@ -124,7 +125,7 @@ class Native(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Damaged native unit"):
                 aot.checkpoint_unit(compiler, spec, 120)
 
-    @unittest.skipUnless(GPU, "requires the verified Original GPU")
+    @unittest.skipUnless(GPU and aot.WIN, "requires Windows checkpoint compression and Original GPU")
     def test_checkpoint_gpu_chunks(self):
         from bootstrap_gpu import LIB
         from checkpoint import Checkpoint
@@ -147,6 +148,10 @@ class Native(unittest.TestCase):
         status, first = aot.probe("prepare", self.rom)
         self.assertEqual(status, 0)
         self.assertFalse(first["reused"])
+        if not aot.WIN:
+            # The C++ driver may be a symlink to a C driver (Clang).
+            receipt = json.loads((aot.CACHE / first["preparation"] / "receipt.json").read_bytes())
+            self.assertIn("c++", receipt["inputs"]["compiler"])
         status, result = aot.probe("run", self.rom)
         self.assertEqual(status, 0)
         self.assertTrue(result["reused"])
@@ -508,11 +513,14 @@ class Native(unittest.TestCase):
     @unittest.skipUnless(GPU, "requires --original-gpu and a Vulkan device")
     def test_texture_dependencies(self):
         from bootstrap_gpu import LIB
-        exe = self.rom.parent / "dependencies.exe"
-        subprocess.run(["cl.exe", *aot.FLAGS, "/DN64_ORIGINAL_GPU",
-                        "/I"+str(aot.ROOT/"src/runtime"), "/I"+str(aot.ROOT/"src/content"),
-                        "/I"+str(aot.SOURCE/"include"), aot.ROOT/"tests/runtime_variants.cpp",
-                        aot.ROOT/"src/runtime/machine.cpp", aot.CONTENT, LIB, "winmm.lib", f"/Fe{exe}"],
+        exe = self.rom.parent / ("dependencies.exe" if aot.WIN else "dependencies")
+        include = "/I" if aot.WIN else "-I"
+        output = ["winmm.lib", f"/Fe{exe}"] if aot.WIN else ["-ldl", "-o", exe]
+        subprocess.run(["cl.exe" if aot.WIN else "c++", *aot.FLAGS,
+                        ("/D" if aot.WIN else "-D") + "N64_ORIGINAL_GPU",
+                        include+str(aot.ROOT/"src/runtime"), include+str(aot.ROOT/"src/content"),
+                        include+str(aot.SOURCE/"include"), aot.ROOT/"tests/runtime_variants.cpp",
+                        aot.ROOT/"src/runtime/machine.cpp", aot.CONTENT, LIB, *output],
                        cwd=exe.parent, check=True, timeout=120)
         subprocess.run([exe], cwd=exe.parent, check=True, timeout=60)
 
@@ -573,7 +581,7 @@ class Native(unittest.TestCase):
         if after.get("deferred_scans"):
             self.assertEqual((plain["scan_write_waits"], after["scan_write_waits"]), (0, 1))
 
-    @unittest.skipUnless(GPU and (aot.ROOT / ".local/aot/sdl/session.json").is_file(),
+    @unittest.skipUnless(GPU and bootstrap_session.RECEIPT.is_file(),
                          "requires the locked SDL session and --original-gpu")
     def test_sdl_session_preserves_guest_result(self):
         self.boot_image(struct.pack(">2I", 0x2402002a, 13))
@@ -626,7 +634,7 @@ class Native(unittest.TestCase):
         code[0] = 0x3c080000
         self.execute("unsupported single underflow", *code)
 
-    @unittest.skipUnless(GPU and (aot.ROOT/".local/aot/sdl/session.json").is_file(),
+    @unittest.skipUnless(GPU and bootstrap_session.RECEIPT.is_file(),
                          "requires the locked SDL session and --original-gpu")
     def test_sdl_keeps_completed_sram_when_preparation_is_needed(self):
         words = [0x3c08a460, 0x24090400, 0xad090000, 0x3c090800, 0xad090004,
@@ -782,7 +790,7 @@ class Native(unittest.TestCase):
         third = json.loads((aot.CACHE/unseen["preparation"]/"receipt.json").read_bytes())
         self.assertEqual(third["objects"], receipt["objects"])
 
-    @unittest.skipUnless(GPU, "requires the verified Original GPU")
+    @unittest.skipUnless(GPU and aot.WIN, "requires Windows checkpoint compression and Original GPU")
     def test_checkpoint_across_overlay_discovery(self):
         self.check_overlays(True)
 

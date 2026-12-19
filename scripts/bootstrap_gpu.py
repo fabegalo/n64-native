@@ -1,9 +1,11 @@
 """Build the locked, optional Original GPU library for local AOT diagnostics."""
+import hashlib
 import itertools
 import json
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -11,8 +13,9 @@ from bootstrap_aot import LOCK, ROOT, TOOLS, materialize, sha
 
 GPU = TOOLS / "gpu"
 BUILD = ROOT / ".local/build/release"
-LIB = BUILD / "n64-rdp.lib"
-RECEIPT = GPU / "renderer.json"
+WIN = sys.platform == "win32"
+LIB = BUILD / ("n64-rdp.lib" if WIN else "libn64-rdp.a")
+RECEIPT = GPU / "renderer.json" if WIN else BUILD / "renderer.json"
 PROJECTS = {"Themaister/parallel-rdp": "MIT", "Themaister/Granite": "MIT", "zeux/volk": "MIT",
             "KhronosGroup/Vulkan-Headers": "Apache-2.0", "KhronosGroup/SPIRV-Cross": "Apache-2.0"}
 
@@ -74,11 +77,35 @@ def identity():
     return dict(inputs={p: sha(ROOT / p) for p in files}, library=sha(LIB), shaders=sha(GPU / "shaders/slangmosh.hpp"))
 
 
-def main():
-    lock = json.loads(LOCK.read_bytes())
+def prepare_shaders(lock):
+    header = GPU / "shaders/slangmosh.hpp"
+    expected = lock["original_gpu_shader_header_sha256"]
+    if header.is_symlink() or header.parent.is_symlink():
+        raise ValueError("Invalid Original GPU shader path")
+    if not WIN:
+        # SPIR-V is shared across hosts. Only accept the exact output of
+        # the pinned compiler, never an arbitrary host shader toolchain.
+        if not header.is_file() or sha(header) != expected:
+            raise ValueError(f"Missing or invalid {header}. Generate it with the locked Windows shader compiler")
+        return
     glslc = shutil.which("glslc.exe")
     if not glslc or sha(Path(glslc)) != lock["original_gpu_glslc"]["windows-x64"]:
         raise ValueError("Expected the locked Windows x64 glslc from Vulkan SDK 1.4.363.0")
+    data = shaders(glslc).encode("ascii")
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError("Unexpected Original GPU shader output")
+    header.parent.mkdir(exist_ok=True)
+    if not header.exists() or header.read_bytes() != data:
+        with tempfile.TemporaryDirectory(dir=GPU) as temp:
+            staged = Path(temp) / header.name
+            staged.write_bytes(data)
+            staged.replace(header)
+
+
+def main():
+    if not WIN and sys.platform != "linux":
+        raise ValueError("Original GPU build requires Windows or Linux")
+    lock = json.loads(LOCK.read_bytes())
     sources = lock["original_gpu_sources"]
     if [s["project"] for s in sources] != list(PROJECTS):
         raise ValueError("Unexpected Original GPU source set")
@@ -88,16 +115,9 @@ def main():
                 or not all(re.fullmatch("[0-9a-f]{64}", spec[k]) for k in ("sha256", "license_sha256"))):
             raise ValueError("Invalid Original GPU lock")
         materialize(spec, GPU / spec["project"].split("/")[1], needed)
-    header = GPU / "shaders/slangmosh.hpp"
-    header.parent.mkdir(exist_ok=True)
-    data = shaders(glslc).encode("ascii")
-    if not header.exists() or header.read_bytes() != data:
-        with tempfile.TemporaryDirectory(dir=GPU) as temp:
-            staged = Path(temp) / header.name
-            staged.write_bytes(data)
-            staged.replace(header)
-    subprocess.run(["cmake", "--preset", "release"], cwd=ROOT, check=True, timeout=120)
-    subprocess.run(["cmake", "--build", "--preset", "release", "--target", "n64-rdp", "--parallel", "4"],
+    prepare_shaders(lock)
+    subprocess.run(["cmake", "--preset", "release", "-B", BUILD], cwd=ROOT, check=True, timeout=120)
+    subprocess.run(["cmake", "--build", BUILD, "--target", "n64-rdp", "--parallel", "4"],
                    cwd=ROOT, check=True, timeout=600)
     RECEIPT.write_text(json.dumps(identity(), sort_keys=True), encoding="ascii")
     print(f"Verified Original GPU library {LIB}")

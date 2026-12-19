@@ -32,7 +32,7 @@ PIF = {
     "3a1d7f917ab310f583c1ce95b615e1497868c8e1650f11bb2b62b13ae45d2e8e": ("MPAL", 0x720),
 }
 FLAGS = (["/nologo", "/EHsc", "/MT", "/std:c++20", "/O2", "/DNDEBUG", "/bigobj"] if WIN else
-         ["-std=c++20", "-O2", "-DNDEBUG"])
+         ["-std=c++20", "-O2", "-DNDEBUG", "-pthread"])
 
 
 def pif_handoff(path):
@@ -88,7 +88,9 @@ def inputs(meta, original_gpu=False):
     compiler = shutil.which("cl.exe" if WIN else "c++")
     if not compiler:
         raise ValueError("No native compiler in PATH. Use scripts/devshell.cmd on Windows")
-    compiler = Path(compiler).resolve()
+    # Clang selects C++ linkage from argv[0]. Resolving c++ to clang
+    # silently drops the C++ standard library. sha() still reads the target.
+    compiler = Path(compiler).resolve() if WIN else Path(compiler).absolute()
     files = ("scripts/aot.py", "scripts/emit.py", "scripts/mips.py", "scripts/overlays.py", "scripts/sram.py", "src/runtime/probe.cpp",
              "scripts/rsp.py", "src/runtime/machine.hpp", "src/runtime/machine.cpp", "src/runtime/host.hpp", "src/runtime/rdram.hpp",
              "src/runtime/rsp.hpp", "src/runtime/si.hpp", "src/runtime/memory.hpp", "src/content/sha256.hpp")
@@ -113,7 +115,7 @@ def inputs(meta, original_gpu=False):
         spec["eeprom_size"] = sram.EEPROM_SIZE
     if original_gpu:
         from bootstrap_gpu import RECEIPT as gpu_receipt, identity
-        if not WIN or not gpu_receipt.is_file() or json.loads(gpu_receipt.read_bytes()) != identity():
+        if not gpu_receipt.is_file() or json.loads(gpu_receipt.read_bytes()) != identity():
             raise ValueError("Build the verified Original GPU with scripts/bootstrap_gpu.py first")
         spec["original_gpu"] = json.loads(gpu_receipt.read_bytes())
     return compiler, spec
@@ -257,7 +259,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         exe = stage / BINARY
         includes = [("/I" if WIN else "-I") + str(folder)
                     for folder in (work, SOURCE / "include", ROOT / "src/content", ROOT/"src/runtime")]
-        defines = ["/DN64_ORIGINAL_GPU"] if "original_gpu" in spec else []
+        defines = [("/D" if WIN else "-D") + "N64_ORIGINAL_GPU"] if "original_gpu" in spec else []
         timeout = 600 if spec.get("module_words") else 300 if spec.get("extra_words", 0) >= 24576 else 180
         def compile_unit(unit):
             return native_unit(compiler, spec, unit, includes, defines, timeout)
@@ -286,12 +288,15 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             cmd.append(("/D" if WIN else "-D") + f"N64_EEPROM_SIZE={spec['eeprom_size']}")
         if "original_gpu" in spec:
             from bootstrap_gpu import LIB
-            cmd += ["/DN64_ORIGINAL_GPU", LIB, "winmm.lib"]
+            cmd += [*defines, LIB, "winmm.lib" if WIN else "-ldl"]
         if "checkpoint" in spec:
             cmd.extend(["/DN64_CHECKPOINT", "cabinet.lib"])
         if "session" in spec:
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
-            cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
+            if WIN:
+                cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
+            else:
+                cmd += ["-DN64_SDL", "-I" + str(sdl/"include"), session_lib, "-lm", "-ldl"]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
         result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
@@ -860,6 +865,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         raise ValueError("--precompile-overlays requires prepare or run with --ipl3")
     if play and (not original_gpu or not ipl3 or steps is not None or save_scan or action == "analyze"):
         raise ValueError("--play requires --original-gpu --ipl3 and no diagnostic capture or step limit")
+    if not WIN and checkpoint:
+        raise ValueError("Checkpoint replay currently requires Windows compression")
     if pif and not ipl3:
         raise ValueError("--pif requires --ipl3")
     if steps is not None and (action != "run" or not ipl3 or type(steps) is not int or not 1 <= steps <= 800_000_000):
