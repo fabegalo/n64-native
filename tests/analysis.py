@@ -30,6 +30,22 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_resident_partition(self):
+        blocks = {pc: mips.Block(pc, [], pc) for pc in (12, 4, 0, 8)}
+        self.assertEqual(emit.resident_parts(blocks, {4}), {})
+        self.assertEqual(emit.resident_parts(blocks, {4}, budget=1),
+                         {0: 0, 4: 0, 8: 1, 12: 2})
+
+        header = '#include "funcs.h"\n'
+        a = "RECOMP_FUNC void span_a() {\n}\n"
+        b = "RECOMP_FUNC void span_b() {\n}\n"
+        owners = {"span_a": 1, "span_b": 0}
+        groups = emit.split_spans(header + a + b, owners, 2)
+        self.assertEqual(["".join(g) for g in groups], [header + b, header + a])
+        for invalid in (a, a + a, a + b + b.replace("span_b", "span_c")):
+            with self.assertRaisesRegex(ValueError, "N64Recomp span"):
+                emit.split_spans(header + invalid, owners, 2)
+
     def test_portable_shader_header(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap_gpu, "GPU", Path(tmp)), \
                 patch.object(bootstrap_gpu, "WIN", False):

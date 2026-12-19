@@ -264,12 +264,11 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
         def compile_unit(unit):
             return native_unit(compiler, spec, unit, includes, defines, timeout)
 
-        if spec.get("inventory"):
+        if spec.get("inventory") or any(unit.stem.startswith("resident_") for unit in units):
             from concurrent.futures import ThreadPoolExecutor
-            # Keep the large resident graph out of the parallel overlay build.
-            objects = [compile_unit(units[0])]
+            # Preserve link order while compiling independent CPU parts.
             with ThreadPoolExecutor(max_workers=4) as pool:
-                objects.extend(pool.map(compile_unit, units[1:]))
+                objects = list(pool.map(compile_unit, units))
         else:
             objects = list(map(compile_unit, units))
         objects.append(native_unit(compiler, spec, ROOT/"src/runtime/machine.cpp", includes, defines, timeout))
@@ -277,7 +276,7 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             # Link the instrumented adapter in place of its archive member.
             objects.append(checkpoint_unit(compiler, spec, timeout))
         link_inputs = objects
-        if WIN and spec.get("inventory"):
+        if WIN and (spec.get("inventory") or sum(len(str(obj))+3 for obj in objects) > 24000):
             # A complete inventory can exceed CreateProcess's command limit.
             (work/"objects.rsp").write_text("\n".join(f'"{obj}"' for obj in objects), encoding="utf-16")
             link_inputs = ["@objects.rsp"]

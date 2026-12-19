@@ -140,6 +140,19 @@ class Native(unittest.TestCase):
                        cwd=exe.parent, check=True, timeout=120)
         subprocess.run([exe], cwd=exe.parent, check=True, timeout=60)
 
+    def test_partitioned_homebrew(self):
+        self.rom.write_bytes(image())
+        partition = emit.resident_parts
+        with patch.object(emit, "resident_parts", lambda blocks, shared: partition(blocks, shared, 6)):
+            code, result = aot.probe("run", self.rom)
+        self.assertEqual(code, 0, result)
+        receipt = json.loads((aot.CACHE/result["preparation"]/"receipt.json").read_bytes())
+        # Dispatcher, RSP, machine and at least two resident parts.
+        self.assertGreaterEqual(len(receipt["objects"]), 5)
+        state = result["execution"]
+        self.assertEqual((state["reason"], state["retired"], state["stores"]),
+                         ("breakpoint", 922575, 76800))
+
     def test_homebrew(self):
         rom = image()
         self.rom.write_bytes(rom)

@@ -258,6 +258,37 @@ def generated_code(work, files, image, hooks, cache):
             publish_directory(stage, saved)
 
 
+def resident_parts(blocks, shared, budget=16384):
+    """Keep a branch and its independently reachable delay slot together."""
+    if sum(len(b.body) + 1 for b in blocks.values()) <= budget:
+        return {}
+    parts = {}
+    index = size = 0
+    for pc in sorted(blocks):
+        if size >= budget and pc not in shared:
+            index += 1
+            size = 0
+        parts[pc] = index
+        size += len(blocks[pc].body) + 1
+    return parts
+
+
+def split_spans(source, owners, count):
+    """Partition only complete definitions from the pinned generator."""
+    header, *functions = source.split("RECOMP_FUNC void ")
+    groups = [[header] for _ in range(count)]
+    seen = set()
+    for function in functions:
+        name = function.partition("(")[0]
+        if name not in owners or name in seen:
+            raise ValueError("Unexpected N64Recomp span")
+        seen.add(name)
+        groups[owners[name]].append("RECOMP_FUNC void " + function)
+    if len(seen) != len(owners):
+        raise ValueError("Missing N64Recomp span")
+    return groups
+
+
 def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, cart=b"", boot_flag=None,
              application=None, vectors=(), image=b"", modules=(), tasks=(), variants=(), tag="", cache=None,
              plans=None, relocations=None, app_mapping=None, pi_pages=(), raw_images=()):
@@ -282,6 +313,9 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         for start, length, digest in modules:
             protection.append(f'state.modules.push_back({{{start}u, {length}u, "{digest}"}});')
     shared = {b.slot.pc for b in blocks.values() if b.slot and b.slot.pc in blocks}
+    partition = resident_parts(blocks, shared) if not tag else {}
+    bodies = [[] for _ in range(max(partition.values(), default=-1) + 1)]
+    prototypes, owners = [], {}
     emitted = set()
     if mapping:
         va, offset, length = mapping
@@ -308,6 +342,8 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     def scalar_span(instructions):
         start = instructions[0].pc
         name = f"{tag}span_{start:08x}"
+        if partition and owners.setdefault(name, part) != part:
+            raise ValueError("Shared scalar span crosses CPU units")
         if start in emitted:
             if start not in shared or len(instructions) != 1:
                 raise ValueError("Unexpected overlapping scalar span")
@@ -500,7 +536,14 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     ranges = []
     for block in blocks.values():
         name = f"{tag}block_{block.start:08x}"
-        cases.append(f"static N64_NOINLINE uint32_t {name}(n64::Machine& state) {{")
+        signature = f"N64_NOINLINE uint32_t {name}(n64::Machine& state)"
+        if partition:
+            part = partition[block.start]
+            cases = bodies[part]
+            prototypes.append(signature + ";")
+        else:
+            signature = "static " + signature
+        cases.append(signature + " {")
         cases.append("recomp_context* ctx = &state; uint32_t next;")
         if block.body:
             ranges.append((block.start, block.end))
@@ -555,7 +598,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     if funcs[3]:
         symbols += section("application_alias", alias, len(data)+source, app_mapping[2], funcs[3])
     # The generator opens its next file as soon as it reaches the count.
-    # Keep every scalar span of this image in the checked translation unit.
+    # Validate the entire image before partitioning for the host compiler.
     per_file = sum(map(len, funcs)) + 1
     files = {"symbols.toml": symbols,
              "recomp.toml": '[input]\nrom_file_path="image.bin"\nsymbols_file_path="symbols.toml"\n'
@@ -568,7 +611,10 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
     generated_code(work, files, payload_image, len(hooks), cache)
     if not tag or origin is not None:
         generated = work / "generated/funcs_0.c"
-        generated.write_text(local_registers(generated.read_text(encoding="ascii")), encoding="ascii")
+        source_text = local_registers(generated.read_text(encoding="ascii"))
+        if not partition:
+            generated.write_text(source_text, encoding="ascii")
+            del source_text
     payload = data + imem
     def loaded(value):
         if origin is None:
@@ -610,14 +656,29 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                 *dispatch, *resume, '} }']
 
     core = work/"cpu.cpp"
-    core.write_text("\n".join(['#include "machine.hpp"', '#include "generated/funcs_0.c"', *cases,
+    chunks = []
+    if partition:
+        groups = split_spans(source_text, owners, len(bodies))
+        for i, (functions, body) in enumerate(zip(groups, bodies)):
+            # The .c include and funcs.h are both hashed by native_unit.
+            path = generated.parent/f"resident_{i}.c"
+            path.write_text("".join(functions), encoding="ascii")
+            unit = work/f"resident_{i}.cpp"
+            unit.write_text("\n".join(['#include "machine.hpp"', f'#include "generated/{path.name}"',
+                                       *body]), encoding="ascii")
+            chunks.append(unit)
+        del groups, source_text, bodies, owners, partition
+        cases = prototypes
+    else:
+        cases.insert(0, '#include "generated/funcs_0.c"')
+    core.write_text("\n".join(['#include "machine.hpp"', *cases,
                     'uint32_t cpu_dispatch(n64::Machine& state, uint32_t next) {',
                     *dispatch, *resume, '} }']), encoding="ascii")
     # A newly observed CPU overlay does not change the RSP program.
     rsp = work/"rsp.cpp"
     rsp.write_text("\n".join(['#include "machine.hpp"', *generate_rsp(rsp_words or {}, tasks)]),
                    encoding="ascii")
-    units = [core, rsp]
+    units = [core, rsp, *chunks]
     declarations = ['uint32_t cpu_dispatch(n64::Machine&, uint32_t);']
     select, catalog, recover = [], [], []
     if pi_pages:
