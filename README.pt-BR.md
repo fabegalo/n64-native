@@ -1,42 +1,30 @@
-<div align="center">
-  <img src="docs/assets/n64-native-banner.webp" alt="Arte conceitual de software de cartucho do Nintendo 64 transformado em código nativo; não é uma captura de jogo" width="100%" />
-
 # n64-native
 
-**Uma plataforma de pesquisa aberta para executar software original do Nintendo 64 por recompilação estática de MIPS.**
+[English](README.md) · [Tutorial](https://fabegalo.github.io/native-projects/pt-br/tutorials/#n64-native)
 
-[English](README.md) · [Português (Brasil)](README.pt-BR.md) · [Arquitetura](docs/architecture.md) · [Como contribuir](CONTRIBUTING.md)
+O n64-native recompila o código MIPS de cartuchos de Nintendo 64 para executar o software original no PC.
 
-</div>
+<p align="center">
+  <img src="docs/assets/super-mario-64.png" width="640" alt="Mario na tela de abertura de Super Mario 64" />
+  <br />
+  <sub>Super Mario 64 em execução no Windows x64. Saída de vídeo de 640 × 240 capturada após 800 milhões de instruções da CPU.</sub>
+</p>
 
-> **Experimental.** A CLI identifica e cataloga cartuchos. Uma ferramenta de diagnóstico sem janela de vídeo executa trechos de código do VR4300 e do RSP, inclusive a inicialização do cartucho e as primeiras tarefas do jogo. Entradas roteirizadas chegam à jogabilidade em Ocarina of Time e Star Fox 64; jogar com um controle físico ainda não foi demonstrado. Não há release pública.
+## O que já funciona
 
-## O que é o n64-native?
-
-O objetivo é oferecer um único processo de recompilação antecipada (AOT) para software fornecido pelo usuário. A proposta é analisar código e dados do VR4300, compilar funções verificadas para o computador e executá-las com um runtime de compatibilidade compartilhado. O projeto segue o [x360-native](https://github.com/fabegalo/x360-native) e o ciclo de vida dos consoles de cartucho da família. Cada título novo deve exercitar a mesma implementação.
-
-## Estado atual
-
-| Alvo | Evidência |
-|---|---|
-| Windows x64 | CLI em Release, testes de instalação limpa e diagnósticos AOT sem interface gráfica. |
-| Linux x64 | CLI em Release, AOT sem janela e Vulkan por software testados no Ubuntu via WSL. |
-| Windows ARM64, Linux ARM64, macOS Intel/Apple Silicon | Alvos nativos do CI. Consulte a [execução da revisão desejada](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) para saber quais builds e testes passaram. |
-| Steam Deck | Alvo Linux x64. Nenhuma sessão verificada no aparelho. |
-
-O [estado do projeto](STATUS.md) separa compilação, testes automatizados, operação interativa, qualificação para distribuição e gameplay. Ainda não há evidências de compatibilidade comercial ou desempenho em jogos.
+A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local. A execução usa o recompilador offline e o ambiente nativo. No Windows x64, comandos programados de controle chegaram a trechos jogáveis de *Ocarina of Time* e *Star Fox 64*. Ainda falta validar o uso de controle físico e o desempenho sustentado em tempo real. Veja os [resultados por jogo e plataforma](STATUS.md).
 
 ## Compilar a partir do código-fonte
 
-Use um clone com o histórico Git completo, CMake 3.25 ou superior, Ninja, Python 3.9 ou superior e um compilador C++20. O versionamento, os testes e o empacotamento só usam a biblioteca padrão do Python. A CLI não depende de bibliotecas externas de runtime. As referências auditadas não estão incluídas.
+Use um clone Git completo, CMake 3.25 ou superior, Ninja, Python 3.9 ou superior e um compilador C++20. Substitua `game.z64` por uma imagem de cartucho autorizada nos formatos Z64, V64 ou N64.
 
-**Windows** com Visual Studio C++ Build Tools e Windows SDK, no PowerShell a partir da raiz do repositório
+**Windows** · Use o PowerShell com o Visual Studio C++ Build Tools e o Windows SDK instalados.
 
 ```powershell
 .\scripts\devshell.cmd cmake --preset release
 .\scripts\devshell.cmd cmake --build --preset release
 ctest --preset release
-.\.local\build\release\n64-native.exe --version
+.\.local\build\release\n64-native.exe inspect game.z64
 ```
 
 **Linux ou macOS** com GCC ou Clang recente
@@ -45,28 +33,17 @@ ctest --preset release
 cmake --preset release
 cmake --build --preset release
 ctest --preset release
-./.local/build/release/n64-native --version
+./.local/build/release/n64-native inspect game.z64
 ```
 
-## Usar arquivos locais
+O comando `inspect` mostra o cabeçalho e a identificação do cartucho em JSON. Use `import game.z64 .local/catalog` com o mesmo executável para catalogar o arquivo e `list .local/catalog` para consultar os registros. Mantenha a pasta privada porque o catálogo guarda caminhos absolutos. O arquivo do cartucho permanece em modo de leitura.
 
-Execute o binário acima com os argumentos a seguir. Substitua `game.z64` pelo caminho de um arquivo que você tem autorização para usar.
+## Executar um cartucho
 
-```text
-n64-native inspect game.z64
-n64-native import game.z64 .local/catalog
-n64-native list .local/catalog
-```
+Comece pelo recompilador offline. Para abrir uma janela interativa, prepare o renderizador Vulkan da Original GPU e depois o adaptador SDL. Use seus próprios arquivos de cartucho e PIF. Mantenha os saves e o cache de código nativo em `.local/` privados.
 
-- `inspect` imprime um JSON com ordem dos bytes, tamanho, título, código do jogo, byte de país, região, revisão, endereço de entrada, CRCs declarados e dois hashes SHA-256. `source_sha256` identifica o arquivo. `sha256` identifica a imagem normalizada em big-endian.
-- `import` mostra as mesmas informações e grava um pequeno registro JSON com o caminho absoluto. Mantenha o catálogo privado. O original só é lido e nenhuma cópia da ROM é gravada.
-- `list` verifica a integridade dos registros e exibe cada identidade normalizada uma vez. O catálogo preserva caminhos históricos. Inspecione novamente o arquivo antes de confiar no conteúdo atual. O código de saída é 0 em caso de sucesso, 1 para erros de entrada ou armazenamento e 2 para uso incorreto.
-
-### Compatibilidade e limites
-
-O inspetor reconhece as assinaturas padrão Z64, V64 e N64 independentemente da extensão. Aceita arquivos comuns de 64 bytes a 256 MiB, em palavras completas de quatro bytes. Esse limite de inspeção permite cabeçalhos sintéticos. Ele não comprova que o cartucho inicializa. Caracteres fora do ASCII exibível viram `?`. Códigos de país desconhecidos mantêm o valor numérico. Arquivos compactados, verificação de CRC, identificação do CIC, detecção de save, mapas completos de código e descoberta automática de dependências ficam para etapas futuras.
-
-## Como testar a recompilação offline
+<details>
+<summary>Preparação do compilador, opções de inicialização e diagnóstico</summary>
 
 No Linux x64, use uma cópia de trabalho separada e a compilação Release acima. Execute `python3 scripts/bootstrap_aot.py` e depois `python3 tests/native_aot.py Native.test_homebrew Native.test_sram_dma_and_restart Native.test_eeprom_dma_and_restart`. Nos comandos do Windows abaixo, substitua `.\scripts\devshell.cmd python` por `python3` no Linux. Mantenha as pastas de compilação e os recibos do compilador separados por sistema.
 
@@ -86,7 +63,10 @@ Por padrão, o [diagnóstico](docs/architecture.md#preparation-experiment-and-fa
 
 O código de saída 3 indica o limite encontrado. Um breakpoint retorna 0 e exige conferir o resultado separadamente. Se aparecer `new_mapping_for_next_preparation`, a próxima execução pode compilar o código observado e recomeçar do início. `--passes` limita as tentativas automáticas a 1–64, com padrão 1. A primeira execução pode levar vários minutos. Use entradas confiáveis e mantenha `.local/aot/` privada. O cache contém traduções nativas e microcódigo observado.
 
-### Diagnóstico opcional com Original GPU
+</details>
+
+<details>
+<summary>Diagnóstico opcional com Original GPU</summary>
 
 No Windows x64, este teste requer o `glslc` do Vulkan SDK 1.4.363.0 com o hash registrado e uma GPU Vulkan com importação direta da memória do computador. Após preparar o compilador AOT, compile a biblioteca local do paraLLEl-RDP e execute os testes de hardware. O diagnóstico roda sem janela e informa separadamente os comandos gráficos, as sincronizações completas e as leituras de vídeo da VI.
 
@@ -105,14 +85,19 @@ Use `--steps` com `run --ipl3` para limitar o diagnóstico entre 1 e 800.000.000
 
 Cartuchos com SRAM de 32 KiB confirmada usam arquivos brutos em `.local/saves/<sha256-normalizado>.sra`. Uma memória nova começa zerada. Cartuchos com EEPROM de 4 Kbit confirmada usam arquivos `.eep` de 512 bytes, que começam apagados em `0xff`. O diagnóstico grava os dados escritos pelo jogo por substituição atômica ao fim da execução. Tentativas de descoberta que exigem outra compilação deixam o arquivo intacto. Cartuchos de armazenamento desconhecido param no acesso.
 
-### Sessão interativa
+</details>
+
+<details>
+<summary>Sessão interativa</summary>
 
 Após preparar o compilador AOT e o Original GPU, compile o adaptador SDL fixado com `scripts/devshell.cmd python scripts/bootstrap_session.py`. Execute `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "caminho/para/pif.bin" --original-gpu --play`. No Linux x64, use os mesmos scripts com `python3` após instalar os pré-requisitos de compilação do SDL para seu sistema de janelas e áudio. A sessão para explicitamente diante de código ainda não preparado ou de hardware não implementado.
 
 A janela apresenta a saída VI e o áudio estéreo da AI. Use as setas para o analógico, Z/X para A/B, Espaço para Z, Enter para Start, Q/E para L/R, WASD para o direcional e IJKL para os botões C. Controles SDL usam o analógico esquerdo, os botões inferior/esquerdo, o gatilho esquerdo, Start, os botões superiores, o direcional e o analógico direito. Fechar a janela encerra a sessão e preserva as escritas concluídas na SRAM e na EEPROM.
 
-## Contribuição e licença
+</details>
 
-Consulte [como contribuir](CONTRIBUTING.md), [segurança](SECURITY.md), [BSD-3-Clause](LICENSE) e [avisos de terceiros](THIRD_PARTY_NOTICES.md). Nunca envie conteúdo proprietário de jogos, firmware, chaves, saves ou código recompilado de jogos comerciais. Nintendo 64 é marca da Nintendo. O projeto é independente e não tem vínculo ou endosso da Nintendo.
+## Documentação e créditos
 
-Agradecimentos aos autores de N64Recomp, N64ModernRuntime, RT64, RecompFrontend, Turok 2 Recompiled, Zelda64Recomp, ares, Mupen64Plus, paraLLEl-RDP, paraLLEl-RSP, simple64 e libdragon. [Fontes e limitações da análise](docs/architecture.md#source-and-license-review).
+[Arquitetura](docs/architecture.md) · [Como contribuir](CONTRIBUTING.md) · [Segurança](SECURITY.md) · [Licença BSD-3-Clause](LICENSE) · [Avisos de terceiros](THIRD_PARTY_NOTICES.md)
+
+Agradecimentos aos autores de N64Recomp, N64ModernRuntime, RT64, RecompFrontend, Turok 2 Recompiled, Zelda64Recomp, ares, Mupen64Plus, paraLLEl-RDP, paraLLEl-RSP, simple64 e libdragon. [Fontes e limitações da análise](docs/architecture.md#source-and-license-review). Projeto independente, sem vínculo com a Nintendo.

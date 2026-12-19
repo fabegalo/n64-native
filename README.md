@@ -1,42 +1,30 @@
-<div align="center">
-  <img src="docs/assets/n64-native-banner.webp" alt="Concept art of Nintendo 64 cartridge software becoming native processor code; not a gameplay screenshot" width="100%" />
-
 # n64-native
 
-**An open research platform for running original Nintendo 64 software through static MIPS recompilation.**
+[Português (Brasil)](README.pt-BR.md) · [Setup guide](https://fabegalo.github.io/native-projects/tutorials/#n64-native)
 
-[English](README.md) · [Português (Brasil)](README.pt-BR.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md)
+n64-native recompiles MIPS code from Nintendo 64 cartridges to run the original software on a PC.
 
-</div>
+<p align="center">
+  <img src="docs/assets/super-mario-64.png" width="640" alt="Mario on the Super Mario 64 title screen" />
+  <br />
+  <sub>Super Mario 64 running on Windows x64. Raw 640 × 240 video interface output after 800 million CPU instructions.</sub>
+</p>
 
-> **Experimental.** The CLI identifies and catalogs cartridges. A separate headless tool runs a subset of VR4300 and RSP code, including cartridge boot and early game tasks. Scripted input reaches gameplay in Ocarina of Time and Star Fox 64; play with a physical controller remains unverified. There is no public release.
+## What runs today
 
-## What is n64-native?
-
-The goal is a shared ahead-of-time (AOT) pipeline for user-supplied software. Analyze VR4300 code and data, compile verified functions for the host and run them against a single compatibility runtime. The project follows [x360-native](https://github.com/fabegalo/x360-native) and the cartridge lifecycle of the native family. Each new title should exercise the same implementation.
-
-## Current status
-
-| Target | Evidence |
-|---|---|
-| Windows x64 | Release CLI, clean installation tests and headless AOT diagnostics. |
-| Linux x64 | Release CLI, headless AOT and software Vulkan tests under Ubuntu on WSL. |
-| Windows ARM64, Linux ARM64, macOS Intel/Apple Silicon | Native CI targets. Check the [exact run](https://github.com/fabegalo/n64-native/actions/workflows/ci.yml) for build and test results. |
-| Steam Deck | Linux x64 target. No device session verified. |
-
-[Project status](STATUS.md) separates compilation, automated tests, interactive operation, distribution qualification and gameplay. No commercial compatibility or performance is claimed.
+The command-line tool inspects cartridges and builds a local catalog. The offline compiler and runtime handle execution. On Windows x64, scripted controller input reached gameplay in *Ocarina of Time* and *Star Fox 64*. Physical controller play and consistent real-time performance remain unverified. See [results by title and platform](STATUS.md).
 
 ## Build from source
 
-Use a full Git checkout, CMake 3.25+, Ninja, Python 3.9+ and a C++20 compiler. Python uses only its standard library for versioning, tests and packaging. The CLI has no third-party runtime dependency. The audited references are not bundled.
+Start with a full Git checkout, CMake 3.25+, Ninja, Python 3.9+ and a C++20 compiler. Replace `game.z64` with an authorized local cartridge image in Z64, V64 or N64 format.
 
-**Windows** with Visual Studio C++ Build Tools and the Windows SDK, from PowerShell at the repository root
+**Windows** · Use PowerShell with Visual Studio C++ Build Tools and the Windows SDK installed.
 
 ```powershell
 .\scripts\devshell.cmd cmake --preset release
 .\scripts\devshell.cmd cmake --build --preset release
 ctest --preset release
-.\.local\build\release\n64-native.exe --version
+.\.local\build\release\n64-native.exe inspect game.z64
 ```
 
 **Linux or macOS** with a recent GCC or Clang
@@ -45,28 +33,17 @@ ctest --preset release
 cmake --preset release
 cmake --build --preset release
 ctest --preset release
-./.local/build/release/n64-native --version
+./.local/build/release/n64-native inspect game.z64
 ```
 
-## Use your own files
+`inspect` reports the cartridge header and file identity as JSON. Use `import game.z64 .local/catalog` with the same executable to catalog the file, then `list .local/catalog` to see the entries. Keep this folder private because the catalog records absolute paths. The cartridge stays read-only.
 
-Run the binary above with the following arguments. Replace `game.z64` with a file you are authorized to use.
+## Run a cartridge
 
-```text
-n64-native inspect game.z64
-n64-native import game.z64 .local/catalog
-n64-native list .local/catalog
-```
+Start with the offline compiler. For an interactive window, prepare the Original GPU Vulkan renderer and SDL adapter in that order. Use your own cartridge and PIF files. Keep the native code cache and saves under `.local/` private.
 
-- `inspect` prints JSON with byte order, size, title, game code, country byte, region, revision, entry address, declared CRC words and two SHA-256 digests. `source_sha256` identifies the file. `sha256` identifies the normalized big-endian image.
-- `import` prints the same information and stores a small JSON record with the absolute path. Keep that directory private. Originals stay read-only and no ROM copy is written.
-- `list` checks record integrity and prints each normalized identity once. Records retain historical paths. Reinspect before relying on the current source. Exit codes are 0 for success, 1 for input or storage errors and 2 for invalid usage.
-
-### Compatibility and limits
-
-The inspector recognizes standard Z64, V64 and N64 signatures regardless of extension. It accepts regular files from 64 bytes through 256 MiB in complete four-byte words. This inspection limit allows synthetic headers. It does not establish a valid boot image. Non-ASCII display bytes become `?`. Unknown country codes retain their numeric value. Archives, CRC verification, CIC identification, save detection, complete code maps and automatic dependency discovery remain open.
-
-## Try the offline compiler
+<details>
+<summary>Compiler setup, boot options and diagnostics</summary>
 
 On Linux x64, use a separate Linux checkout and the Release build above. Run `python3 scripts/bootstrap_aot.py` followed by `python3 tests/native_aot.py Native.test_homebrew Native.test_sram_dma_and_restart Native.test_eeprom_dma_and_restart`. For the Windows commands below, use `python3` in place of `.\scripts\devshell.cmd python` on Linux. Keep build directories and compiler receipts local to each host.
 
@@ -94,7 +71,10 @@ Add `--precompile-overlays` to both `prepare` and `run` with `--ipl3` to build t
 
 On Windows x64, add `--checkpoints` to an offline `run --ipl3 --original-gpu --passes 2` or longer discovery run to test restoring a verified CPU overlay boundary. This option keeps one temporary, same-build checkpoint and replays GPU commands with recorded memory dependencies. A restored final pass must match a full boot byte for byte. The Windows Compression API packs complete records in chunks of up to 24 MiB, with a 608 MiB limit on the compressed journal. The option is unavailable with `--play`.
 
-### Optional Original GPU diagnostic
+</details>
+
+<details>
+<summary>Optional Original GPU diagnostic</summary>
 
 Windows x64 currently requires the locked `glslc` from Vulkan SDK 1.4.363.0 and a Vulkan device with direct host memory import. After the offline compiler setup, build the local paraLLEl-RDP library and run the hardware checks. This path is headless. Graphics commands, completed full syncs and VI readbacks are reported separately.
 
@@ -113,14 +93,19 @@ Use `--steps` with `run --ipl3` to set a diagnostic limit of 1 to 800,000,000 in
 
 Verified 32 KiB SRAM boards use raw files under `.local/saves/<normalized-sha256>.sra`. A new board starts zeroed. Verified 4 Kbit EEPROM boards use 512-byte `.eep` files that start erased to `0xff`. The diagnostic publishes completed guest writes atomically after a terminal run. Offline discovery retries leave the file untouched. Unknown boards stop explicitly.
 
-### Interactive session
+</details>
+
+<details>
+<summary>Interactive session</summary>
 
 After both offline compiler and Original GPU setup, build the pinned SDL adapter with `scripts/devshell.cmd python scripts/bootstrap_session.py`. Then use `scripts/devshell.cmd python scripts/aot.py run game.z64 --ipl3 --pif "path/to/pif.bin" --original-gpu --play`. On Linux x64, run the same scripts with `python3` after installing the SDL build prerequisites for your window and audio systems. A session stops explicitly on unprepared code or unsupported hardware.
 
 The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM and EEPROM writes.
 
-## Contributing and license
+</details>
 
-See [contributing](CONTRIBUTING.md), [security](SECURITY.md), [BSD-3-Clause](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md). Never submit proprietary game data, firmware, keys, saves or translated commercial code. Nintendo 64 is a trademark of Nintendo. This independent project has no Nintendo affiliation or endorsement.
+## Documentation and credits
 
-Thanks to the authors of N64Recomp, N64ModernRuntime, RT64, RecompFrontend, Turok 2 Recompiled, Zelda64Recomp, ares, Mupen64Plus, paraLLEl-RDP, paraLLEl-RSP, simple64 and libdragon. [Source review and limitations](docs/architecture.md#source-and-license-review).
+[Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [BSD-3-Clause license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+Thanks to the authors of N64Recomp, N64ModernRuntime, RT64, RecompFrontend, Turok 2 Recompiled, Zelda64Recomp, ares, Mupen64Plus, paraLLEl-RDP, paraLLEl-RSP, simple64 and libdragon. [Source review and limitations](docs/architecture.md#source-and-license-review). This project is independent of Nintendo.
