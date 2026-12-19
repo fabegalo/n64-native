@@ -121,8 +121,14 @@ Windowed CZLE with inlined register retirement, word SP DMA and revised SSE2 mul
 
 In scans 4,800–5,400 the main thread alone previously used 13.03 and 12.84 CPU seconds for 10.03 console seconds.
 
+## Cross-platform validation · 2026-12-19
+
+[CI run 50517519673](https://github.com/fabegalo/n64-native/actions/runs/50517519673) at `2903f1b` verified Release CLI packages, clean installations, runtime tests, AOT framebuffer bytes and SRAM/EEPROM restart on Windows, Linux and macOS x64 and ARM64. The nine GPU, SDL and checkpoint cases omitted from Windows x64 CI passed separately on local Windows x64. The packages contain the CLI. Distribution qualification and gameplay remain open on all six targets.
+
+**NSME rev 0, headless Original GPU.** The working tree leading to `2903f1b` used the `0.20.3-dev` CLI, the verified NTSC PIF handoff, prior validated boot mappings and a fresh isolated EEPROM per limit. Windows x64 (MSVC, hardware Vulkan) and Ubuntu x64 WSL (Clang 21 as `c++`, llvmpipe) matched at 100 and 800 million CPU instructions. The latter reached 115,142,892 RSP instructions, 193,931 RDP commands, 154 FullSyncs and 317 VI scans. The final scan (`9ff6bde4…`), PCM (`39deadb2…`), EEPROM after 96 writes (`ed22a78d…`) and complete sorted JSON execution report (`ac85ffd7…`) matched. Both stopped at the instruction limit. Intermediate frames, controller input and real-time performance were not compared.
+
 ## Next action
 
-On Ubuntu WSL, hidden SDL Vulkan presentation passed on X11 but timed out on Wayland. Check surface visibility and presentation before claiming interactive support. The NSME rev 0 CPU unit also exceeded the 600 s GCC 15.2 build limit. Windows and Linux matched at 1,000,000 retired instructions without graphics.
+On Ubuntu WSL, hidden SDL Vulkan presentation passed on X11 but timed out on Wayland. Check surface visibility and presentation before claiming interactive support. Investigate large CPU compilation units on GCC 15.2, which exceeded the 600 s limit for NSME rev 0. Clang completed the same workload.
 
 Profile instruction dispatch inside the busiest RSP pages and CPU entry checks at matched host load. Verify unchanged exception and DMA boundaries before enabling any faster path. Repeat CZLE and NFXE with a physical controller, check audio at the output device and distinguish game renders from VI pixel noise. Reset, Turok 3, other revisions and platforms remain unverified.
