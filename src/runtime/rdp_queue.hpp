@@ -2,6 +2,7 @@
 
 #include "original_gpu.hpp"
 #include "memory.hpp"
+#include <algorithm>
 #include <bitset>
 #include <array>
 #include <stdexcept>
@@ -12,6 +13,9 @@ namespace n64 {
 struct RdpQueue {
     static constexpr unsigned page = 4096, capacity = 1u << 18;
     std::bitset<Memory::ram_size/page> reads, writes;
+    // Valid only while writes[i] is set. A later target on the same page
+    // can extend beyond the bytes checked for an earlier draw.
+    std::bitset<Memory::ram_size/page> partial;
     // Pages an unfinished VI scanout reads. Only writes to them must wait.
     std::bitset<Memory::ram_size/page> scanned;
     std::vector<uint32_t> pending;
@@ -26,22 +30,28 @@ struct RdpQueue {
 
     // Renderer::update_deduced_height clamps every primitive to scissor.yhi.
     // Reject wrapped or misaligned targets. Only merge writes without code
-    // side effects: each byte is `ready` or lacks only the `mark` bits that
-    // RDP output sets. A batch marks net changes, like one submission does,
+    // side effects. Optional bits are set or preserved by RDP output.
+    // A batch marks net changes, like one submission does,
     // so cold data rewritten with equal values stays unmarked.
     bool target(uint32_t address, unsigned length, std::span<const uint8_t> flags,
-                uint8_t ready, uint8_t mark) {
+                uint8_t ready, uint8_t optional) {
         if (!length || (address & 7) || length > Memory::ram_size ||
             address > Memory::ram_size-length) return false;
         const uint64_t all = 0x0101010101010101ull;
-        for (auto i = address/page; i <= (address+length-1)/page; ++i) {
+        // Keep page-wide hazards but inspect only the target's aligned
+        // beats. Executable bytes can precede the framebuffer on page zero.
+        const auto end = (address + length + 7u) & ~7u;
+        for (auto i = address/page; i <= (end-1)/page; ++i) {
             if (reads[i]) return false;
-            if (writes[i]) continue;
-            for (unsigned at = i*page; at < (i+1)*page; at += 8) {
+            if (writes[i] && !partial[i]) continue;
+            const auto first = std::max(address, i*page);
+            const auto last = std::min(end, (i+1)*page);
+            for (unsigned at = first; at < last; at += 8) {
                 uint64_t state;
                 std::memcpy(&state, flags.data()+at, 8);
-                if ((state | all*mark) != all*ready) return false;
+                if ((state | all*optional) != all*ready) return false;
             }
+            partial.set(i, last - first != page);
             writes.set(i);
         }
         return true;
@@ -78,7 +88,7 @@ struct RdpQueue {
     // Return the prefix that must retire now. A trailing upload can travel
     // with the next draw, even when this END also completed an earlier draw.
     size_t immediate(std::span<const uint32_t> words, std::span<const uint8_t> flags = {},
-                     uint8_t ready = 0, uint8_t mark = 0) {
+                     uint8_t ready = 0, uint8_t optional = 0) {
         const auto total = words.size();
         size_t fence = 0;
         bool load = false;
@@ -110,8 +120,8 @@ struct RdpQueue {
             } else if ((op >= 8 && op <= 15) || op == 0x24 || op == 0x25 || op == 0x36 || op == 0x29) {
                 if (op != 0x29 && !fence && ready && flags.size() >= Memory::ram_size &&
                     depth_bound && bytes >= 2 &&
-                    target(color, stride*height*bytes, flags, ready, mark) &&
-                    target(depth, stride*height*2, flags, ready, mark)) {
+                    target(color, stride*height*bytes, flags, ready, optional) &&
+                    target(depth, stride*height*2, flags, ready, optional)) {
                     words = words.subspan(count);
                     continue;
                 }

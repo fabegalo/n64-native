@@ -848,6 +848,27 @@ void texture_dependencies() {
                                0x24000000, 0, 0, 0, 0x3d10000f, 0x8000, 0x34000000, 15u << 14};
     if (q.immediate(mixed) != 8 || q.conflict(0x1000) || !q.conflict(0x8000))
         throw std::runtime_error("Wrong texture dependencies after draw");
+    {
+        n64::RdpQueue edges;
+        using M = n64::Machine;
+        std::array<uint8_t, 2 * n64::RdpQueue::page> flags;
+        flags.fill(M::present);
+        flags[0x3ff] |= M::code;
+        flags[0x1200] |= M::executed;
+        const auto accepts = [&](unsigned first, unsigned length) {
+            return edges.target(first, length, flags, M::present | M::written, M::written);
+        };
+        if (!accepts(0x400, 0xe00) || !edges.output(0) || !edges.output(0x1fff))
+            throw std::runtime_error("Partial target lost page hazards");
+        if (accepts(0x3f8, 8) || accepts(0x1000, 0x208) || accepts(0, 4096))
+            throw std::runtime_error("Expanded target reused a partial page check");
+        edges.writes.reset();
+        flags.fill(M::present);
+        if (!accepts(0, 4096)) throw std::runtime_error("Full target refused");
+        edges.writes.reset();
+        flags[0] |= M::code;
+        if (accepts(0, 8)) throw std::runtime_error("Fence retained page validation");
+    }
 #ifdef N64_ORIGINAL_GPU
     n64::Machine m;
     m.gpu = std::make_unique<n64::OriginalGpu>(m);
@@ -906,8 +927,24 @@ void texture_dependencies() {
     m.queue_dp(rect);
     if (!(m.flags[0x4000] & m.stale) || m.guest_byte(0x4000))
         throw std::runtime_error("GPU write missed AOT invalidation");
-    // Cold-boot bytes lack only the written mark and still batch. A batch
-    // marks net changes. Any other byte state keeps the fence.
+    // Reusing a former code page as a framebuffer must preserve the
+    // invalidation marker without serializing every subsequent primitive.
+    m.queue_dp(setup);
+    m.queue_dp(rect);
+    m.queue_dp(rect);
+    if (m.dp_queue.pending.size() != std::size(setup) + 4)
+        throw std::runtime_error("Reclaimed framebuffer forced a draw fence");
+    m.queue_dp(sync);
+    if (!m.dp_queue.pending.empty() || m.guest_byte(0x4000) != 0xf8 ||
+        m.flags[0x4000] != (m.present | m.written | m.stale))
+        throw std::runtime_error("FullSync lost reclaimed framebuffer state");
+    m.flags[0x4001] |= m.code;
+    m.queue_dp(rect);
+    if (!m.dp_queue.pending.empty() || !(m.flags[0x4001] & m.code))
+        throw std::runtime_error("Stale word masked a protected byte");
+    // Restore the zero high byte before testing cold-boot net changes.
+    m.queue_dp(overwrite);
+    m.queue_dp(rect);
     m.flush_dp();
     std::fill_n(m.flags.begin()+0x4000, 0x3000, uint8_t(m.present));
     m.queue_dp(setup);

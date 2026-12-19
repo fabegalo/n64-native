@@ -22,7 +22,11 @@ void n64::Machine::flush_dp() {
 void n64::Machine::queue_dp(std::span<const uint32_t> words) {
     if (dp_queue.pending.size()+words.size() > RdpQueue::capacity) flush_dp();
     while (!words.empty()) {
-        const auto prefix = dp_queue.immediate(words, flags, present | written, written);
+        // A reclaimed code word can still carry stale after its last code
+        // byte is gone. mark_byte preserves that bit and check_store has
+        // no code to invalidate. All other flags still require a fence.
+        constexpr uint8_t optional = written | stale;
+        const auto prefix = dp_queue.immediate(words, flags, present | optional, optional);
         if ((dp_queue.reads & dp_queue.writes).any()) {
             dp_queue.pending.insert(dp_queue.pending.end(), words.begin(), words.begin()+prefix);
             flush_dp();

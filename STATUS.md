@@ -127,6 +127,8 @@ In scans 4,800–5,400 the main thread alone previously used 13.03 and 12.84 CPU
 
 **NSME rev 0, headless Original GPU.** The working tree leading to `2903f1b` used the `0.20.3-dev` CLI, the verified NTSC PIF handoff, prior validated boot mappings and a fresh isolated EEPROM per limit. Windows x64 (MSVC, hardware Vulkan) and Ubuntu x64 WSL (Clang 21 as `c++`, llvmpipe) matched at 100 and 800 million CPU instructions. The latter reached 115,142,892 RSP instructions, 193,931 RDP commands, 154 FullSyncs and 317 VI scans. The final scan (`9ff6bde4…`), PCM (`39deadb2…`), EEPROM after 96 writes (`ed22a78d…`) and complete sorted JSON execution report (`ac85ffd7…`) matched. Both stopped at the instruction limit. Intermediate frames, controller input and real-time performance were not compared.
 
+On Windows x64, checking only the aligned framebuffer range for protected bytes and allowing preserved stale markers reduced NSME rev 0 RDP waits from 106,898 to 422. Ignoring stale markers alone left all 106,898 waits. Without profiling, the 800-million-instruction headless Vulkan run took 29.06 s at `d12981e` and 5.48 / 5.55 s with batching, excluding preparation. At 350, 600 and 800 million instructions only `rdp_changed_bytes` differed because it counts net changes per submission. PCM and EEPROM matched throughout these checks. Scan hashes matched at 350 and 800 million, with no scan hash at 600 million. Interactive speed remains unverified.
+
 ## Next action
 
 On Ubuntu WSL, hidden SDL Vulkan presentation passed on X11 but timed out on Wayland. Check surface visibility and presentation before claiming interactive support. Investigate large CPU compilation units on GCC 15.2, which exceeded the 600 s limit for NSME rev 0. Clang completed the same workload.
