@@ -604,6 +604,9 @@ class Native(unittest.TestCase):
             code, played = aot.probe("run", self.rom, ipl3=True, original_gpu=True, play=True)
         self.assertEqual(code, 0, played)
         self.assertEqual(played["execution"], baseline["execution"])
+        exe = aot.CACHE / played["preparation"] / aot.BINARY
+        invalid = subprocess.run([exe, "--steps", "1", "--play"], input=b"", timeout=10)
+        self.assertEqual(invalid.returncode, 2)  # Refuse before reading the ROM.
         self.assertNotEqual(played["preparation"], baseline["preparation"])
         self.assertEqual(played["execution"]["v0"], 42)
 
@@ -1007,9 +1010,9 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 0, state)
         self.assertEqual((state["v0"], state["pc"]), (42, "0x6004"))
 
-    def test_pi_delay_slot_across_pages(self):
+    def pi_delay_slot(self, branch, *following):
         # DMA two pages to PA 0x4000 and map them at VA 0x6000/0x7000.
-        # A branch at 0x6ffc executes 0x7000 before returning to 0x6008.
+        # The transfer at 0x6ffc may execute or annul the word at 0x7000.
         code = [0x40800000, 0x40802800, 0x24080007, 0x40881000, 0x40801800,
                 0x24092000, 0x40895000, 0x42000002, 0x24092430, 0x01200008, 0, 0,
                 0x3c08a460, 0x24094000, 0xad090000, 0x3c091000, 0x35292000, 0xad090004,
@@ -1018,12 +1021,40 @@ class Native(unittest.TestCase):
                 0x24096000, 0x40895000, 0x42000002, 0x01200008, 0]
         payload = struct.pack(f">{len(code)}I", *code).ljust(4096, bytes(1))
         first = struct.pack(">3I", 0x08001bff, 0, 13).ljust(4092, bytes(1))
-        second = struct.pack(">2I", 0x2402002a, 13).ljust(4096, bytes(1))
-        self.boot_image(payload + first + struct.pack(">I", 0x1000fc02) + second)
+        second = struct.pack(f">{len(following)}I", *following).ljust(4096, bytes(1))
+        self.boot_image(payload + first + struct.pack(">I", branch) + second)
         status, result = aot.run_passes("run", self.rom, ipl3=True, passes=8)
         state = result["execution"]
         self.assertEqual(status, 0, state)
-        self.assertEqual((state["v0"], state["pc"]), (42, "0x6008"))
+        return state.get("v0"), state["pc"]
+
+    def test_pi_delay_slot_across_pages(self):
+        self.assertEqual(self.pi_delay_slot(0x1000fc02, 0x2402002a, 13), (42, "0x6008"))
+
+    def test_pi_likely_annuls_break_across_pages(self):
+        # BNEL zero,zero annuls BREAK even after the second page is known.
+        self.assertEqual(self.pi_delay_slot(0x54000002, 13, 0x2402002a, 13), (42, "0x7008"))
+
+    def test_pi_likely_takes_break_across_pages(self):
+        # BEQL zero,zero must execute the very same BREAK in its delay slot.
+        self.assertEqual(self.pi_delay_slot(0x50000002, 13, 0x2402002a, 13), (None, "0x7000"))
+
+    def test_pi_slot_enters_application_alias(self):
+        # Map the PI destination at 0x2000 and the initial application's
+        # second physical page at 0x3000. Enter the alias before DMA.
+        setup = [0x40800000, 0x40802800, 0x24080107, 0x40881000, 0x24080047, 0x40881800,
+                 0x24092000, 0x40895000, 0x42000002, 0x24093004, 0x01200008, 0]
+        dma = [0x2402002a, 0x3c08a460, 0x24094000, 0xad090000, 0x3c091000, 0x35293000, 0xad090004,
+               0x24090fff, 0xad09000c, 0x8d0a0010, 0x314a0001, 0x1540fffd, 0,
+               0x24092000, 0x01200008, 0]
+        payload = struct.pack(">12I", *setup).ljust(0xc00, bytes(1)) + struct.pack(">16I", *dma)
+        # The last branch takes its ADDIU slot from the verified alias.
+        page = struct.pack(">3I", 0x08000bff, 0, 13).ljust(4092, bytes(1))
+        self.boot_image(payload.ljust(8192, bytes(1)) + page + struct.pack(">I", 0x1000fc02))
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=8)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["v0"], state["pc"]), (42, "0x2008"))
 
     def test_ipl3_mapped_application(self):
         # Keep the relocated boot stub and the application's TLB alias live

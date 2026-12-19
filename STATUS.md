@@ -131,6 +131,10 @@ On Windows x64, checking only the aligned framebuffer range for protected bytes 
 
 **Visible Windows x64 SDL Vulkan, WASAPI, isolated saves.** After `d465be5`, blank fields advance the presentation deadline. Between the first and 600th visible scans, NSME rev 0 had 37 blank fields and NFXE rev 1 had 14. NFXE and CZLE rev 2 took 10.246 and 10.012 seconds, matching guest time. NSME took 14.149 seconds for 10.631 guest seconds. Under 73–80% total CPU load, alternating NSME runs before/after the mapped fetch change took 13.31/13.19 then 12.03/12.97 seconds. No consistent speedup there. All three 600-scan guest reports matched their respective baselines, including PCM. Direct presentation did not capture pixels. No physical input or listening test.
 
+**PI boundary regression checks, Windows x64.** At `d37864d`, a BNEL not taken at the end of a PI page stopped on the next page's annulled BREAK. A separate branch missed its slot in the mapped application. Both synthetic programs now reach their expected breakpoints. A taken BEQL still executes BREAK at the page boundary. Interactive probes reject a diagnostic step limit before accepting input.
+
+NSME rev 0 with the verified NTSC PIF, existing boot observations, Vulkan and isolated EEPROM matched all 70 report fields at 800 million instructions, including 317 VI scans and the final 640×240 image, PCM and EEPROM hashes. The 350-million report also matched. All 24 compiled objects in the preparation receipt matched `d37864d` byte for byte. This headless check does not establish interactive speed or physical controller behavior.
+
 **NTKE rev 0.** Verified cross-page delay slots, PI provenance beyond the recent transfer history and absent-Pak handling reached visible video. At the same 124,215,760 instructions, mapped fetch checks reduced time between the first and 37th scans from 1.014 to 0.878 seconds for 0.602 guest seconds. All 65 report fields matched. A later run stopped at VA `0x42db10` after 124,407,020 instructions and recorded the 31st PI page for offline preparation. Continue there before measuring sustained play.
 
 ## Next action

@@ -258,6 +258,20 @@ class Discovery(unittest.TestCase):
         self.assertEqual(blocks[ENTRY+4].target, ENTRY+4)
         self.assertEqual(blocks[ENTRY].end, ENTRY+4)
 
+    def test_pi_likely_slot_discovery(self):
+        # Discovery of the adjacent page must keep a branch-likely executable.
+        adjacent = struct.pack(">I", 13).ljust(4096, bytes(1))
+        for word in (0x54000002, 0x50000002, 0x04020002, 0x45030002):
+            page = bytes(4092) + struct.pack(">I", word)
+            for tail in (None, adjacent):
+                block = mips.discover(0x6000, page, virtual_page=True, next_page=tail)[0x6000]
+                self.assertEqual(block.control.word, word)
+                self.assertEqual(block.slot and block.slot.word, 13 if tail else None)
+        # Ordinary branches cannot annul a missing or unsupported instruction.
+        page = bytes(4092) + struct.pack(">I", 0x10000002)
+        block = mips.discover(0x6000, page, virtual_page=True, next_page=adjacent)[0x6000]
+        self.assertIn("delay slot", block.stop)
+
     def test_slots_and_indirect_control(self):
         self.assertIn("delay slot", analyze(0x10000001)[ENTRY].stop)
         self.assertIn("delay slot", analyze(0x10000000, 0)[ENTRY+4].stop)

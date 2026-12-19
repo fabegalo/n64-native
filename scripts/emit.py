@@ -86,7 +86,7 @@ def transfer(block, slot, origin=None, fixups=()):
     if kind == "bc1":
         yield enter(ins.pc) + " MACHINE.check_fp();"
         yield f"const bool taken = MACHINE.fp_condition() == {ins.rt & 1};"
-        yield ("if (taken) { " + slot + " }") if ins.rt & 2 else slot
+        yield ("if (taken) { " + slot + " }") if ins.likely() else slot
         yield f"next = taken ? {target} : {fallthrough};"
     elif kind == "branch":
         op = ins.op & 15
@@ -95,8 +95,7 @@ def transfer(block, slot, origin=None, fixups=()):
                 7: f"int64_t({rs}) > 0", 1: f"int64_t({rs}) " + (">= 0" if ins.rt & 1 else "< 0")}[op]
         yield enter(ins.pc, () if op in (4, 5) and ins.rs == ins.rt else reads)
         yield f"const bool taken = {cond};"
-        likely = ins.op >= 20 or (op == 1 and ins.rt >= 2)
-        yield ("if (taken) { " + slot + " }") if likely else slot
+        yield ("if (taken) { " + slot + " }") if ins.likely() else slot
         yield f"next = taken ? {target} : {fallthrough};"
     else:
         indirect = kind in ("jr", "jalr")
@@ -565,7 +564,10 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             else:
                 if block.slot.pc == entry + len(data) and tag and entry < 0x80000000:
                     trailing_slot = struct.pack(">I", block.slot.word)
-                slot = span([block.slot])
+                if block.slot.operands() is None:
+                    slot = enter(block.slot.pc) + f' MACHINE.halt("{block.slot.reason()}");'
+                else:
+                    slot = span([block.slot])
             cases.extend(transfer(block, slot, origin, fixups))
         elif (tag and entry < 0x80000000 and block.stop == "target outside aligned initial load"
               and block.end == entry + len(data)):
@@ -695,6 +697,11 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         if len(pi_pages) > ROOT_LIMIT or not app_mapping:
             raise ValueError("Invalid PI page inventory")
         registered = {}
+        # A PI page can end immediately before the initial application's
+        # verified TLB alias. Machine::enter still checks the mapping and bytes.
+        if not alias % 4096 and app_mapping[2] >= 4096:
+            offset = app_mapping[1]
+            registered[alias] = image[offset:offset+4096]
         for base, source, digest in sorted(pi_pages, reverse=True):
             text = cart[source:source+4096]
             if (source < 0 or base in registered or not (base+4096 <= alias or base >= alias+app_mapping[2])

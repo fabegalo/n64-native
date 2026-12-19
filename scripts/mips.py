@@ -116,6 +116,10 @@ class Insn:
             return "branch"
         return None
 
+    def likely(self):
+        return (self.op in (20, 21, 22, 23) or (self.op == 1 and self.rt in (2, 3))
+                or (self.op == 17 and self.rs == 8 and self.rt in (2, 3)))
+
     def reason(self):
         if self.op == 0 and self.fn == 13:
             return "breakpoint"
@@ -381,7 +385,9 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
             crosses = virtual_page and pc + 4 == entry + len(data) < 0x80000000
             if crosses and next_page is not None:
                 slot = Insn(pc + 4, struct.unpack_from(">I", next_page)[0])
-            if (not slot and not crosses) or (slot and slot.operands() is None):
+            # Discovering a PI neighbour must not invalidate an annulled slot.
+            # Defer its stop until the taken path actually fetches that word.
+            if (not slot and not crosses) or (slot and slot.operands() is None and not (crosses and ins.likely())):
                 block.stop = "unsupported or missing delay slot"
                 break
             if crosses:

@@ -34,6 +34,8 @@ int main(int argc, char** argv) {
     const bool scan = false;
 #endif
     const bool play = argc == 2 && std::string_view(argv[1]) == "--play";
+    // Interactive sessions stop on host events, not the diagnostic budget.
+    if (play && steps) return 2;
 #if !defined(N64_SDL) || !defined(N64_ORIGINAL_GPU)
     if (play) return 2;
 #endif
