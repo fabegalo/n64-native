@@ -275,7 +275,9 @@ def text_entries(base, text):
 
 
 def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), extra_words=0,
-             include_entry=True, overlay_targets=(), linked=False, virtual_page=False):
+             include_entry=True, overlay_targets=(), linked=False, virtual_page=False, next_page=None):
+    if next_page is not None and (not virtual_page or len(next_page) != 4096):
+        raise ValueError("Invalid adjacent instruction page")
     if type(extra_words) is not int or not 0 <= extra_words <= EXTRA_LIMIT:
         raise ValueError("Invalid extended analysis budget")
     limit = WORD_LIMIT + extra_words
@@ -376,10 +378,17 @@ def discover(entry, data, mapping=None, *, ipl3=False, roots=(), modules=(), ext
                 block.stop = "static discovery limit"
                 break
             slot = read(pc + 4)
-            if not slot or slot.operands() is None:
+            crosses = virtual_page and pc + 4 == entry + len(data) < 0x80000000
+            if crosses and next_page is not None:
+                slot = Insn(pc + 4, struct.unpack_from(">I", next_page)[0])
+            if (not slot and not crosses) or (slot and slot.operands() is None):
                 block.stop = "unsupported or missing delay slot"
                 break
-            if pc + 4 in covered:
+            if crosses:
+                # Only the slot belongs to this transfer. Ordinary execution
+                # of the next word belongs to the adjacent page's dispatcher.
+                pass
+            elif pc + 4 in covered:
                 # A different predecessor has already discovered this word
                 # as ordinary code. Keep both entry semantics.
                 leaders.add(pc + 4)

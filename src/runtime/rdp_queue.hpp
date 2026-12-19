@@ -23,6 +23,14 @@ struct RdpQueue {
 
     uint32_t color = 0, depth = 0, stride = 0, bytes = 0, height = 0;
     bool depth_bound = false;
+    // Valid only for this pending batch and the current color/depth bounds.
+    // CPU/DMA writes to those pages flush it, as do overlapping TMEM reads.
+    bool targets_checked = false;
+
+    void release_targets() {
+        writes.reset();
+        targets_checked = false;
+    }
 
     bool output(uint32_t address) const {
         return address < Memory::ram_size && writes[address/page];
@@ -97,13 +105,16 @@ struct RdpQueue {
             const auto count = command_words(op);
             if (!count || count > words.size()) throw std::runtime_error("Invalid RDP extent");
             if (op == 0x3f) {
+                targets_checked = false;
                 color = words[1] & 0xffffff;
                 stride = (a & 1023) + 1;
                 bytes = (1u << ((a >> 19) & 3)) / 2;
             } else if (op == 0x3e) {
+                targets_checked = false;
                 depth = words[1] & 0xffffff;
                 depth_bound = true;
             } else if (op == 0x2d) {
+                targets_checked = false;
                 height = ((words[1] & 4095) + 3) / 4;
             } else if (op == 0x3d) {
                 texture = words[1] & 0xffffff;
@@ -120,12 +131,14 @@ struct RdpQueue {
             } else if ((op >= 8 && op <= 15) || op == 0x24 || op == 0x25 || op == 0x36 || op == 0x29) {
                 if (op != 0x29 && !fence && ready && flags.size() >= Memory::ram_size &&
                     depth_bound && bytes >= 2 &&
-                    target(color, stride*height*bytes, flags, ready, optional) &&
-                    target(depth, stride*height*2, flags, ready, optional)) {
+                    (targets_checked ||
+                     (target(color, stride*height*bytes, flags, ready, optional) &&
+                      target(depth, stride*height*2, flags, ready, optional)))) {
+                    targets_checked = true;
                     words = words.subspan(count);
                     continue;
                 }
-                writes.reset();
+                release_targets();
                 fence = total - words.size() + count;
                 load = false;
                 reads.reset();

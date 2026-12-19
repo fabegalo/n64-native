@@ -31,6 +31,18 @@ struct Serial {
     static constexpr unsigned transfer_clocks = 4065;
     uint32_t read_clocks = transfer_clocks;
 
+    // A standard controller with no Pak acknowledges the transaction
+    // with the complement of the 32-byte data CRC (polynomial 0x85).
+    static uint8_t absent_pak_crc(const uint8_t* data) {
+        uint8_t crc = 0;
+        for (unsigned i = 0; i < 32; ++i) {
+            crc ^= data[i];
+            for (unsigned bit = 0; bit < 8; ++bit)
+                crc = uint8_t((crc << 1) ^ ((crc & 0x80) ? 0x85 : 0));
+        }
+        return uint8_t(~crc);
+    }
+
     // Validate the whole command list before updating any reply. Byte 63
     // holds the PIF control flags and cannot belong to a packet.
     const char* commands(bool reply, uint64_t now = 0) {
@@ -81,9 +93,32 @@ struct Serial {
                 continue;
             }
             if (port >= ports.size()) return "unsupported cartridge Joybus channel";
-            if (tx != 1 || pos + 2 > 63) return "unsupported Joybus request";
+            if (pos + 2 > 63) return "unsupported Joybus request";
             const unsigned length = pif[pos] & 63;
             const auto op = pif[pos+1];
+            if (op == 2 || op == 3) {
+                const bool read = op == 2;
+                if (tx != (read ? 3 : 35) || length != (read ? 33 : 1) ||
+                    pos + 1 + tx + length > 63) return "invalid Pak transfer extent";
+                const bool connected = ports[port++].present;
+                clocks += (2 + 8 * (tx + (connected ? length : 0))) * 375;
+                if (reply) {
+                    pif[pos] = uint8_t(length | (connected ? 0 : 0x80));
+                    if (connected) {
+                        auto* data = pif.data() + pos + 4;
+                        if (read)
+                            for (unsigned i = 0; i < 32; ++i) data[i] = 0;
+                        data[32] = absent_pak_crc(data);
+                    }
+                }
+                pos += 1 + tx + length;
+                // Some accessory lists leave one alignment byte before FE.
+                // FE as a receive length would need 62 more bytes, so no
+                // complete channel can follow here. Keep the valid reply.
+                if (pos + 1 < 63 && pif[pos+1] == 0xfe && pif[pos] < 0xfd) break;
+                continue;
+            }
+            if (tx != 1) return "unsupported Joybus request";
             if (op != 0 && op != 1 && op != 255) return "unsupported controller command";
             if (length != (op == 1 ? 4 : 3) || pos + 2 + length > 63)
                 return "invalid controller response extent";

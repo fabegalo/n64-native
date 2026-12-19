@@ -198,6 +198,8 @@ void dot_cases() {
 struct IdleHost : n64::Host {
     n64::Machine& machine;
     uint32_t polls = 0;
+    uint64_t blank_ns = 0;
+    void blank_field(uint64_t period) override { blank_ns += period; }
     explicit IdleHost(n64::Machine& m) : machine(m) {}
     bool poll(n64::Serial&) override { ++polls; return machine.retired < 12345; }
     void frame(std::span<const uint8_t>, unsigned, unsigned, uint64_t) override {}
@@ -826,6 +828,20 @@ void sp_memory() {
     throw std::runtime_error("Missing RDRAM fault");
 }
 
+void pi_page_history() {
+    n64::Machine m;
+    m.record_pi_source(0, 0x4000, 2048);
+    if (m.pi_page_sources[4]) throw std::runtime_error("Partial PI page accepted");
+    m.record_pi_source(2048, 0x4800, 6144);
+    for (unsigned i = 0; i <= m.dma_sources.size(); ++i)
+        m.record_pi_source(0x8000, 0x9000, 8);
+    if (m.pi_page_sources[4] != 1 || m.pi_page_sources[5] != 4097)
+        throw std::runtime_error("PI source lost after DMA history wrapped");
+    m.record_pi_source(0x3000, 0x4ff8, 16);
+    if (m.pi_page_sources[4] || m.pi_page_sources[5])
+        throw std::runtime_error("Overlapping DMA retained a displaced page");
+}
+
 void texture_dependencies() {
     n64::RdpQueue q;
     constexpr uint32_t upload[]{0x3d10000f, 0x1ff0, 0x34000000, 15u << 14};
@@ -862,10 +878,10 @@ void texture_dependencies() {
             throw std::runtime_error("Partial target lost page hazards");
         if (accepts(0x3f8, 8) || accepts(0x1000, 0x208) || accepts(0, 4096))
             throw std::runtime_error("Expanded target reused a partial page check");
-        edges.writes.reset();
+        edges.release_targets();
         flags.fill(M::present);
         if (!accepts(0, 4096)) throw std::runtime_error("Full target refused");
-        edges.writes.reset();
+        edges.release_targets();
         flags[0] |= M::code;
         if (accepts(0, 8)) throw std::runtime_error("Fence retained page validation");
     }
@@ -896,6 +912,21 @@ void texture_dependencies() {
                                0x37000000, 0xf80107c1};
     constexpr uint32_t rect[]{0x36000000 | (15 << 14) | (15 << 2), 0};
     std::fill_n(m.flags.begin()+0x4000, 0x3000, uint8_t(m.present | m.written));
+    m.flags[0x7000] |= m.code;
+    m.flags[0x9000] |= m.code;
+    for (const auto change : {0x3f10000fu, 0x3e000000u, 0x2d000000u}) {
+        n64::RdpQueue batch;
+        const auto queue = [&](std::span<const uint32_t> words) {
+            return batch.immediate(words, m.flags, m.present | m.written, m.written);
+        };
+        if (queue(setup) || queue(rect) || queue(rect) || !batch.targets_checked)
+            throw std::runtime_error("Stable draw bounds lost validation");
+        const uint32_t update[]{change, change == 0x2d000000u ? 0x400u : 0x9000u};
+        if (queue(update) || batch.targets_checked)
+            throw std::runtime_error("Changed RDP bounds reused validation");
+        if (queue(rect) != 2 || batch.targets_checked)
+            throw std::runtime_error("Unsafe target escaped a draw fence");
+    }
     m.queue_dp(setup);
     m.queue_dp(rect);
     m.queue_dp(rect);
@@ -958,7 +989,52 @@ void texture_dependencies() {
     m.flags[0x4100] |= m.invalidated;
     m.queue_dp(rect);
     if (!m.dp_queue.pending.empty()) throw std::runtime_error("Invalidated byte joined a batch");
+
+    // No scanout during VI blanking. Only fields after the first image
+    // advance the presentation deadline, without counting another image.
+    IdleHost host(m);
+    m.host = &host;
+    m.vi_mask = 0x36c7;
+    m.vi[6] = 525;
+    m.vi[7] = 3093;
+    const auto field = [&] { for (unsigned line = 0; line < 263; ++line) m.vi_line(); };
+    field();
+    if (host.blank_ns || m.scans) throw std::runtime_error("Blank startup paced as video");
+    m.scans = 1;
+    field();
+    field();
+    if (m.scans != 1 || host.blank_ns != 2 * (3094ull * 263 * 1'000'000'000 / 48'681'818))
+        throw std::runtime_error("Blank VI field lost its presentation period");
+    m.finish_scan();
+    m.host = nullptr;
 #endif
+}
+
+void absent_pak_packets() {
+    n64::Serial si;
+    si.pif = {0xff, 35, 1, 3, 0x80, 1};
+    for (unsigned i = 0; i < 32; ++i) si.pif[6+i] = uint8_t(i);
+    si.pif[39] = 0x50;
+    si.pif[40] = 0xfe;
+    const auto request = si.pif;
+    if (si.commands(false) || si.pif != request ||
+        si.read_clocks != si.transfer_clocks + 290 * 375 || si.commands(true) ||
+        si.pif[38] != 0xcc || si.pif[37] != 31 || si.pif[39] != 0x50 || si.pif[40] != 0xfe)
+        throw std::runtime_error("Missing absent-Pak write acknowledgement");
+    si.pif[39] = 0xfe;
+    si.pif[1] = 3; si.pif[2] = 33; si.pif[3] = 2;
+    if (si.commands(false) || si.commands(true) || si.pif[38] != 0xff ||
+        !std::all_of(si.pif.begin()+6, si.pif.begin()+38, [](uint8_t b) { return b == 0; }))
+        throw std::runtime_error("Absent Pak retained a write");
+    si.ports[0].present = false;
+    si.pif[6] = 42;
+    if (si.commands(false) || si.commands(true) || si.pif[2] != 0xa1 || si.pif[6] != 42)
+        throw std::runtime_error("Missing controller reported a Pak reply");
+    si.pif[2] = 32;
+    if (!si.commands(false)) throw std::runtime_error("Accepted short Pak read");
+    si.pif.fill(0xff);
+    si.pif[26] = 35; si.pif[27] = 1; si.pif[28] = 3;
+    if (!si.commands(false)) throw std::runtime_error("Pak write crossed PIF control byte");
 }
 
 void eeprom_packets() {
@@ -1032,6 +1108,7 @@ static void multiply_halves() {
 int main() {
     try {
         multiply_halves();
+        absent_pak_packets();
         eeprom_packets();
         field_lines();
         {
@@ -1076,6 +1153,7 @@ int main() {
             for (unsigned at : {51u, 386u, 900u, 1300u})
                 if (parallel_trace(true, abort, at) != parallel_trace(false, abort, at))
                     throw std::runtime_error("Parallel RSP differed from lockstep");
+        pi_page_history();
         texture_dependencies();
         sp_memory();
         checked_fetch(false);

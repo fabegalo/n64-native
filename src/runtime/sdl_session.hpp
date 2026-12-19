@@ -185,12 +185,20 @@ public:
     void frame(std::span<const uint8_t> rgba, unsigned w, unsigned h, uint64_t period) override {
         if (renderer) upload(rgba, w, h);
         else if (!rgba.empty() || !w || !h) throw std::runtime_error("Invalid Vulkan frame");
-        // Cap presentation without changing the order or count of guest events.
+        pace(period);
+    }
+
+    void blank_field(uint64_t period) override { pace(period); }
+
+private:
+    void pace(uint64_t period) {
+        // Advance a single deadline for visible and blank VI fields.
         const auto now = SDL_GetTicksNS();
         if (next_frame > now) SDL_DelayPrecise(next_frame-now);
         next_frame = frame_deadline(next_frame, now, period);
     }
 
+public:
     void audio(std::span<const uint8_t> pair, unsigned hz) override {
         if (pair.size() != 4 || !hz) throw std::runtime_error("Invalid host audio");
         if (!stream || frequency != hz) {

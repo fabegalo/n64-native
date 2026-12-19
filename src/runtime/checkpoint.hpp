@@ -105,7 +105,7 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
            m.pif_terminated, m.pif_gprs, m.pending_pif, m.store_pif, m.dp_clock_start, m.dp_tmem_busy,
            m.dp_start, m.dp_end, m.dp_current, m.dp_start_valid, m.dp_xbus, m.dp_commands, m.dp_syncs,
            m.dp_changes, m.scans, m.scan_width, m.scan_height, m.app_entry, m.app_size, m.app_started,
-           m.module_start, m.modules_checked, m.dma_sources, m.source_count, m.vi, m.vi_fields,
+           m.module_start, m.modules_checked, m.dma_sources, m.pi_page_sources, m.source_count, m.vi, m.vi_fields,
            m.count_epoch, m.vi_phase, m.vi_interrupt, m.vi_mask, m.pc, m.known, m.pending, m.retired,
            m.resume_pc, m.stores, m.zero_words, m.first_zero, m.zero_end, m.started, m.store_known,
            m.partial, m.pending_bytes, m.unknown_stores, m.tlb_writes, m.tlb, m.latch, m.unknown_asid,

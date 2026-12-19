@@ -155,6 +155,9 @@ struct Machine : recomp_context, Memory {
     uint32_t modules_checked = 0;
     struct Source { uint32_t begin, end, destination; };
     std::array<Source, 16> dma_sources{};
+    // A TLB refill may execute a page long after its transfer has left
+    // the recent DMA history. Zero means no complete source, else offset+1.
+    std::array<uint32_t, ram_size/code_page> pi_page_sources{};
     uint32_t source_count = 0;
     std::array<uint32_t, 14> vi{};
     uint32_t vi_fields = 0;
@@ -493,11 +496,11 @@ struct Machine : recomp_context, Memory {
                     scan.clear();
                     ++deferred_scans;
                 } else scan = gpu->scanout(vi, scan_width, scan_height);
+                const auto period = (uint64_t(vi[7] & 4095)+1)*last_field_lines*1'000'000'000ull/48'681'818;
                 if (scan_width && scan_height) {
                     ++scans;
-                    if (host) host->frame(scan, scan_width, scan_height,
-                        (uint64_t(vi[7] & 4095)+1)*last_field_lines*1'000'000'000ull/48'681'818);
-                }
+                    if (host) host->frame(scan, scan_width, scan_height, period);
+                } else if (host && scans) host->blank_field(period);
             }
 #endif
         }
@@ -1440,15 +1443,22 @@ struct Machine : recomp_context, Memory {
         pi.remaining = uint32_t((clocks*3 + 1) / 2);
     }
 
+    void record_pi_source(uint32_t pos, uint32_t dram, uint32_t length) {
+        auto& last = dma_sources[(source_count-1) % dma_sources.size()];
+        if (source_count && last.end == pos && last.destination + pos-last.begin == dram)
+            last.end += length;
+        else dma_sources[source_count++ % dma_sources.size()] = {pos, pos + length, dram};
+        const auto& src = dma_sources[(source_count-1) % dma_sources.size()];
+        for (auto at = dram & ~(code_page-1); at < dram + length; at += code_page) {
+            pi_page_sources[at/code_page] = src.destination <= at && at+code_page <= dram+length
+                ? src.begin + (at-src.destination) + 1 : 0;
+        }
+    }
+
     void complete_pi() {
         const auto offset = pi.bus - (pi.media ? 0x08000000u : 0x10000000u);
-        if (!pi.media && app_started && offset >= dmem_size) {
-            const auto pos = offset - dmem_size;
-            auto& last = dma_sources[(source_count-1) % dma_sources.size()];
-            if (source_count && last.end == pos && last.destination + pos-last.begin == pi.dram)
-                last.end += pi.length;
-            else dma_sources[source_count++ % dma_sources.size()] = {pos, pos + pi.length, pi.dram};
-        }
+        if (!pi.media && app_started && offset >= dmem_size)
+            record_pi_source(offset-dmem_size, pi.dram, pi.length);
         if (pi.to_cart) {
             observe(pi.dram, pi.length);
             for (uint32_t i = 0; i < pi.length; ++i) require_byte(pi.dram + i);
@@ -2034,18 +2044,13 @@ struct Machine : recomp_context, Memory {
             // cartridge window. Require a complete, still-identical page.
             if (fetch_size == code_page && pc < 0x80000000u) {
                 const auto base = stop.detail & ~(code_page-1);
-                for (unsigned i = 0; i < std::min<size_t>(source_count, dma_sources.size()); ++i) {
-                    const auto& src = dma_sources[(source_count-1-i) % dma_sources.size()];
-                    if (src.destination >= base+code_page || src.destination+src.end-src.begin <= base) continue;
-                    const auto source = src.begin + base-src.destination;
-                    if (src.destination <= base && source+code_page <= src.end &&
-                        dmem_size+src.end <= cartridge.size() &&
-                        matches_bytes(base, cartridge.data()+dmem_size+source, code_page)) {
-                        Sha256 digest;
-                        digest.update(std::span(cartridge).subspan(dmem_size+source, code_page));
-                        std::cout << ",\"pi_page\":[" << source << ",\"" << digest.finish() << "\"]";
-                    }
-                    break;
+                const auto recorded = pi_page_sources[base/code_page];
+                const auto source = recorded-1;
+                if (recorded && uint64_t(dmem_size)+source+code_page <= cartridge.size() &&
+                    matches_bytes(base, cartridge.data()+dmem_size+source, code_page)) {
+                    Sha256 digest;
+                    digest.update(std::span(cartridge).subspan(dmem_size+source, code_page));
+                    std::cout << ",\"pi_page\":[" << source << ",\"" << digest.finish() << "\"]";
                 }
             }
             uint32_t end = stop.detail;

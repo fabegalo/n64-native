@@ -112,7 +112,7 @@ def transfer(block, slot, origin=None, fixups=()):
             yield "next = uint32_t(target);"
         else:
             yield f"next = {target};"
-    if (not block.body and block.target == block.start and block.slot.word == 0 and
+    if (not block.body and block.target == block.start and block.slot and block.slot.word == 0 and
             (kind == "j" or ins.op == 4 and ins.rs == ins.rt)):
         yield "MACHINE.idle();"
 
@@ -534,6 +534,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         return " ".join(parts)
 
     ranges = []
+    trailing_slot = b""
     for block in blocks.values():
         name = f"{tag}block_{block.start:08x}"
         signature = f"N64_NOINLINE uint32_t {name}(n64::Machine& state)"
@@ -557,7 +558,15 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
             cases.append("next = MACHINE.exception_return();")
         elif block.control:
             extent += 8
-            cases.extend(transfer(block, span([block.slot]), origin, fixups))
+            if block.slot is None:
+                # Fetch in delay-slot context so a TLB miss sets BD and EPC.
+                # A branch-likely that annuls its slot never probes the page.
+                slot = enter(block.end + 4) + " MACHINE.unprepared();"
+            else:
+                if block.slot.pc == entry + len(data) and tag and entry < 0x80000000:
+                    trailing_slot = struct.pack(">I", block.slot.word)
+                slot = span([block.slot])
+            cases.extend(transfer(block, slot, origin, fixups))
         elif (tag and entry < 0x80000000 and block.stop == "target outside aligned initial load"
               and block.end == entry + len(data)):
             # A sequential fallthrough can enter another prepared page.
@@ -585,7 +594,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         return (f'[[section]]\nname="{name}"\nrom={rom}\nvram={base}\nsize={size}\n'
                 + "functions=[\n" + ",\n".join(spans) + "\n]\n")
 
-    symbols = section("initial", entry, skip, len(data) - skip, funcs[0])
+    symbols = section("initial", entry, skip, len(data) - skip + len(trailing_slot), funcs[0])
     if fixups:
         types = {4: "R_MIPS_26", 5: "R_MIPS_HI16", 6: "R_MIPS_LO16"}
         symbols += "relocs=[\n" + ",\n".join(
@@ -606,7 +615,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                             '[patches]\nhook=[\n' + ",\n".join(hooks) + "\n]\n"}
     for name, text in files.items():
         (work / name).write_text(text, encoding="ascii")
-    payload_image = data + image if app else data
+    payload_image = data + image if app else data + trailing_slot
     (work / "image.bin").write_bytes(payload_image)
     generated_code(work, files, payload_image, len(hooks), cache)
     if not tag or origin is not None:
@@ -685,14 +694,17 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
         from mips import discover, text_entries, ROOT_LIMIT
         if len(pi_pages) > ROOT_LIMIT or not app_mapping:
             raise ValueError("Invalid PI page inventory")
-        registered = set()
+        registered = {}
         for base, source, digest in sorted(pi_pages, reverse=True):
             text = cart[source:source+4096]
             if (source < 0 or base in registered or not (base+4096 <= alias or base >= alias+app_mapping[2])
                     or hashlib.sha256(text).hexdigest() != digest):
                 raise ValueError("Invalid PI page identity")
-            graph = discover(base, text, virtual_page=True, overlay_targets=text_entries(base, text))
-            registered.add(base)
+            # Descending order makes the next virtual page available only
+            # after checking its own PI source and digest.
+            graph = discover(base, text, virtual_page=True, overlay_targets=text_entries(base, text),
+                             next_page=registered.get(base + 4096))
+            registered[base] = text
             name = f"page_{base:08x}_"
             folder = work/name
             folder.mkdir()

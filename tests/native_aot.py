@@ -1007,6 +1007,24 @@ class Native(unittest.TestCase):
         self.assertEqual(status, 0, state)
         self.assertEqual((state["v0"], state["pc"]), (42, "0x6004"))
 
+    def test_pi_delay_slot_across_pages(self):
+        # DMA two pages to PA 0x4000 and map them at VA 0x6000/0x7000.
+        # A branch at 0x6ffc executes 0x7000 before returning to 0x6008.
+        code = [0x40800000, 0x40802800, 0x24080007, 0x40881000, 0x40801800,
+                0x24092000, 0x40895000, 0x42000002, 0x24092430, 0x01200008, 0, 0,
+                0x3c08a460, 0x24094000, 0xad090000, 0x3c091000, 0x35292000, 0xad090004,
+                0x24091fff, 0xad09000c, 0x8d0a0010, 0x314a0001, 0x1540fffd, 0,
+                0x24080001, 0x40880000, 0x24080107, 0x40881000, 0x24080147, 0x40881800,
+                0x24096000, 0x40895000, 0x42000002, 0x01200008, 0]
+        payload = struct.pack(f">{len(code)}I", *code).ljust(4096, bytes(1))
+        first = struct.pack(">3I", 0x08001bff, 0, 13).ljust(4092, bytes(1))
+        second = struct.pack(">2I", 0x2402002a, 13).ljust(4096, bytes(1))
+        self.boot_image(payload + first + struct.pack(">I", 0x1000fc02) + second)
+        status, result = aot.run_passes("run", self.rom, ipl3=True, passes=8)
+        state = result["execution"]
+        self.assertEqual(status, 0, state)
+        self.assertEqual((state["v0"], state["pc"]), (42, "0x6008"))
+
     def test_ipl3_mapped_application(self):
         # Keep the relocated boot stub and the application's TLB alias live
         # in the same preparation. Only the fetch address changes.

@@ -9,7 +9,7 @@ void n64::Machine::flush_dp() {
     // reported RDP writes clear of the scanned pages.
     if (dp_queue.scanned.any()) finish_scan();
     dp_queue.reads.reset();
-    dp_queue.writes.reset();
+    dp_queue.release_targets();
     gpu->submit(dp_queue.pending, [](void* opaque, uint32_t at) {
         auto& machine = *static_cast<Machine*>(opaque);
         machine.check_store(at);
@@ -166,8 +166,9 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
         else s.flush_dp();
     }
 #endif
-    if (s.pc - s.mapped_start < s.mapped_size && s.physical(s.pc, false) != s.mapped_physical + (s.pc - s.mapped_start))
-        s.halt("changed code mapping", s.pc);
+    const bool mapped = s.pc - s.mapped_start < s.mapped_size;
+    const uint32_t mapped_at = s.mapped_physical + (s.pc - s.mapped_start);
+    if (mapped && s.physical(s.pc, false) != mapped_at) s.halt("changed code mapping", s.pc);
     if (!s.vector_source && s.pc - s.relocated_base < s.relocated.size()) {
         const uint32_t at = s.physical(s.pc, false);
         for (unsigned i = 0; i < 4; ++i) {
@@ -189,9 +190,14 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
         if (address < 0x80000000u) {
             // Refill pages can move or be evicted. Never retain a physical
             // binding or mark the recycled frame as permanently executable.
-            const auto at = s.physical(s.pc, false);
+            const auto at = mapped ? mapped_at : s.physical(s.pc, false);
             if (at > s.ram_size-4 || m->code.size() != m->size || address-m->base > m->size-4)
                 s.halt("invalid mapped module extent", address);
+            uint32_t state;
+            std::memcpy(&state, s.flags.data()+at, sizeof(state));
+            constexpr uint32_t mask = (s.present | s.written) * 0x01010101u;
+            if (!(at & 3) && (state & mask) == mask &&
+                s.native_word(at) == n64::big_endian_word(m->code.data() + (address-m->base))) return;
             for (unsigned i = 0; i < 4; ++i) {
                 s.require_byte(at+i);
                 if (!(s.flags[at+i] & s.written) || s.guest_byte(at+i) != m->code[address-m->base+i])
@@ -225,11 +231,12 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
                 s.halt("application before initial DMA", s.pc);
             s.app_started = s.retired;
         }
-        const auto at = s.physical(s.pc, false);
+        // The TLB lookup above already verified this alias at this CPU
+        // boundary. Never reuse the result across guest instructions.
+        const auto at = mapped ? mapped_at : s.physical(s.pc, false);
         // Exception trampolines execute copied bytes at the vector while
         // their prepared identity is still the original cartridge address.
-        const auto offset = s.pc - s.mapped_start < s.mapped_size
-                          ? at - (s.app_entry - 0x80000000u) : address - s.app_entry;
+        const auto offset = mapped ? at - (s.app_entry - 0x80000000u) : address - s.app_entry;
         if (uint64_t(offset)+4 > s.app_size) s.halt("invalid application mapping", s.pc);
         for (unsigned i = 0; i < 4; ++i) {
             s.require_byte(at + i);
