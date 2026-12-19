@@ -27,15 +27,15 @@ int main(int argc, char** argv) {
         argc -= 2;
         argv += 2;
     }
-    const bool capture = argc == 2 && std::string_view(argv[1]) == "--vi-bytes";
+    const std::string_view mode = argc == 2 ? argv[1] : "";
+    const bool capture = mode == "--vi-bytes";
 #ifdef N64_ORIGINAL_GPU
-    const bool scan = argc == 2 && std::string_view(argv[1]) == "--vi-scan";
+    const bool scan = mode == "--vi-scan";
 #else
     const bool scan = false;
 #endif
-    const bool play = argc == 2 && std::string_view(argv[1]) == "--play";
-    // Interactive sessions stop on host events, not the diagnostic budget.
-    if (play && steps) return 2;
+    // Interactive sessions stop on host events, not a diagnostic budget.
+    const bool play = mode == "--play" && !steps;
 #if !defined(N64_SDL) || !defined(N64_ORIGINAL_GPU)
     if (play) return 2;
 #endif

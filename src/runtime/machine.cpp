@@ -195,7 +195,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
                 s.halt("invalid mapped module extent", address);
             uint32_t state;
             std::memcpy(&state, s.flags.data()+at, sizeof(state));
-            constexpr uint32_t mask = (s.present | s.written) * 0x01010101u;
+            constexpr uint32_t mask = (n64::Machine::present | n64::Machine::written) * 0x01010101u;
             if (!(at & 3) && (state & mask) == mask &&
                 s.native_word(at) == n64::big_endian_word(m->code.data() + (address-m->base))) return;
             for (unsigned i = 0; i < 4; ++i) {
