@@ -84,7 +84,9 @@ Item {
                 GradientStop { position: 1; color: Theme.accent }
             }
             border.color: Theme.alpha("#ffffff", 0.5)
-            Icon { anchors.centerIn: parent; anchors.horizontalCenterOffset: 2; name: "play"; size: 22; color: "#ffffff"; stroke: 2 }
+            // The glyph's box already holds the triangle right of centre, so no extra shift: an
+            // offset drew it visibly off the button's centre.
+            Icon { anchors.centerIn: parent; name: "play"; size: 24; color: "#ffffff"; stroke: 2 }
             MouseArea {
                 id: playMouse
                 anchors.fill: parent

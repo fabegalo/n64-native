@@ -116,7 +116,11 @@ Item {
                 GridView {
                     id: grid
                     anchors.fill: parent
+                    // Cards sit 11 px inside their cells for the hover lift and glow ring; the view
+                    // reaches into the page padding by that much, so covers line up with the header,
+                    // the search field and the list rows.
                     anchors.topMargin: -10
+                    anchors.leftMargin: -11
                     visible: !page.listView && page.model.count > 0
                     clip: true
                     model: page.model
