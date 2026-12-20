@@ -610,6 +610,14 @@ class Native(unittest.TestCase):
         self.assertNotEqual(played["preparation"], baseline["preparation"])
         self.assertEqual(played["execution"]["v0"], 42)
 
+    def test_div_s_masked_zero(self):
+        # DIV.S overwrites its first operand, then CVT.D.S consumes the signed infinity.
+        state = self.execute("breakpoint", 0x3c080100, 0x35080804, 0x44c8f800,
+                             0x3c093f80, 0x3c0a8000, 0x44890000, 0x448a1000, 0x46020003,
+                             0x44020000, 0x4443f800, 0x46000121, 13)["execution"]
+        self.assertEqual((state["v0"], state["v1"]), (0xffffffffff800000, 0x01008824))
+        self.assertEqual(state["fcsr"], 0x01000824)
+
     def test_masked_float_overflow_and_infinity(self):
         def program(sign=0, enables=0x800):
             return [0x3c080100, 0x35080000 | enables, 0x44c8f800,

@@ -828,6 +828,44 @@ void sp_memory() {
     throw std::runtime_error("Missing RDRAM fault");
 }
 
+void floating_zero_divisors() {
+    n64::Machine m;
+    for (unsigned a : {0u, 1u}) for (unsigned b : {0u, 1u}) {
+        m.fcsr = 0x01801804;
+        if (m.calculate_fp<3, 16>(0x3f800000u | (a << 31), b << 31) !=
+                (0x7f800000u | ((a ^ b) << 31)) || m.fcsr != 0x01808824)
+            throw std::runtime_error("DIV.S masked Z sign, cause or sticky bits");
+        m.fcsr = 3;
+        if (m.calculate_fp<3, 17>(0x3ff0000000000000ull | (uint64_t(a) << 63), uint64_t(b) << 63) !=
+                (0x7ff0000000000000ull | (uint64_t(a ^ b) << 63)) || m.fcsr != 0x8023)
+            throw std::runtime_error("DIV.D masked Z sign or flags");
+    }
+    m.fcsr = 0x400;
+    if (m.calculate_fp<3, 16>(0, 0x80000000u) != 0x7fbfffffu || m.fcsr != 0x10440 ||
+        m.calculate_fp<3, 17>(0x8000000000000000ull, 0) != 0x7ff7ffffffffffffull || m.fcsr != 0x10440)
+        throw std::runtime_error("Zero over zero must raise V instead of Z");
+    if (m.calculate_fp<3, 16>(0x7f800000u, 0x80000000u) != 0xff800000u || m.fcsr != 0x440)
+        throw std::runtime_error("Infinite dividend raised Z or cleared sticky flags");
+
+    for (bool invalid : {false, true}) {
+        m.app_started = 1;
+        m.pc = 0x80000404;
+        m.in_slot = true;
+        m.status_reg = 0x20000000;
+        m.fcsr = 0xc04;
+        uint64_t destination = 42;
+        try {
+            destination = m.calculate_fp<3, 16>(invalid ? 0 : 0x3f800000u, 0);
+            throw std::runtime_error("Enabled COP1 exception did not trap");
+        } catch (const n64::ExceptionVector&) {
+            if (destination != 42 || m.fcsr != (invalid ? 0x10c04u : 0x8c04u) ||
+                m.cause != 0x8000003cu || m.epc != 0x80000400u || m.status_reg != 0x20000002 ||
+                m.vector_base != 0x80000180u || m.fp_faults != (invalid ? 2u : 1u))
+                throw std::runtime_error("Incorrect floating-point trap in branch delay slot");
+        }
+    }
+}
+
 void pi_page_history() {
     n64::Machine m;
     m.record_pi_source(0, 0x4000, 2048);
@@ -1153,6 +1191,7 @@ int main() {
             for (unsigned at : {51u, 386u, 900u, 1300u})
                 if (parallel_trace(true, abort, at) != parallel_trace(false, abort, at))
                     throw std::runtime_error("Parallel RSP differed from lockstep");
+        floating_zero_divisors();
         pi_page_history();
         texture_dependencies();
         sp_memory();

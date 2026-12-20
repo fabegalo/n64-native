@@ -812,7 +812,7 @@ struct Machine : recomp_context, Memory {
         status_reg |= 2;
         started = in_slot = false; // The interrupted instruction did not retire.
         if (!reason) ++interrupts_taken;
-        else if ((reason & 0x7c) == (11u << 2)) ++fp_faults;
+        else if ((reason & 0x7c) == (11u << 2) || (reason & 0x7c) == (15u << 2)) ++fp_faults;
         pending = 0;
         vector_base = refill ? 0x80000000 : 0x80000180;
         throw ExceptionVector{};
@@ -1127,8 +1127,27 @@ struct Machine : recomp_context, Memory {
             return uint32_t(int32_t(value));
         }
         if constexpr (op == 33) return std::bit_cast<uint64_t>(x);
-        if (mode != 0) halt("unsupported floating rounding mode", mode);
         const double y = operand<format>(b);
+        constexpr bool wide = format == 17 && op <= 4;
+        const auto infinity = [](bool negative) -> uint64_t {
+            if constexpr (wide) return 0x7ff0000000000000ull | (uint64_t(negative) << 63);
+            else return 0x7f800000u | (uint32_t(negative) << 31);
+        };
+        if constexpr (op == 3) {
+            // VR4300 sections 8.2.3-4. Only a finite nonzero dividend raises Z.
+            // Trap before committing either the destination or a sticky flag.
+            if (!y) {
+                if (std::isfinite(x)) {
+                    const unsigned enable = x ? 0x400u : 0x800u; // Z or V
+                    *fcsr |= enable << 5;
+                    if (*fcsr & enable) exception(15u << 2);
+                    *fcsr |= enable >> 5;
+                    if (!x) return wide ? 0x7ff7ffffffffffffull : 0x7fbfffffu;
+                }
+                return infinity(std::signbit(x) != std::signbit(y));
+            }
+        }
+        if (mode != 0) halt("unsupported floating rounding mode", mode);
         double value = x;
         bool rounded = false;
         const bool finite_inputs = std::isfinite(x) && std::isfinite(y);
@@ -1137,7 +1156,6 @@ struct Machine : recomp_context, Memory {
             value = std::sqrt(x);
             if (std::isfinite(x)) rounded = std::fma(value, value, -x) != 0;
         } else if constexpr (op == 3) {
-            if (!y) halt("floating division by zero");
             value = x / y;
             if (finite_inputs && x && !value) halt("floating underflow");
             if (finite_inputs && std::isfinite(value)) rounded = std::fma(value, y, -x) != 0;
@@ -1152,18 +1170,13 @@ struct Machine : recomp_context, Memory {
             if (finite_inputs && std::isfinite(value)) rounded = residual != 0;
         }
         if (std::isnan(value)) halt("invalid floating arithmetic");
-        constexpr bool wide = format == 17 && op <= 4;
-        const auto infinity = [&]() -> uint64_t {
-            if constexpr (wide) return 0x7ff0000000000000ull | (uint64_t(std::signbit(value)) << 63);
-            else return 0x7f800000u | (uint32_t(std::signbit(value)) << 31);
-        };
         const auto overflow = [&]() {
             *fcsr |= 0x5000;
             if (*fcsr & 0x280) halt("enabled overflow or inexact exception");
             *fcsr |= 0x14;
-            return infinity();
+            return infinity(std::signbit(value));
         };
-        if (std::isinf(value)) return finite_inputs ? overflow() : infinity();
+        if (std::isinf(value)) return finite_inputs ? overflow() : infinity(std::signbit(value));
         if constexpr (format == 17 && op <= 4) {
             if (value && std::abs(value) < std::numeric_limits<double>::min())
                 halt("double result out of range");
