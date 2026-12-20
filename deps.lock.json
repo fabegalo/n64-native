@@ -2,6 +2,21 @@
   "schema_version": 1,
   "dependencies": [],
   "patches": [],
+  "achievements": {
+    "adapter": {
+      "project": "fabegalo/native-achievements",
+      "commit": "763629eaa593b8c5160abe68c8002cc2ad17c0ee",
+      "license": "BSD-3-Clause",
+      "license_sha256": "531195e4df6ea313688ac3e2fa84e3f0073b013751caa9ab164b99355a8bf4b7",
+      "header_sha256": "75defa561e1105136de21aac5bb9c190ec184be070349cb00612951d537518d6"
+    },
+    "rcheevos": {
+      "project": "RetroAchievements/rcheevos",
+      "commit": "1433173220a7eaede6a9ed7a18e94117be1821e0",
+      "license": "MIT",
+      "license_sha256": "bf820c034966a3b6be050bb85f94ec841a0b972bd5d477e362337d0574b5c219"
+    }
+  },
   "actions": {
     "actions/checkout": {
       "version": "v7.0.1",

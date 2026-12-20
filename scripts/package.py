@@ -22,6 +22,19 @@ LEGAL = ("LICENSE", "THIRD_PARTY_NOTICES.md", "deps.lock.json")
 PACKAGES = ROOT / ".local/packages"
 BUILD = ROOT / ".local/build/release"
 REPOSITORY = "fabegalo/n64-native"
+LAUNCHER = "n64-launcher.exe"
+SDK = ("sdk/native_achievements.hpp", "sdk/NativeAchievements.lib", "sdk/content.lib",
+       "LICENSE-rcheevos.txt", "LICENSE-native-achievements.txt")
+# Only preparation sources belong here. Never walk user directories or a build tree.
+CLIENT = ("CMakeLists.txt", "CMakePresets.json", "cmake/renderer.cmake", "scripts/devshell.cmd",
+          "src/content/sha256.hpp", "src/runtime/machine.cpp", "src/runtime/original_gpu.cpp", "src/runtime/probe.cpp",
+          "patches/granite-memory-type.patch", "patches/n64recomp-msvc-multiply.patch",
+          "patches/parallel-rdp-rdram-access.patch",
+          *(f"scripts/{name}.py" for name in ("aot", "bootstrap_aot", "bootstrap_gpu", "bootstrap_session",
+                                              "client", "checkpoint", "emit", "mips", "overlays", "rsp", "sram")),
+          *(f"src/runtime/{name}.hpp" for name in ("achievements", "checkpoint", "host", "linked", "machine",
+                                                    "memory", "original_gpu", "rdp_journal", "rdp_queue",
+                                                    "rdram", "rsp", "rsp_multiply", "sdl_session", "si")))
 
 
 def require(condition, message):
@@ -52,6 +65,10 @@ def validate_lock(online=False):
     require("BSD-3-Clause" in (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8") and
             "Redistribution and use" in (ROOT / "LICENSE").read_text("utf-8"), "Missing license notices")
     workflow = (ROOT / ".github/workflows/ci.yml").read_text("utf-8")
+    for spec in lock["achievements"].values():
+        require(re.fullmatch("[a-f0-9]{40}", spec["commit"]) and re.fullmatch("[a-f0-9]{64}", spec["license_sha256"])
+                and f"repository: {spec['project']}\n          ref: {spec['commit']}\n" in workflow,
+                "Achievement dependency pin mismatch")
     uses = set(re.findall(r"uses:\s+(\S+)", workflow))
     actions = lock["actions"]
     require(set(actions) == {"actions/checkout", "actions/upload-artifact", "actions/download-artifact"}
@@ -108,8 +125,14 @@ def libraries(path, platform):
     if platform.startswith("windows-"):
         lines = subprocess.check_output(["dumpbin", "/dependents", path]).decode(errors="replace")
         libs = re.findall(r"^\s*([-\w.]+\.dll)\s*$", lines.lower(), re.M)
-        valid = all(x in {"kernel32.dll", "advapi32.dll", "bcrypt.dll", "user32.dll"} or
-                    x.startswith("api-ms-win-") for x in libs)
+        allowed = {"kernel32.dll", "advapi32.dll", "bcrypt.dll", "user32.dll"}
+        if Path(path).name == LAUNCHER:
+            allowed.update({"gdiplus.dll", "comdlg32.dll", "shell32.dll", "ole32.dll", "comctl32.dll",
+                            "dwmapi.dll", "gdi32.dll"})
+        else:
+            allowed.update({"winhttp.dll", "credui.dll"})
+            require({"winhttp.dll", "credui.dll"} <= set(libs), "CLI missing achievement support")
+        valid = all(x in allowed or x.startswith("api-ms-win-") for x in libs)
     elif platform.startswith("linux-"):
         lines = subprocess.check_output(["readelf", "-d", path], env=dict(os.environ, LC_ALL="C")).decode()
         libs = re.findall(r"NEEDED.*?\[(.*?)\]", lines)
@@ -130,16 +153,33 @@ def write_archive(path, files, exe):
             for name, data in files.items():
                 item = zipfile.ZipInfo(name)
                 item.create_system = 3
-                item.external_attr = (stat.S_IFREG | (0o755 if name == exe else 0o644)) << 16
+                item.external_attr = (stat.S_IFREG | (0o755 if name in (exe, LAUNCHER) else 0o644)) << 16
                 archive.writestr(item, data, compress_type=zipfile.ZIP_DEFLATED)
     else:
         with tarfile.open(path, "w:gz") as archive:
             for name, data in files.items():
                 item = tarfile.TarInfo(name)
                 item.size = len(data)
-                item.mode = 0o755 if name == exe else 0o644
+                item.mode = 0o755 if name in (exe, LAUNCHER) else 0o644
                 archive.addfile(item, io.BytesIO(data))
     path.with_name(path.name + ".sha256").write_bytes(f"{digest(path.read_bytes())}  {path.name}\n".encode())
+
+
+def achievement_pins():
+    return json.loads((ROOT / "deps.lock.json").read_bytes())["achievements"]
+
+
+def verify_windows(files, platform):
+    check_machine(files[LAUNCHER], platform)
+    pins = achievement_pins()
+    for key, filename in (("adapter", "LICENSE-native-achievements.txt"), ("rcheevos", "LICENSE-rcheevos.txt")):
+        require(digest(files[filename].replace(b"\r\n", b"\n")) == pins[key]["license_sha256"], "Wrong SDK license")
+    require(digest(files["sdk/native_achievements.hpp"].replace(b"\r\n", b"\n")) == pins["adapter"]["header_sha256"],
+            "Unexpected SDK interface")
+    for lib in ("sdk/NativeAchievements.lib", "sdk/content.lib"):
+        require(files[lib].startswith(b"!<arch>\n"), "Invalid client static library")
+    for name in CLIENT:
+        require(files[name] == (ROOT / name).read_bytes(), f"Wrong client input {name}")
 
 
 def verify(path, platform, source):
@@ -148,11 +188,13 @@ def verify(path, platform, source):
     require(checksum == f"{digest(path.read_bytes())}  {path.name}\n".encode(), "Archive checksum mismatch")
     exe = executable(platform)
     expected = {*LEGAL, exe, "package.json"}
+    if platform.startswith("windows-"):
+        expected.update({LAUNCHER, *SDK, *CLIENT})
     files = {}
 
     def member(name, size, mode):
         require(name in expected and name not in files and 0 < size <= 32 * 1024**2, "Unexpected archive member")
-        require(mode == (0o755 if name == exe else 0o644), "Incorrect file permissions")
+        require(mode == (0o755 if name in (exe, LAUNCHER) else 0o644), "Incorrect file permissions")
 
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
@@ -176,6 +218,10 @@ def verify(path, platform, source):
             and metadata["configuration"] == "Release", "Incomplete build provenance")
     for name in LEGAL:
         require(files[name] == (ROOT / name).read_bytes(), f"Wrong {name}")
+    if platform.startswith("windows-"):
+        require(metadata.get("launcher_libraries") and {"winhttp.dll", "credui.dll"} <= set(metadata["libraries"]),
+                "Missing Windows client dependencies")
+        verify_windows(files, platform)
     check_machine(files[exe], platform)
     return files
 
@@ -192,11 +238,19 @@ def package(platform):
     with tempfile.TemporaryDirectory(dir=PACKAGES) as temp:
         stage = Path(temp) / "stage"
         subprocess.run(["cmake", "--install", BUILD, "--prefix", stage], check=True)
-        require({f.name for f in stage.iterdir()} == {*LEGAL, exe}, "Unexpected installation contents")
-        files = {p.name: p.read_bytes() for p in sorted(stage.iterdir())}
+        windows = platform.startswith("windows-")
+        expected = {*LEGAL, exe}
+        if windows:
+            expected.update({LAUNCHER, *SDK})
+        files = {p.relative_to(stage).as_posix(): p.read_bytes() for p in sorted(stage.rglob("*")) if p.is_file()}
+        require(files.keys() == expected, "Unexpected installation contents")
+        if windows:
+            files.update({name: (ROOT / name).read_bytes() for name in CLIENT})
         metadata = dict(source=source, platform=platform, compiler=compiler, cmake=cmake, configuration=config,
                         ninja=subprocess.check_output(["ninja", "--version"], text=True).strip(),
                         libraries=libraries(stage / exe, platform), sha256={k: digest(v) for k, v in files.items()})
+        if windows:
+            metadata["launcher_libraries"] = libraries(stage / LAUNCHER, platform)
         files["package.json"] = (json.dumps(metadata, sort_keys=True, indent=2) + "\n").encode()
         path = Path(temp) / name
         write_archive(path, files, exe)
@@ -204,10 +258,17 @@ def package(platform):
         clean = Path(temp) / "clean install"
         clean.mkdir()
         for filename, data in payload.items():
+            (clean / filename).parent.mkdir(parents=True, exist_ok=True)
             (clean / filename).write_bytes(data)
         (clean / exe).chmod(0o755)
         subprocess.run([sys.executable, ROOT / "tests/content.py", clean / exe, version], cwd=clean,
                        check=True, timeout=60)
+        if windows:
+            require(b"achievements" in subprocess.check_output([clean / exe, "--help"], cwd=clean, timeout=10),
+                    "Client has no account command")
+            subprocess.run([clean / LAUNCHER, "--self-test"], cwd=clean, check=True, timeout=20)
+            subprocess.run([sys.executable, "-I", ROOT / "tests/installed_client.py", clean],
+                           cwd=clean, check=True, timeout=90)
         for asset in (name, name + ".sha256"):
             (Path(temp) / asset).replace(PACKAGES / asset)
     print(f"Verified {name} from {source['commit']}")

@@ -109,8 +109,16 @@ def materialize(spec, destination=None, include=None):
         raise ValueError(f"License mismatch for {project}")
 
 
+def toolchain_lock():
+    # The host-only SDK is independently hashed in the interactive link recipe.
+    # Keep the canonical pre-SDK lock encoding for compatible CPU objects.
+    sources = json.loads(LOCK.read_bytes())
+    sources.pop("achievements", None)
+    return hashlib.sha256((json.dumps(sources, indent=2) + "\n").encode("utf-8")).hexdigest()
+
+
 def compiler_identity():
-    return {"lock": sha(LOCK), "generator": sha(GENERATOR), "header": sha(SOURCE / "include/recomp.h")}
+    return {"lock": toolchain_lock(), "generator": sha(GENERATOR), "header": sha(SOURCE / "include/recomp.h")}
 
 
 def main():

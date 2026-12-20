@@ -1,6 +1,6 @@
 # Third-party notices
 
-The default cartridge CLI links no third-party project library. The optional Windows NativeAchievements SDK links [rcheevos](https://github.com/RetroAchievements/rcheevos/tree/v12.5.0). Its license is installed alongside the enabled CLI as LICENSE-rcheevos.txt. The compiler and host system libraries retain their own terms. No SDK, game, firmware or prepared game code is included.
+The Windows package includes the [NativeAchievements adapter](https://github.com/fabegalo/native-achievements) (BSD-3-Clause) and [rcheevos](https://github.com/RetroAchievements/rcheevos/tree/v12.5.0) (MIT). See LICENSE-native-achievements.txt and LICENSE-rcheevos.txt in that package. Other platforms build the cartridge CLI without these libraries. No game, firmware or prepared game code is included.
 
 Policy, version rules and packaging conventions are adapted from [x360-native](https://github.com/fabegalo/x360-native/tree/701a6fcecfdbb1c80028252f8dfd8b4caba7fc07) under BSD-3-Clause. The upstream notice follows.
 

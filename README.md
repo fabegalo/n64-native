@@ -14,6 +14,12 @@ n64-native recompiles MIPS code from Nintendo 64 cartridges to run the original 
 
 The command-line tool inspects cartridges and builds a local catalog. The offline compiler and runtime handle execution. On Windows x64, scripted controller input reached gameplay in *Ocarina of Time* and *Star Fox 64*. Physical controller play and consistent real-time performance remain unverified. See [results by title and platform](STATUS.md).
 
+## Windows package
+
+Extract the package to a writable folder and open **n64-launcher.exe**. The first preparation downloads and builds verified dependencies. Windows x64 play requires Git, Python 3.9+, Visual Studio C++ Build Tools with the Windows SDK, CMake 3.25+, Ninja, Vulkan SDK 1.4.363.0 and a GPU with direct host memory import.
+
+RetroAchievements is included. Sign in from the launcher or with `n64-native.exe achievements`. Interactive sessions use the saved account in casual mode. Sign out to disable the service.
+
 ## Build from source
 
 Start with a full Git checkout, CMake 3.25+, Ninja, Python 3.9+ and a C++20 compiler. Replace `game.z64` with an authorized local cartridge image in Z64, V64 or N64 format.
@@ -102,7 +108,7 @@ After both offline compiler and Original GPU setup, build the pinned SDL adapter
 
 The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM and EEPROM writes.
 
-**RetroAchievements (optional, Windows x64).** Build the [NativeAchievements SDK](https://github.com/fabegalo/ps2-native/tree/main/integrations/retroachievements) in Release with `/MT`. Configure this build with `-DNativeAchievements_DIR=<SDK install directory>` and rerun GPU setup. Use `n64-native achievements` to sign in or out. Add `--achievements` to `--play` to enable Casual mode for that session. Ordinary play runs without account access.
+**RetroAchievements.** For source builds, build the [pinned SDK](https://github.com/fabegalo/native-achievements) in Release with `/MT` and configure the preset with `-DNativeAchievements_DIR:PATH=<install directory>`. Use `--no-achievements` for an offline session.
 
 </details>
 

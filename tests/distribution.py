@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from package import (LEGAL, PLATFORMS, REPOSITORY, ROOT, archive_name, check_machine, digest,
+from package import (SDK, CLIENT, LAUNCHER, LEGAL, PLATFORMS, REPOSITORY, ROOT, archive_name, check_machine, digest,
                      executable, libraries, validate_lock, verify, write_archive)
 from release import authorize, check_assets, notes, precedence
 
@@ -72,9 +72,24 @@ class Distribution(unittest.TestCase):
             path = self.root / archive_name("0.1.0", target)
             files = {name: (ROOT / name).read_bytes() for name in LEGAL}
             files[exe] = binary(target)
+            if target.startswith("windows-"):
+                files.update({name: (ROOT / name).read_bytes() for name in CLIENT})
+                files.update({name: b"!<arch>\nfixture" for name in SDK})
+                files[LAUNCHER] = binary(target)
             meta = dict(source=self.source, platform=target, compiler="test", libraries=["test"],
                         cmake="3.25", ninja="1", configuration="Release",
                         sha256={k: digest(v) for k, v in files.items()})
+            if target.startswith("windows-"):
+                meta.update(libraries=["winhttp.dll", "credui.dll"], launcher_libraries=["kernel32.dll"])
+                # Synthetic archives exercise structure and architecture. CI additionally
+                # validates the pinned text hashes and links the actual installed libraries.
+                pins = json.loads(files["deps.lock.json"])["achievements"]
+                for pin in pins.values():
+                    pin["license_sha256"] = digest(files[SDK[0]])
+                pins["adapter"]["header_sha256"] = digest(files[SDK[0]])
+                mock = patch("package.achievement_pins", return_value=pins)
+                mock.start()
+                self.addCleanup(mock.stop)
             files["package.json"] = json.dumps(meta).encode()
             write_archive(path, files, exe)
             self.assertEqual(verify(path, target, self.source), files)
@@ -86,6 +101,19 @@ class Distribution(unittest.TestCase):
             write_archive(path, dict(files, LICENSE=b"wrong"), exe)
             with self.assertRaisesRegex(ValueError, "hash"):
                 verify(path, target, self.source)
+            if target.startswith("windows-"):
+                missing = dict(files)
+                missing.pop("sdk/NativeAchievements.lib")
+                write_archive(path, missing, exe)
+                with self.assertRaisesRegex(ValueError, "Incomplete"):
+                    verify(path, target, self.source)
+                bad = dict(files)
+                bad["LICENSE-rcheevos.txt"] = b"changed"
+                meta["sha256"]["LICENSE-rcheevos.txt"] = digest(bad["LICENSE-rcheevos.txt"])
+                bad["package.json"] = json.dumps(meta).encode()
+                write_archive(path, bad, exe)
+                with self.assertRaisesRegex(ValueError, "SDK license"):
+                    verify(path, target, self.source)
             files["../extra"] = b"x"
             write_archive(path, files, exe)
             with self.assertRaisesRegex(ValueError, "member"):

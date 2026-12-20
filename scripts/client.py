@@ -1,0 +1,75 @@
+"""Windows launcher entry point. Cartridge paths never pass through cmd.exe."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import aot
+import bootstrap_aot
+import bootstrap_gpu
+import bootstrap_session
+
+
+def find_build_tools():
+    # VS can install CMake and Ninja as components of a different instance
+    # from the selected C++ compiler. Respect a user-configured PATH first.
+    locator = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    if not locator.is_file():
+        return
+    for tool in ("cmake", "ninja"):
+        if shutil.which(tool):
+            continue
+        found = subprocess.check_output([locator, "-products", "*", "-utf8", "-find",
+                                         f"Common7/IDE/CommonExtensions/Microsoft/CMake/**/{tool}.exe"],
+                                        encoding="utf-8", timeout=15)
+        for line in found.splitlines():
+            path = Path(line)
+            if path.is_absolute() and path.is_file():
+                os.environ["PATH"] = str(path.parent) + os.pathsep + os.environ.get("PATH", "")
+                break
+
+
+def ensure(component, identity):
+    try:
+        if json.loads(component.RECEIPT.read_bytes()) == identity():
+            return
+    except (OSError, ValueError):
+        pass
+    tools = ["cmake", "ninja", "git", "cl"]
+    if component is bootstrap_gpu:
+        tools.append("glslc")
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        raise ValueError("Missing build tools on PATH: " + ", ".join(missing))
+    print("Preparing", component.__name__, flush=True)
+    subprocess.run([sys.executable, component.__file__], check=True, timeout=1800)
+
+
+def main():
+    action = os.environ["N64_NATIVE_ACTION"]
+    rom = Path(os.environ["N64_NATIVE_ROM"])
+    pif = os.environ.get("N64_NATIVE_PIF") or None
+    if action not in ("prepare", "run") or not rom.is_file():
+        raise ValueError("Select a cartridge to prepare or play")
+    if pif:
+        pif = Path(pif)
+        aot.pif_handoff(pif)
+    if aot.INSTALLED:
+        aot.achievements_sdk()
+    find_build_tools()
+    ensure(bootstrap_aot, bootstrap_aot.compiler_identity)
+    ensure(bootstrap_gpu, bootstrap_gpu.identity)
+    ensure(bootstrap_session, bootstrap_session.identity)
+    status, result = aot.run_passes(action, rom, pif=pif, ipl3=True, original_gpu=True, play=True)
+    print(json.dumps(result, sort_keys=True))
+    return status
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"n64-native: {error}", file=sys.stderr)
+        sys.exit(1)

@@ -14,6 +14,12 @@ O n64-native recompila o código MIPS de cartuchos de Nintendo 64 para executar 
 
 A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local. A execução usa o recompilador offline e o ambiente nativo. No Windows x64, comandos programados de controle chegaram a trechos jogáveis de *Ocarina of Time* e *Star Fox 64*. Ainda falta validar o uso de controle físico e o desempenho sustentado em tempo real. Veja os [resultados por jogo e plataforma](STATUS.md).
 
+## Pacote Windows
+
+Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. A primeira preparação busca e compila as dependências verificadas. Para jogar no Windows x64, instale Git, Python 3.9+, Visual Studio C++ Build Tools com o Windows SDK, CMake 3.25+, Ninja e Vulkan SDK 1.4.363.0. É necessária uma GPU com suporte à importação direta de memória do host.
+
+O pacote inclui o RetroAchievements. Entre pela opção de conta ou com `n64-native.exe achievements`. As sessões interativas usam a conta salva no modo casual. Sair da conta desativa o serviço.
+
 ## Compilar a partir do código-fonte
 
 Use um clone Git completo, CMake 3.25 ou superior, Ninja, Python 3.9 ou superior e um compilador C++20. Substitua `game.z64` por uma imagem de cartucho autorizada nos formatos Z64, V64 ou N64.
@@ -94,7 +100,7 @@ Após preparar o compilador AOT e o Original GPU, compile o adaptador SDL fixado
 
 A janela apresenta a saída VI e o áudio estéreo da AI. Use as setas para o analógico, Z/X para A/B, Espaço para Z, Enter para Start, Q/E para L/R, WASD para o direcional e IJKL para os botões C. Controles SDL usam o analógico esquerdo, os botões inferior/esquerdo, o gatilho esquerdo, Start, os botões superiores, o direcional e o analógico direito. Fechar a janela encerra a sessão e preserva as escritas concluídas na SRAM e na EEPROM.
 
-**RetroAchievements (opcional, Windows x64).** Compile o [SDK NativeAchievements](https://github.com/fabegalo/ps2-native/tree/main/integrations/retroachievements) em Release com `/MT`. Configure este projeto com `-DNativeAchievements_DIR=<diretório de instalação do SDK>` e repita a preparação da GPU. Use `n64-native achievements` para entrar ou sair da conta. Acrescente `--achievements` a `--play` para ativar o modo Casual nessa sessão. O jogo sem essa opção não acessa a conta.
+**RetroAchievements.** Nos builds de código-fonte, compile o [SDK fixado](https://github.com/fabegalo/native-achievements) em Release com `/MT` e configure o preset com `-DNativeAchievements_DIR:PATH=<pasta de instalação>`. Use `--no-achievements` para uma sessão offline.
 
 </details>
 

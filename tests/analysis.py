@@ -21,6 +21,7 @@ import rsp
 import emit
 import bootstrap_aot
 import bootstrap_gpu
+import client
 from checkpoint import Checkpoint
 from bootstrap_aot import LOCK, validate_sources
 
@@ -30,7 +31,55 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
-    def test_achievements_require_opt_in_and_consistent_sdk(self):
+    def test_host_sdk_does_not_invalidate_cpu_units(self):
+        expected = bootstrap_aot.toolchain_lock()
+        data = json.loads(LOCK.read_bytes())
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap_aot, "LOCK", Path(tmp)/"lock.json"):
+            data["achievements"]["adapter"]["commit"] = "0" * 40
+            bootstrap_aot.LOCK.write_text(json.dumps(data))
+            self.assertEqual(bootstrap_aot.toolchain_lock(), expected)
+            data["n64recomp_sources"][0]["commit"] = "0" * 40
+            bootstrap_aot.LOCK.write_text(json.dumps(data))
+            self.assertNotEqual(bootstrap_aot.toolchain_lock(), expected)
+
+    def test_achievements_follow_interactive_sessions_only(self):
+        with patch.object(aot, "WIN", True), patch.object(aot, "INSTALLED", True):
+            self.assertTrue(aot.achievements_enabled(True, None))
+            self.assertFalse(aot.achievements_enabled(False, None))
+            self.assertFalse(aot.achievements_enabled(True, False))
+
+    @patch("client.find_build_tools")
+    def test_launcher_prepares_the_interactive_variant_without_shell_paths(self, _tools):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(client, "ensure") as ensure, \
+                patch.object(aot, "run_passes", return_value=(0, {})) as run:
+            rom = Path(tmp) / "Tést & %PATH% !.z64"
+            rom.write_bytes(b"test")
+            with patch.dict(os.environ, N64_NATIVE_ROM=str(rom), N64_NATIVE_ACTION="prepare", N64_NATIVE_PIF=""):
+                self.assertEqual(client.main(), 0)
+                run.assert_called_once_with("prepare", rom, pif=None, ipl3=True, original_gpu=True, play=True)
+                self.assertEqual(ensure.call_count, 3)
+                os.environ["N64_NATIVE_ACTION"] = "unknown"
+                with self.assertRaises(ValueError):
+                    client.main()
+                self.assertEqual(ensure.call_count, 3)
+
+    @patch("client.shutil.which", return_value="tool")
+    def test_launcher_reuses_verified_tools_only(self, which):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap_gpu, "RECEIPT", Path(tmp)/"tools.json"), \
+                patch.object(client.subprocess, "run") as run:
+            client.ensure(bootstrap_gpu, lambda: {})
+            self.assertEqual(run.call_count, 1)
+            bootstrap_gpu.RECEIPT.write_text("{}", encoding="ascii")
+            client.ensure(bootstrap_gpu, lambda: {})
+            self.assertEqual(run.call_count, 1)
+            client.ensure(bootstrap_gpu, lambda: {"different": True})
+            self.assertEqual(run.call_count, 2)
+            which.return_value = None
+            with self.assertRaisesRegex(ValueError, "glslc"):
+                client.ensure(bootstrap_gpu, lambda: {"different": True})
+            self.assertEqual(run.call_count, 2)
+
+    def test_achievements_require_interactive_session_and_consistent_sdk(self):
         with self.assertRaisesRegex(ValueError, "requires --play"):
             aot.probe("run", Path("absent"), achievements=True)
         with self.assertRaisesRegex(ValueError, "single interactive pass"):

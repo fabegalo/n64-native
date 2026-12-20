@@ -59,12 +59,27 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: runner.os == 'Windows'
+        with:
+          repository: fabegalo/native-achievements
+          ref: 763629eaa593b8c5160abe68c8002cc2ad17c0ee
+          path: .local/achievements/adapter
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: runner.os == 'Windows'
+        with:
+          repository: RetroAchievements/rcheevos
+          ref: 1433173220a7eaede6a9ed7a18e94117be1821e0
+          path: .local/achievements/rcheevos
+          persist-credentials: false
       - name: Build and test with MSVC, then verify the clean installation
         if: runner.os == 'Windows'
         shell: cmd
         run: |
           call scripts\devshell.cmd python scripts\bootstrap_aot.py || exit /b 1
-          call scripts\devshell.cmd cmake --preset release -DN64_TEST_RUNTIME=ON || exit /b 1
+          call scripts\devshell.cmd python scripts\bootstrap_achievements.py || exit /b 1
+          call scripts\devshell.cmd cmake --preset release -DN64_TEST_RUNTIME=ON -DNativeAchievements_DIR:PATH=.local/achievements/sdk || exit /b 1
           call scripts\devshell.cmd cmake --build --preset release || exit /b 1
           ctest --preset release || exit /b 1
           call scripts\devshell.cmd python scripts\package.py %PLATFORM% || exit /b 1

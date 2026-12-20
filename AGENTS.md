@@ -39,6 +39,8 @@ Selective HLE, original firmware and hybrid approaches remain valid where suppor
 
 ## 4. Implementation, correctness and validation
 
+Build for the installed product. Keep dependencies declared and paths portable. Use incremental builds and focused tests by default. Check a clean install only when packaging, dependencies or first-run behavior changes, and before release. Reuse equivalent CI evidence for the same revision.
+
 **Resume.** On an open-ended request, check the relevant part of `STATUS.md` against HEAD, the working tree and any active session. Continue one observable outcome. Treat measured slowdowns as regressions. Otherwise prioritize the earliest shared blocker or bottleneck limiting real use. Choose the next test yourself within approved scope. Define the expected observation before editing. Keep the solution correct, efficient and maintainable. No skill or skill mode is required.
 
 **Evidence.** For uncertain hardware, API or compiler behavior, search online and read the relevant primary source or hardware test. Compare the pinned implementation and an independent reference when ambiguous. A starting point for RDP output comparison, separate from pacing is [this reference](https://github.com/Themaister/parallel-rdp). Check revision and licensing. Tie the source or symbol to a falsifiable local test. State gaps if unavailable. Reuse valid evidence for routine work. After two attempts without new evidence, change the observation or hypothesis. If blocked, continue independent authorized work. Leave only the verified result, rejected hypothesis and next decisive test in the commit or existing record when useful.

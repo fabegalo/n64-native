@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bootstrap_aot import LOCK, ROOT, TOOLS, materialize, sha
+from bootstrap_aot import LOCK, ROOT, TOOLS, materialize, sha, toolchain_lock
 
 GPU = TOOLS / "gpu"
 BUILD = ROOT / ".local/build/release"
@@ -72,9 +72,11 @@ def shaders(glslc):
 
 
 def identity():
-    files = ["deps.lock.json", "CMakeLists.txt", "scripts/bootstrap_gpu.py", "scripts/bootstrap_aot.py",
+    files = ["CMakeLists.txt", "cmake/renderer.cmake", "scripts/bootstrap_gpu.py", "scripts/bootstrap_aot.py",
              "src/runtime/original_gpu.cpp", "src/runtime/original_gpu.hpp", "src/runtime/memory.hpp"]
-    return dict(inputs={p: sha(ROOT / p) for p in files}, library=sha(LIB), shaders=sha(GPU / "shaders/slangmosh.hpp"))
+    inputs = {p: sha(ROOT / p) for p in files}
+    inputs["deps.lock.json"] = toolchain_lock()
+    return dict(inputs=inputs, library=sha(LIB), shaders=sha(GPU / "shaders/slangmosh.hpp"))
 
 
 def prepare_shaders(lock):
