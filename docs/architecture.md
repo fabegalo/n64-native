@@ -28,11 +28,13 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **RDP batching approved on 2026-12-12.** Group commands in order and synchronize before conflicting memory access, completion interrupts and VI readback. Verify equivalent memory, video, audio and guest timing. The initial optimization only leaves register-only commands queued across submissions.
 
+**Qt desktop launcher approved on 2026-12-20.** A Qt 6 Quick front end replaces the Win32 launcher. It links no hardware, content or AOT code. Files are identified by `n64-native inspect` and the verified PIF table; preparation and play run `scripts/client.py` in the developer shell. Library, settings and saves stay under `.local`. The Windows package ships pinned official Qt 6.8.3 libraries under the LGPL-3.0, dynamically linked.
+
 **Preparation checkpoints approved for evaluation on 2026-12-12.** Only offline discovery may restore a local checkpoint in a newly prepared executable. Verify ROM and firmware identity, runtime and compiler versions, input and save state, memory and all device state including the RDP. Require equivalence to a full boot and retain a cold boot for final validation. A live session never changes its dispatch table.
 
 | Boundary | Present scope and proposed contract |
 |---|---|
-| 1. Management launcher | The CLI inspects, imports and lists. Future library UI would use the same functions, expose graphics, audio and controls, show real progress and errors, request preparation and launch sessions. |
+| 1. Management launcher | The CLI inspects, imports and lists. The Qt launcher keeps a library of user files identified through the same CLI, shows real progress and errors, requests preparation and launches sessions through `scripts/client.py`. Graphics, audio and control settings are not exposed yet. |
 | 2. Content/catalog | Read-only originals, source and canonical SHA-256, byte order and header metadata. Later bind evidence for dependencies, code maps, microcodes and saves to the exact revision. Recheck source bytes before preparing. |
 | 3. Preparation and native execution | Offline analysis of VR4300 MIPS III and separately identified RSP programs, then native compilation. Own verified code ranges, relocations, dispatch tables, compiler inputs and receipts. An unresolved transfer stops with a location and reason. |
 | 4. Compatibility runtime + HLE | One logical machine owns registers, CP0, TLB, exceptions, caches, RDRAM, MMIO, event timing, DMA, interrupts, tasks, storage, input and audio. Original code and any approved HLE must observe the same state. |

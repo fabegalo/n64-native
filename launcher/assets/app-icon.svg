@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- n64-native launcher icon: original artwork, BSD-3-Clause. -->
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1a2032"/>
+      <stop offset="1" stop-color="#070a12"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="62" fill="url(#tile)" stroke="#2f6bff" stroke-opacity="0.65" stroke-width="6"/>
+  <rect x="62" y="62" width="132" height="132" rx="18" fill="#2f6bff"/>
+  <g fill="#163a96">
+    <rect x="82" y="72" width="13" height="16" rx="6.5"/>
+    <rect x="106" y="72" width="13" height="16" rx="6.5"/>
+    <rect x="130" y="72" width="13" height="16" rx="6.5"/>
+    <rect x="154" y="72" width="13" height="16" rx="6.5"/>
+  </g>
+  <rect x="81" y="110" width="94" height="65" rx="8" fill="#f2f5fb"/>
+  <polygon points="108,110 124,110 102,175 86,175" fill="#e8332b"/>
+  <polygon points="130,110 146,110 124,175 108,175" fill="#f6c218"/>
+  <polygon points="152,110 168,110 146,175 130,175" fill="#1fae5b"/>
+</svg>

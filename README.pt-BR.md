@@ -16,7 +16,7 @@ A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local.
 
 ## Pacote Windows
 
-Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. A primeira preparação busca e compila as dependências verificadas. Para jogar no Windows x64, instale Git, Python 3.9+, Visual Studio C++ Build Tools com o Windows SDK, CMake 3.25+, Ninja e Vulkan SDK 1.4.363.0. É necessária uma GPU com suporte à importação direta de memória do host.
+Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. Ele mantém uma biblioteca dos seus cartuchos e dumps de PIF opcionais, prepara os jogos e inicia as sessões; biblioteca, preparações e saves ficam na pasta `.local` do pacote. A primeira preparação busca e compila as dependências verificadas. Para jogar no Windows x64, instale Git, Python 3.9+, Visual Studio C++ Build Tools com o Windows SDK, CMake 3.25+, Ninja e Vulkan SDK 1.4.363.0. É necessária uma GPU com suporte à importação direta de memória do host.
 
 O pacote inclui o RetroAchievements. Entre pela opção de conta ou com `n64-native.exe achievements`. As sessões interativas usam a conta salva no modo casual. Sair da conta desativa o serviço.
 
@@ -41,6 +41,8 @@ cmake --build --preset release
 ctest --preset release
 ./.local/build/release/n64-native inspect game.z64
 ```
+
+O launcher desktop (Qt 6, LGPL-3.0) é compilado quando o CMake encontra o Qt 6.4+. `python scripts/bootstrap_qt.py windows-x64` instala o kit Windows fixado; passe o `QT_PREFIX` dele em `-DCMAKE_PREFIX_PATH`. Use `-DN64_LAUNCHER=ON` para exigi-lo ou `OFF` para pulá-lo.
 
 O comando `inspect` mostra o cabeçalho e a identificação do cartucho em JSON. Use `import game.z64 .local/catalog` com o mesmo executável para catalogar o arquivo e `list .local/catalog` para consultar os registros. Mantenha a pasta privada porque o catálogo guarda caminhos absolutos. O arquivo do cartucho permanece em modo de leitura.
 

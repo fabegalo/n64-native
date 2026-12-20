@@ -7,8 +7,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from package import (SDK, CLIENT, LAUNCHER, LEGAL, PLATFORMS, REPOSITORY, ROOT, archive_name, check_machine, digest,
-                     executable, libraries, validate_lock, verify, write_archive)
+from package import (SDK, CLIENT, LAUNCHER, LAUNCHER_FILES, LEGAL, PLATFORMS, QT_CORE, REPOSITORY, ROOT, archive_name,
+                     check_machine, digest, executable, libraries, validate_lock, verify, write_archive)
 from release import authorize, check_assets, notes, precedence
 
 
@@ -74,8 +74,14 @@ class Distribution(unittest.TestCase):
             files[exe] = binary(target)
             if target.startswith("windows-"):
                 files.update({name: (ROOT / name).read_bytes() for name in CLIENT})
+                files.update({name: (ROOT / name).read_bytes() for name in LAUNCHER_FILES})
                 files.update({name: b"!<arch>\nfixture" for name in SDK})
                 files[LAUNCHER] = binary(target)
+                # The deployed Qt runtime: core members by shape, the source offer from the lock.
+                files.update({name: binary(target) for name in QT_CORE})
+                files["qml/QtQuick/qmldir"] = b"module QtQuick\n"
+                qt = json.loads(files["deps.lock.json"])["launcher_qt"]["sources"].values()
+                files["licenses/Qt/SOURCES.txt"] = "".join(f"{s['url']} {s['sha256']}\n" for s in qt).encode()
             meta = dict(source=self.source, platform=target, compiler="test", libraries=["test"],
                         cmake="3.25", ninja="1", configuration="Release",
                         sha256={k: digest(v) for k, v in files.items()})
@@ -114,6 +120,19 @@ class Distribution(unittest.TestCase):
                 write_archive(path, bad, exe)
                 with self.assertRaisesRegex(ValueError, "SDK license"):
                     verify(path, target, self.source)
+                for name, error in (("platforms/qwindows.dll", "Incomplete Qt runtime"),
+                                    ("licenses/Qt/SOURCES.txt", "Incomplete Qt runtime")):
+                    partial = dict(files)
+                    partial.pop(name)
+                    partial["package.json"] = json.dumps(dict(meta, sha256={k: digest(v) for k, v in partial.items()
+                                                                           if k != "package.json"})).encode()
+                    write_archive(path, partial, exe)
+                    with self.subTest(missing=name), self.assertRaisesRegex(ValueError, error):
+                        verify(path, target, self.source)
+                for name in ("helper.dll", "qml/../helper.dll", "plugins/other/x.dll"):
+                    write_archive(path, dict(files, **{name: b"x"}), exe)
+                    with self.subTest(extra=name), self.assertRaisesRegex(ValueError, "member"):
+                        verify(path, target, self.source)
             files["../extra"] = b"x"
             write_archive(path, files, exe)
             with self.assertRaisesRegex(ValueError, "member"):

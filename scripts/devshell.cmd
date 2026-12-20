@@ -5,6 +5,8 @@ if /i "%PROCESSOR_ARCHITECTURE%"=="ARM64" set "arch=arm64"
 if /i "%PROCESSOR_ARCHITEW6432%"=="ARM64" set "arch=arm64"
 set "vswhere=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
 if not exist "%vswhere%" exit /b 1
+rem VsDevCmd.bat itself runs vswhere.exe by name.
+set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
 for /f "usebackq delims=" %%i in (`"%vswhere%" -latest -products * -property installationPath`) do set "vs=%%i"
 if not defined vs exit /b 1
 call "%vs%\Common7\Tools\VsDevCmd.bat" -no_logo -arch=%arch% -host_arch=%arch%

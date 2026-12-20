@@ -2,6 +2,10 @@
 
 The Windows package includes the [NativeAchievements adapter](https://github.com/fabegalo/native-achievements) (BSD-3-Clause) and [rcheevos](https://github.com/RetroAchievements/rcheevos/tree/v12.5.0) (MIT). See LICENSE-native-achievements.txt and LICENSE-rcheevos.txt in that package. Other platforms build the cartridge CLI without these libraries. No game, firmware or prepared game code is included.
 
+## Desktop launcher
+
+The Windows launcher uses [Qt 6.8.3](https://www.qt.io/) (Core, Gui, Qml, Quick, Quick Controls, Svg and the image-format plugins) under the LGPL-3.0, linked dynamically. The Windows package carries the unmodified official Qt libraries next to `n64-launcher.exe`, where they can be replaced. Its `licenses/Qt` folder holds Qt's license texts, the third-party attributions inside Qt and the SHA-256-pinned source archives that correspond to the shipped binaries; [the lock](deps.lock.json) pins the same archives and the binary kits used to build. The package also carries the Microsoft Visual C++ runtime DLLs under the Visual Studio redistribution terms in `licenses/Microsoft/Redist.txt`. The launcher's own code and artwork are part of this project under BSD-3-Clause.
+
 Policy, version rules and packaging conventions are adapted from [x360-native](https://github.com/fabegalo/x360-native/tree/701a6fcecfdbb1c80028252f8dfd8b4caba7fc07) under BSD-3-Clause. The upstream notice follows.
 
 ```text

@@ -39,7 +39,7 @@ jobs:
   package:
     needs: tooling
     name: Release / ${{ matrix.platform }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -79,7 +79,12 @@ jobs:
         run: |
           call scripts\devshell.cmd python scripts\bootstrap_aot.py || exit /b 1
           call scripts\devshell.cmd python scripts\bootstrap_achievements.py || exit /b 1
-          call scripts\devshell.cmd cmake --preset release -DN64_TEST_RUNTIME=ON -DNativeAchievements_DIR:PATH=.local/achievements/sdk || exit /b 1
+          rem The desktop launcher's Qt kit, pinned by size and SHA-256 in deps.lock.json.
+          python scripts\bootstrap_qt.py %PLATFORM% > "%RUNNER_TEMP%\qt.env" || exit /b 1
+          for /f "usebackq tokens=1,* delims==" %%a in ("%RUNNER_TEMP%\qt.env") do set "%%a=%%b"
+          set "QT_ARGS=-DN64_LAUNCHER=ON -DCMAKE_PREFIX_PATH=%QT_PREFIX%"
+          if defined QT_HOST set "QT_ARGS=%QT_ARGS% -DQT_HOST_PATH=%QT_HOST%"
+          call scripts\devshell.cmd cmake --preset release -DN64_TEST_RUNTIME=ON -DNativeAchievements_DIR:PATH=.local/achievements/sdk %QT_ARGS% || exit /b 1
           call scripts\devshell.cmd cmake --build --preset release || exit /b 1
           ctest --preset release || exit /b 1
           call scripts\devshell.cmd python scripts\package.py %PLATFORM% || exit /b 1

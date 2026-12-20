@@ -1,4 +1,7 @@
-"""Prove the installed Windows code can resolve and link the bundled SDK in isolation."""
+"""Prove the installed Windows code can resolve and link the bundled SDK, and the launcher's probe
+reads cartridges through the installed CLI, in isolation."""
+import json
+import os
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
@@ -32,6 +35,15 @@ subprocess.run(["cl", *aot.FLAGS, "/Isrc/content", "/Isdk", source, library, aot
                 "winhttp.lib", "credui.lib", "user32.lib", "advapi32.lib", "shell32.lib", "gdi32.lib"],
                check=True, cwd=root, timeout=45)
 subprocess.run([root/"sdk_check.exe"], check=True, cwd=root, timeout=10)
+
+# The launcher identifies files through the installed CLI, never a development build.
+cartridge = root/"probe_check.z64"
+cartridge.write_bytes((0x80371240).to_bytes(4, "big") + bytes(0x1c) + b"PROBE CHECK".ljust(20) + bytes(4096 - 0x34))
+env = {k: v for k, v in os.environ.items() if k != "N64_NATIVE_CLI"}
+record = json.loads(subprocess.run([sys.executable, "-I", root/"launcher/probe.py", cartridge], env=env, cwd=root,
+                                   check=True, capture_output=True, timeout=30).stdout)
+if not record["ok"] or record["system"] != "n64" or record["headerTitle"] != "PROBE CHECK":
+    raise RuntimeError(f"Installed launcher probe failed: {record}")
 
 original = aot.sha
 with patch.object(aot, "sha", side_effect=lambda path: "0" * 64 if path == library else original(path)):

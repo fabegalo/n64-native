@@ -16,7 +16,7 @@ The command-line tool inspects cartridges and builds a local catalog. The offlin
 
 ## Windows package
 
-Extract the package to a writable folder and open **n64-launcher.exe**. The first preparation downloads and builds verified dependencies. Windows x64 play requires Git, Python 3.9+, Visual Studio C++ Build Tools with the Windows SDK, CMake 3.25+, Ninja, Vulkan SDK 1.4.363.0 and a GPU with direct host memory import.
+Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies. Windows x64 play requires Git, Python 3.9+, Visual Studio C++ Build Tools with the Windows SDK, CMake 3.25+, Ninja, Vulkan SDK 1.4.363.0 and a GPU with direct host memory import.
 
 RetroAchievements is included. Sign in from the launcher or with `n64-native.exe achievements`. Interactive sessions use the saved account in casual mode. Sign out to disable the service.
 
@@ -41,6 +41,8 @@ cmake --build --preset release
 ctest --preset release
 ./.local/build/release/n64-native inspect game.z64
 ```
+
+The desktop launcher (Qt 6, LGPL-3.0) builds when CMake finds Qt 6.4+. `python scripts/bootstrap_qt.py windows-x64` installs the pinned Windows kit; pass its `QT_PREFIX` as `-DCMAKE_PREFIX_PATH`. Use `-DN64_LAUNCHER=ON` to require it or `OFF` to skip it.
 
 `inspect` reports the cartridge header and file identity as JSON. Use `import game.z64 .local/catalog` with the same executable to catalog the file, then `list .local/catalog` to see the entries. Keep this folder private because the catalog records absolute paths. The cartridge stays read-only.
 
