@@ -48,6 +48,16 @@ def fetch(spec):
     return archive
 
 
+def extract_command(archive, destination):
+    # Qt's archives are LZMA 7z. 7-Zip reads them everywhere; the libarchive tar in
+    # Windows 11 does too, but the one on Windows Server 2022 lacks the LZMA codec.
+    # A GNU tar earlier on PATH reads neither, so the system tar is named by path.
+    sevenzip = shutil.which("7z") or Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip/7z.exe"
+    if Path(sevenzip).is_file():
+        return [sevenzip, "x", "-y", "-bso0", "-bsp0", f"-o{destination}", archive]
+    return [Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/tar.exe", "-xf", archive, "-C", destination]
+
+
 def install(kit):
     lock = pins()
     prefix = QT / kit
@@ -59,11 +69,9 @@ def install(kit):
     extracted = QT / f"{kit}.extract"
     shutil.rmtree(extracted, ignore_errors=True)
     extracted.mkdir(parents=True)
-    # The system tar (libarchive) reads 7z; a GNU tar earlier on PATH would not.
-    tar = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/tar.exe"
     for spec in lock["kits"][kit].values():
         # Each archive holds paths relative to the kit prefix (bin/, lib/, qml/, ...).
-        subprocess.run([tar, "-xf", fetch(spec), "-C", extracted], check=True, timeout=900)
+        subprocess.run(extract_command(fetch(spec), extracted), check=True, timeout=900)
     if not (extracted / "bin/Qt6Core.dll").is_file() or not (extracted / "lib/cmake/Qt6").is_dir():
         raise ValueError(f"Unexpected Qt archive layout for {kit}")
     extracted.replace(prefix)
