@@ -224,7 +224,8 @@ def checkpoint_unit(compiler, spec, timeout):
                        renderer=True)
 
 
-def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants=(), plans=None):
+def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants=(), plans=None,
+            *, staging=None):
     output = cache_path(spec)
     path = output / BINARY
     if output.exists():
@@ -233,6 +234,9 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
                 or receipt["analysis"] != summary(blocks)):
             raise ValueError(f"Damaged preparation {output.name}. Refusing to execute")
         return path, True
+    if staging is not None:
+        output = staging / output.name
+        path = output / BINARY
     CACHE.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=CACHE) as temp:
         work = Path(temp)
@@ -859,7 +863,7 @@ def session_output(native):
 
 
 def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False,
-          checkpoint=None, final=True, precompile_overlays=False):
+          checkpoint=None, final=True, precompile_overlays=False, staging=None):
     if precompile_overlays and (not ipl3 or action == "analyze"):
         raise ValueError("--precompile-overlays requires prepare or run with --ipl3")
     if play and (not original_gpu or not ipl3 or steps is not None or save_scan or action == "analyze"):
@@ -988,7 +992,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
             spec["checkpoint"] = checkpoint.build_inputs()
         else:
             checkpoint = None
-    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image, variants, plans)
+    exe, reused = prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, application, image,
+                          variants, plans, staging=staging)
     if mapping and not ipl3:
         result["fetch_page"] = spec["fetch_page"]
     if ipl3:
@@ -1067,11 +1072,22 @@ def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=Fal
             from checkpoint import Checkpoint
             checkpoint = Checkpoint(Path(directory))
         for count in range(1, passes + 1):
-            status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
-                                   steps=steps, save_scan=save_scan, play=play,
-                                   checkpoint=checkpoint, final=count == passes, precompile_overlays=precompile_overlays)
-            if not result.get("new_mapping_for_next_preparation"):
-                break
+            # Each new IPL3 mapping supersedes this pass's executable. Keep
+            # verified units and existing cache hits, but publish only the
+            # terminal build. Direct entry keeps fetch.json beside its binary.
+            stage = ipl3 and not play and count < passes
+            if stage:
+                CACHE.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=CACHE) if stage else nullcontext() as tmp:
+                staging = Path(tmp) if tmp else None
+                status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
+                                       steps=steps, save_scan=save_scan, play=play, checkpoint=checkpoint,
+                                       final=count == passes, precompile_overlays=precompile_overlays, staging=staging)
+                if not result.get("new_mapping_for_next_preparation"):
+                    if staging and not result["reused"]:
+                        name = result["preparation"]
+                        publish_directory(staging/name, CACHE/name)
+                    break
         if checkpoint:
             result["checkpoint_restores"] = checkpoint.restores
         if passes > 1:

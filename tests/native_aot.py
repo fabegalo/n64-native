@@ -1009,6 +1009,14 @@ class Native(unittest.TestCase):
         state = result["execution"]
         self.assertEqual(status, 0, state)
         self.assertEqual((state["v0"], state["pc"]), (42, "0x6004"))
+        self.assertGreater(result["passes"], 1)
+        self.assertLess(result["passes"], 7)
+        self.assertEqual(list(aot.CACHE.glob("*/" + aot.BINARY)),
+                         [aot.CACHE/result["preparation"]/aot.BINARY])
+        status, warm = aot.run_passes("run", self.rom, ipl3=True, passes=7)
+        self.assertEqual(status, 0)
+        self.assertTrue(warm["reused"])
+        self.assertEqual(warm["execution"], state)
 
     def pi_delay_slot(self, branch, *following):
         # DMA two pages to PA 0x4000 and map them at VA 0x6000/0x7000.

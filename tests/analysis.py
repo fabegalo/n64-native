@@ -571,6 +571,21 @@ class Discovery(unittest.TestCase):
         self.assertEqual(emit.search_anchors({1: first, 2: other, 3: first}),
                          {"a": (8, 3), "b": (4, 4)})
 
+    def test_interrupted_discovery_preserves_existing_preparation(self):
+        def interrupted(*args, staging, **kwargs):
+            (staging/"pending").mkdir()
+            (staging/"pending"/aot.BINARY).write_bytes(b"pending")
+            raise ValueError("invalid report")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(aot, "CACHE", Path(tmp)):
+            prior = aot.CACHE/"published"
+            prior.mkdir()
+            (prior/aot.BINARY).write_bytes(b"verified")
+            with patch.object(aot, "probe", interrupted), self.assertRaisesRegex(ValueError, "invalid report"):
+                aot.run_passes("run", None, ipl3=True, passes=2)
+            self.assertEqual(list(aot.CACHE.iterdir()), [prior])
+            self.assertEqual((prior/aot.BINARY).read_bytes(), b"verified")
+
     def test_pass_bounds(self):
         for action, boot in (("analyze", True), ("prepare", False), ("run", False)):
             with self.assertRaisesRegex(ValueError, "precompile-overlays"):
