@@ -79,6 +79,21 @@ def snapshot(path, ipl3=False):
     return meta, data
 
 
+def achievements_sdk():
+    config = RELEASE/"native-achievements.txt"
+    if not WIN or not config.is_file() or config.is_symlink():
+        raise ValueError("Configure the Windows Release CLI with NativeAchievements_DIR first")
+    header, header_sha, library, library_sha = config.read_text(encoding="utf-8").splitlines()
+    header, library = Path(header), Path(library)
+    if (not header.is_absolute() or not library.is_absolute() or
+            header.name != "native_achievements.hpp" or library.name != "NativeAchievements.lib" or
+            header.is_symlink() or library.is_symlink() or
+            sha(header) != header_sha or sha(library) != library_sha):
+        raise ValueError("NativeAchievements SDK changed. Reconfigure the Release CLI")
+    identity = dict(adapter=sha(ROOT/"src/runtime/achievements.hpp"), header=header_sha, library=library_sha)
+    return header.parent, library, identity
+
+
 def inputs(meta, original_gpu=False):
     if not RECEIPT.is_file():
         raise ValueError("Build the locked offline compiler with scripts/bootstrap_aot.py first")
@@ -298,6 +313,12 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
             if WIN:
                 cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
+                if "achievements" in spec:
+                    folder, library, identity = achievements_sdk()
+                    if identity != spec["achievements"]:
+                        raise ValueError("NativeAchievements SDK changed during preparation")
+                    # SDL already links user32, advapi32, shell32 and gdi32.
+                    cmd += ["/DN64_ACHIEVEMENTS", "/I" + str(folder), library, "winhttp.lib", "credui.lib"]
             else:
                 cmd += ["-DN64_SDL", "-I" + str(sdl/"include"), session_lib, "-lm", "-ldl"]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
@@ -863,7 +884,9 @@ def session_output(native):
 
 
 def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False,
-          checkpoint=None, final=True, precompile_overlays=False, staging=None):
+          checkpoint=None, final=True, precompile_overlays=False, staging=None, achievements=False):
+    if achievements and not play:
+        raise ValueError("--achievements requires --play")
     if precompile_overlays and (not ipl3 or action == "analyze"):
         raise ValueError("--precompile-overlays requires prepare or run with --ipl3")
     if play and (not original_gpu or not ipl3 or steps is not None or save_scan or action == "analyze"):
@@ -983,6 +1006,8 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         if not session_receipt.is_file() or json.loads(session_receipt.read_bytes()) != session_identity():
             raise ValueError("Build the locked SDL adapter with scripts/bootstrap_session.py")
         spec["session"] = session_identity()
+        if achievements:
+            spec["achievements"] = achievements_sdk()[2]
     if checkpoint:
         if not original_gpu or play or not ipl3:
             raise ValueError("Checkpoints require offline IPL3 and Original GPU")
@@ -1004,7 +1029,7 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         return 0, result
     args = [exe]
     if play:
-        args.append("--play")
+        args.append("--play-achievements" if achievements else "--play")
     if steps is not None:
         args.extend(["--steps", str(steps)])
     if save_scan:
@@ -1060,7 +1085,9 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
 
 
 def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False, steps=None, save_scan=False,
-               play=False, checkpoints=False, precompile_overlays=False):
+               play=False, checkpoints=False, precompile_overlays=False, achievements=False):
+    if achievements and passes != 1:
+        raise ValueError("--achievements requires a single interactive pass")
     if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
         raise ValueError("Use --passes 1..64 with run only")
     if checkpoints and (play or not ipl3 or not original_gpu or passes < 2):
@@ -1082,7 +1109,8 @@ def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=Fal
                 staging = Path(tmp) if tmp else None
                 status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
                                        steps=steps, save_scan=save_scan, play=play, checkpoint=checkpoint,
-                                       final=count == passes, precompile_overlays=precompile_overlays, staging=staging)
+                                       final=count == passes, precompile_overlays=precompile_overlays, staging=staging,
+                                       achievements=achievements)
                 if not result.get("new_mapping_for_next_preparation"):
                     if staging and not result["reused"]:
                         name = result["preparation"]
@@ -1106,6 +1134,7 @@ def main():
     parser.add_argument("--steps", type=int, help="IPL3 instruction limit, 1 to 800000000 (default 80000000)")
     parser.add_argument("--save-scan", action="store_true", help="save the last verified VI scan under .local/aot")
     parser.add_argument("--checkpoints", action="store_true", help="test offline overlay restoration and compare against full boot")
+    parser.add_argument("--achievements", action="store_true", help="enable RetroAchievements for --play (Windows SDK)")
     parser.add_argument("--play", action="store_true", help="open the approved SDL session until window close")
     parser.add_argument("--precompile-overlays", action="store_true", help="compile supported inventory images before their first guest load")
     args = parser.parse_args()
@@ -1113,7 +1142,7 @@ def main():
         status, result = run_passes(
             args.action, args.rom, ipl3=args.ipl3, pif=args.pif, passes=args.passes, original_gpu=args.original_gpu,
             steps=args.steps, save_scan=args.save_scan, play=args.play, checkpoints=args.checkpoints,
-            precompile_overlays=args.precompile_overlays)
+            precompile_overlays=args.precompile_overlays, achievements=args.achievements)
         print(json.dumps(result, sort_keys=True))
         return status
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

@@ -94,6 +94,8 @@ Após preparar o compilador AOT e o Original GPU, compile o adaptador SDL fixado
 
 A janela apresenta a saída VI e o áudio estéreo da AI. Use as setas para o analógico, Z/X para A/B, Espaço para Z, Enter para Start, Q/E para L/R, WASD para o direcional e IJKL para os botões C. Controles SDL usam o analógico esquerdo, os botões inferior/esquerdo, o gatilho esquerdo, Start, os botões superiores, o direcional e o analógico direito. Fechar a janela encerra a sessão e preserva as escritas concluídas na SRAM e na EEPROM.
 
+**RetroAchievements (opcional, Windows x64).** Compile o [SDK NativeAchievements](https://github.com/fabegalo/ps2-native/tree/main/integrations/retroachievements) em Release com `/MT`. Configure este projeto com `-DNativeAchievements_DIR=<diretório de instalação do SDK>` e repita a preparação da GPU. Use `n64-native achievements` para entrar ou sair da conta. Acrescente `--achievements` a `--play` para ativar o modo Casual nessa sessão. O jogo sem essa opção não acessa a conta.
+
 </details>
 
 ## Documentação e créditos

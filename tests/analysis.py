@@ -30,6 +30,30 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_achievements_require_opt_in_and_consistent_sdk(self):
+        with self.assertRaisesRegex(ValueError, "requires --play"):
+            aot.probe("run", Path("absent"), achievements=True)
+        with self.assertRaisesRegex(ValueError, "single interactive pass"):
+            aot.run_passes("run", Path("absent"), play=True, achievements=True, passes=2)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(aot, "WIN", True), patch.object(aot, "RELEASE", Path(tmp)):
+            with self.assertRaisesRegex(ValueError, "NativeAchievements_DIR"):
+                aot.achievements_sdk()
+            root = Path(tmp)
+            header, library = root/"native_achievements.hpp", root/"NativeAchievements.lib"
+            header.write_bytes(b"header")
+            library.write_bytes(b"library")
+            (root/"native-achievements.txt").write_text(
+                "\n".join([str(header), aot.sha(header), str(library), aot.sha(library)]), encoding="utf-8")
+            folder, chosen, identity = aot.achievements_sdk()
+            self.assertEqual((folder, chosen), (root, library))
+            self.assertEqual(identity["adapter"], aot.sha(aot.ROOT/"src/runtime/achievements.hpp"))
+            for file in (header, library):
+                contents = file.read_bytes()
+                file.write_bytes(b"different")
+                with self.assertRaisesRegex(ValueError, "SDK changed"):
+                    aot.achievements_sdk()
+                file.write_bytes(contents)
+
     def test_resident_partition(self):
         blocks = {pc: mips.Block(pc, [], pc) for pc in (12, 4, 0, 8)}
         self.assertEqual(emit.resident_parts(blocks, {4}), {})

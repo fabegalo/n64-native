@@ -1,5 +1,9 @@
 #include "machine.hpp"
 #include <charconv>
+#ifdef N64_ACHIEVEMENTS
+#include "achievements.hpp"
+#include <optional>
+#endif
 #ifdef N64_SDL
 #include "sdl_session.hpp"
 #endif
@@ -35,7 +39,12 @@ int main(int argc, char** argv) {
     const bool scan = false;
 #endif
     // Interactive sessions stop on host events, not a diagnostic budget.
+#ifdef N64_ACHIEVEMENTS
+    const bool achievements = mode == "--play-achievements";
+    const bool play = (mode == "--play" || achievements) && !steps;
+#else
     const bool play = mode == "--play" && !steps;
+#endif
 #if !defined(N64_SDL) || !defined(N64_ORIGINAL_GPU)
     if (play) return 2;
 #endif
@@ -70,9 +79,16 @@ int main(int argc, char** argv) {
         if (!std::cin.read(reinterpret_cast<char*>(eeprom.bytes.data()), eeprom.bytes.size())) return 1;
 #endif
 #ifdef N64_SDL
+#ifdef N64_ACHIEVEMENTS
+        std::optional<n64::AchievementHost> tracking;
+#endif
         if (play) {
             session = std::make_unique<n64::SdlSession>(false, true);
             state.host = session.get();
+#ifdef N64_ACHIEVEMENTS
+            if (achievements)
+                state.host = &tracking.emplace(*session, state, state.cartridge);
+#endif
             if (session->presents_vulkan()) state.display = session.get();
         }
 #endif

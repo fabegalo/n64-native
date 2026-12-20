@@ -102,6 +102,8 @@ After both offline compiler and Original GPU setup, build the pinned SDL adapter
 
 The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM and EEPROM writes.
 
+**RetroAchievements (optional, Windows x64).** Build the [NativeAchievements SDK](https://github.com/fabegalo/ps2-native/tree/main/integrations/retroachievements) in Release with `/MT`. Configure this build with `-DNativeAchievements_DIR=<SDK install directory>` and rerun GPU setup. Use `n64-native achievements` to sign in or out. Add `--achievements` to `--play` to enable Casual mode for that session. Ordinary play runs without account access.
+
 </details>
 
 ## Documentation and credits
