@@ -315,14 +315,18 @@ Flickable {
         ListView {
             id: recent
             Layout.fillWidth: true
-            Layout.preferredHeight: visible ? 150 * Theme.coverAspect + 92 : 0
+            // A horizontal view ignores topMargin, so each card is shifted GameCard.bleed down
+            // instead and the view reaches that far into the page padding: the hover lift and
+            // glow ring stay visible and the covers line up with the section title.
+            Layout.leftMargin: -10
+            Layout.rightMargin: -10
+            Layout.preferredHeight: visible ? 150 * Theme.coverAspect + 102 : 0
             visible: Launcher.recentGames.count > 0
             orientation: ListView.Horizontal
             spacing: 18
             clip: true
             leftMargin: 10
             rightMargin: 10
-            topMargin: 10
             model: Launcher.recentGames
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.horizontal: AppScrollBar {}
@@ -335,6 +339,8 @@ Flickable {
                 required favorite
                 required property var badges
                 required property real preparedAt
+                // ListView owns y, so the bleed offset goes through a transform.
+                transform: Translate { y: bleed }
                 width: 150
                 caption: badges.length > 0 ? badges[0] : ""
                 prepared: preparedAt > 0
