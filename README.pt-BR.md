@@ -12,11 +12,11 @@ O n64-native recompila o código MIPS de cartuchos de Nintendo 64 para executar 
 
 ## O que já funciona
 
-A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local. A execução usa o recompilador offline e o ambiente nativo. No Windows x64, comandos programados de controle chegaram a trechos jogáveis de *Ocarina of Time* e *Star Fox 64*. Ainda falta validar o uso de controle físico e o desempenho sustentado em tempo real. Veja os [resultados por jogo e plataforma](STATUS.md).
+A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local. A execução usa o recompilador offline e o ambiente nativo. No Windows x64, comandos programados de controle chegaram a trechos jogáveis de *Ocarina of Time* e *Star Fox 64*. Os primeiros 6.000 campos de *Ocarina of Time* rodaram em velocidade total, com janela e som, em um Ryzen 7 5700X3D ocioso com RTX 4070. Outros programas usando a CPU podem deixar a sessão lenta. Ainda falta validar o uso de controle físico e sessões mais longas em tempo real. Veja os [resultados por jogo e plataforma](STATUS.md).
 
 ## Pacote Windows
 
-Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. Ele mantém uma biblioteca dos seus cartuchos e dumps de PIF opcionais, prepara os jogos e inicia as sessões; biblioteca, preparações e saves ficam na pasta `.local` do pacote. A primeira preparação busca e compila as dependências verificadas. Para jogar no Windows x64, instale Git, Python 3.9+, Visual Studio C++ Build Tools com o Windows SDK, CMake 3.25+, Ninja e Vulkan SDK 1.4.363.0. É necessária uma GPU com suporte à importação direta de memória do host.
+Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. Ele mantém uma biblioteca dos seus cartuchos e dumps de PIF opcionais, prepara os jogos e inicia as sessões; biblioteca, preparações e saves ficam na pasta `.local` do pacote. A primeira preparação busca e compila as dependências verificadas e depois acompanha a inicialização do jogo para encontrar e traduzir o código. Isso pode levar mais de dez minutos. Uma sessão que chega a um código ainda não encontrado para e pede uma nova preparação. Para jogar no Windows x64, instale Git, Python 3.9+, Visual Studio C++ Build Tools com o Windows SDK, CMake 3.25+, Ninja e Vulkan SDK 1.4.363.0. É necessária uma GPU com suporte à importação direta de memória do host.
 
 O pacote inclui o RetroAchievements. Entre pela opção de conta ou com `n64-native.exe achievements`. As sessões interativas usam a conta salva no modo casual. Sair da conta desativa o serviço.
 

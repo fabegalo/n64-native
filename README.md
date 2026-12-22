@@ -12,11 +12,11 @@ n64-native recompiles MIPS code from Nintendo 64 cartridges to run the original 
 
 ## What runs today
 
-The command-line tool inspects cartridges and builds a local catalog. The offline compiler and runtime handle execution. On Windows x64, scripted controller input reached gameplay in *Ocarina of Time* and *Star Fox 64*. Physical controller play and consistent real-time performance remain unverified. See [results by title and platform](STATUS.md).
+The command-line tool inspects cartridges and builds a local catalog. The offline compiler and runtime handle execution. On Windows x64, scripted controller input reached gameplay in *Ocarina of Time* and *Star Fox 64*. The first 6,000 fields of *Ocarina of Time* ran at full speed in a window with sound on an idle Ryzen 7 5700X3D and RTX 4070. Other programs using the CPU can slow a session. Physical controller play and longer real-time sessions remain unverified. See [results by title and platform](STATUS.md).
 
 ## Windows package
 
-Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies. Windows x64 play requires Git, Python 3.9+, Visual Studio C++ Build Tools with the Windows SDK, CMake 3.25+, Ninja, Vulkan SDK 1.4.363.0 and a GPU with direct host memory import.
+Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies, then follows the game's startup to find and translate its code. This can take more than ten minutes. A session that reaches code not found yet stops and asks you to prepare again. Windows x64 play requires Git, Python 3.9+, Visual Studio C++ Build Tools with the Windows SDK, CMake 3.25+, Ninja, Vulkan SDK 1.4.363.0 and a GPU with direct host memory import.
 
 RetroAchievements is included. Sign in from the launcher or with `n64-native.exe achievements`. Interactive sessions use the saved account in casual mode. Sign out to disable the service.
 

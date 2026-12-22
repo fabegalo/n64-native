@@ -6,7 +6,7 @@ Windows x64 is the local reference. MSVC 19.52, CMake 3.31.6, Ninja 1.13.1 and P
 
 | Target | Local evidence | Interactive console | Distribution-qualified | Gameplay |
 |---|---|---|---|---|
-| Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title, file selection and save creation | No | Scripted input only (CZLE, NFXE, NTKE) |
+| Windows x64 | CLI, CPU/RSP AOT, Vulkan RDP/VI and SDL title session tested | Title, file selection and save creation | Clean package, launcher preparation and session checked 2026-12-22 | Scripted input only (CZLE, NFXE, NTKE) |
 | Windows ARM64 | Planned, CI target | No | No | No |
 | Linux x64 | Ubuntu WSL, Release CLI, AOT framebuffer, SRAM and EEPROM restart, llvmpipe RDP/VI and hidden SDL X11 resize | No | No | No |
 | Linux ARM64 | Planned, separate CI target | No | No | No |
@@ -140,6 +140,20 @@ NSME rev 0 with the verified NTSC PIF, existing boot observations, Vulkan and is
 At `abb0e15`, Turok 3 reached Chapter 1 with Danielle through the original menus. `DIV.S` at VI 625 previously stopped on 1 / +0 with Z masked. [VR4300 sections 8.2.3–4](https://hack64.net/docs/VR43XX.pdf#page=240) and [COP1 hardware tests](https://github.com/lemmy-64/n64-systemtest/blob/main/src/tests/cop1/mod.rs#L948-L955) distinguish signed infinity from invalid 0/0. Six additional verified PI pages brought the local inventory to 48. The standard 800-million-instruction replay without input matched all 65 previous report fields.
 
 A headless Windows x64 Vulkan session continued the no-Pak route with 12-scan presses of Start at 540, 780, 960, 1,800 and 2,400 and A at 1,200, 1,380, 1,560 and 2,040. First-person play appeared by scan 2,520. C-Up for 120 scans at 3,060 advanced toward the seats and triggered an objective. Stick X = 38 at 3,240 for 48 scans turned the camera and Z at 3,420 for 36 scans swung the axe. An idle control matched all ten sampled 160 × 120 images through 3,060 and diverged at 3,120. In that control, Start at 3,660 and 3,840 paused and resumed play. The run closed at scan 4,200 with 5,162,016 RDP commands. It took 176.59 seconds of runtime for about 70 guest seconds under shared host load. Physical controls, live audio, Pak persistence and sustained play remain unverified.
+
+## Real pace and installed package · Windows x64 · 2026-12-22
+
+Ryzen 7 5700X3D, RTX 4070, LLVM 23.1.7, Original GPU, visible SDL Vulkan window, WASAPI, scripted input, runtime at `8081387`. Speed is console time over wall time. Host load is total CPU use including the game.
+
+| Title | VI scans | Speed | Slowest 600 scans | VI P95 there | Host load |
+|---|---:|---:|---:|---:|---|
+| CZLE rev 2 | 6,000 | 100.0% | 99.8% (4,201-4,801) | 23.7 ms | Not recorded, no competing compiler |
+| NFXE rev 1 | 3,600 | 100.0% | 100.0% | 19.7 ms (last 600) | 38-64% |
+| NSME rev 0 | 3,600 | 99.3% | 94.9% (1,801-2,401) | 32.1 ms | 27-75% |
+
+There is little margin. With other builds running, the same CZLE route fell to 84.4% overall and 43.8% in scans 4,801-5,401, and NFXE to 81.9%. Headless, CZLE took 59.15 s for 90.24 s of console time over 5,400 scans, with at least 106.8% in every interval. Arithmetic RSP waits and deferred device clocks reduced process CPU time from 62.88 to 57.76 s there (minimum of two paired runs) and kept instruction, RDP, interrupt and PCM results identical. Longer routes, physical controllers and listening tests were not repeated.
+
+**Installed package.** `0.25.3-dev` from `3d7c75d` was extracted outside the checkout. The launcher imported NSME and an NTSC PIF, prepared the game in one job (920 s with other work running, 898 MB installed) and left no save. A session then showed the title and the attract demo, wrote the 512-byte EEPROM and closed normally. The compiler was copied with `bootstrap_llvm.py --from`. Only CI has exercised its download. Two defects found this way were fixed: `core.autocrlf=true` broke the source patch outside a repository, and preparation covered only the boot code.
 
 ## Next action
 
