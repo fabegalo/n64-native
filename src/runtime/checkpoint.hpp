@@ -12,6 +12,7 @@ namespace n64::offline {
 inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char* path, bool read) {
     if (!read) {
         m.sync_rsp();
+        m.settle();
         m.flush_dp();
     }
     if (m.host || m.f_odd || journal.incomplete)
@@ -115,6 +116,7 @@ inline void transfer(Machine& m, uint32_t& next, RdpJournal& journal, const char
            m.lo_known, m.timer_pending, m.ri, m.rdram, m.sp, m.tag_lo, m.tag_hi, m.mi_repeat_length,
            m.dram_delay, m.dram_id, m.dram_refresh_row, m.mapped_start, m.mapped_size, m.mapped_physical,
            m.fetch_size, m.relocated_base);
+    if (read) m.settled = m.retired;
     m.running_variant = nullptr;
     m.running_slot = 0;
     for (auto* bank : {&m.modules, &m.variants}) {

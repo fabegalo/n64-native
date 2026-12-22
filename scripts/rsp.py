@@ -191,15 +191,18 @@ def generate_rsp(words, tasks=()):
     finish = ['default: halt("unprepared RSP code", address);',
               "} ++sp.retired; if (app_started) ++sp.task_instructions; if (sp.single) sp.halted = true;",
               "return false; }"]
-    # A page keeps the RSP clock and retirement counters in registers. Every
-    # update is written through, so memory stays exact at each point a helper
-    # could observe it or throw.
-    counters = ("uint64_t ticks = sp.ticks, retired = sp.retired, tasks = sp.task_instructions;"
-                " const uint64_t limit = tick_limit;")
-    advance = "sp.retired = ++retired; sp.task_instructions = ++tasks; sp.ticks = ++ticks;"
+    # A chain keeps its clock, retirement count and sequential pc in registers.
+    # COUNT and FLUSH write them back before every exit, branch and step that
+    # can throw or read them, so memory is exact wherever a helper observes it.
+    counters = ("[[maybe_unused]] uint64_t ticks = sp.ticks, retired = sp.retired;"
+                " [[maybe_unused]] const uint64_t limit = tick_limit, tasks = sp.task_instructions - retired;")
+    count = "sp.ticks = ticks; sp.retired = retired; sp.task_instructions = retired + tasks;"
+
+    def flush(pc):
+        return f"sp.pc = {pc & 4095}; sp.next = {(pc+4) & 4095}; {count}"
 
     def entry(index, pc):
-        return (index, pc) in present and chainable(Insn(pc, present[index, pc]))
+        return pc < 4096 and (index, pc) in present and chainable(Insn(pc, present[index, pc]))
 
     for index, pc, word in cases:
         i = Insn(pc, word)
@@ -217,39 +220,35 @@ def generate_rsp(words, tasks=()):
                      "" if index else "const auto fetched = sp_fetch(address);",
                      counters, "switch (address & 255) {"]
         fast = index and chainable(i)
-        rows += [f"case {pc%256}: L{pc}:"]
         kernel = dot_kernel(index, i, present)
-        if kernel:
-            rows.append(kernel)
-        if not index:
-            rows.append(f'if (fetched != {word}u) halt("changed RSP code", address);')
+        sources = {i.rs} if i.op not in (2, 3, 15, 16, 18) else set()
+        if i.op in (0, 4, 5, 40, 41, 43) or i.op in (16, 18) and i.rs == 4:
+            sources.add(i.rt)
+        sources.discard(0)
 
-        # Inside a chain, a stalled step spends its tick and retries in place.
-        def prelude(label):
-            stall = (f"{{ if (ticks >= limit) return false; sp.ticks = ++ticks; goto {label}; }}"
-                     if fast else "return false;")
-            out = []
-            sources = {i.rs} if i.op not in (2, 3, 15, 16, 18) else set()
-            if i.op in (0, 4, 5, 40, 41, 43) or i.op in (16, 18) and i.rs == 4:
-                sources.add(i.rt)
-            for source in sorted(sources - {0}):
-                out.append(f"if (sp.scalar_ready[{source}] > ticks) {stall}")
+        # The scoreboard: wait for each operand, then publish the results.
+        # Inside a chain the clock moves straight to the first tick that can
+        # issue, or to the chain's limit. Elsewhere one step waits one tick.
+        def prelude(leave):
+            def wait(until):
+                if not fast:
+                    return f"if ({until} > ticks) return false;"
+                return (f"if (const uint64_t at = {until}; at > ticks) {{ if (at > limit) {{ "
+                        f"if (limit > ticks) ticks = limit; {leave} return false; }} ticks = at; }}")
+            out = [wait(f"sp.scalar_ready[{source}]") for source in sorted(sources)]
             if i.op == 18 and i.rs >= 16:
-                out.append(f"if (sp.vector_ready[{i.rd}] > ticks || sp.vector_ready[{i.rt}] > ticks) {stall}")
+                out += [wait(f"sp.vector_ready[{reg}]") for reg in sorted({i.rd, i.rt})]
                 out.append(f"sp.vector_ready[{i.word >> 6 & 31}] = ticks + 4;")
             if i.op == 18 and i.rs in (0, 2):
-                out.append(f"if (sp.vector_ready[{i.rd}] > ticks) {stall}")
+                out.append(wait(f"sp.vector_ready[{i.rd}]"))
                 out.append(f"sp.scalar_ready[{i.rt}] = ticks + 3;")
             if i.op == 18 and i.rs == 4:
                 out.append(f"sp.vector_ready[{i.rd}] = ticks + 3;")
             if i.op == 58:
-                if i.rd == 11:
-                    out.append(f"for (unsigned n = {i.rt & ~7}; n < {(i.rt & ~7)+8}; ++n) "
-                               f"if (sp.vector_ready[n] > ticks) {stall}")
-                else:
-                    out.append(f"if (sp.vector_ready[{i.rt}] > ticks) {stall}")
+                regs = range(i.rt & ~7, (i.rt & ~7)+8) if i.rd == 11 else (i.rt,)
+                out += [wait(f"sp.vector_ready[{reg}]") for reg in regs]
             if i.op == 16:
-                out.append(f"if (ticks == sp.last_load + 2) {stall}")
+                out.append(wait("(ticks == sp.last_load + 2 ? ticks + 1 : 0)"))
             if i.op in (32, 33, 35, 36, 37, 16, 50):
                 out.append("sp.last_load = ticks;")
             if i.op == 50:
@@ -261,48 +260,62 @@ def generate_rsp(words, tasks=()):
                 out.append(f"sp.scalar_ready[{i.rt}] = ticks + 3;")
             return out
 
-        rows += [*prelude(f"L{pc}"), "sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
-                 "sp.bubble = sp.pc != ((address + 4) & 4095);"]
-        if fast:
-            # A chain arrives here with pc == this word, next == pc+4 and no
-            # bubble: after a sequential step or a resolved taken branch.
-            rows += [f"goto B{pc};", f"F{pc}:", *([kernel] if kernel else []), *prelude(f"F{pc}"),
-                     f"sp.pc = {(pc+4) & 4095}; sp.next = {(pc+8) & 4095}; sp.bubble = false;", f"B{pc}:"]
+        rows.append(f"case {pc%256}:")
+        if not fast:
+            if kernel:
+                rows.append(kernel)
+            if not index:
+                rows.append(f'if (fetched != {word}u) halt("changed RSP code", address);')
+            rows += [*prelude(""), "sp.pc = sp.next; sp.next = (sp.next + 4) & 4095;",
+                     "sp.bubble = sp.pc != ((address + 4) & 4095);", instruction(i), "break;"]
+            continue
+
+        jumps = static_target(i) is not None or i.op == 0 and i.fn in (8, 9)
+        before = Insn(pc-4, present[index, pc-4]) if (index, pc-4) in present else None
+        target = static_target(before) if before else None
+        same = (pc+4) // 256 == pc // 256
+
+        # L: a chain enters here, or a branch reached its delay slot. Memory
+        # holds pc and next. Only the pc this step leaves shows whether it
+        # runs in a delay slot: the preceding IMEM word may belong to another
+        # image, such as an overlay ending with a branch.
+        rows += [f"L{pc}:", *([f"if (allow_rsp_hle) {{ {count} {kernel} }}"] if kernel else []), *prelude(count),
+                 f"if (sp.next == {(pc+4) & 4095}) goto B{pc};",
+                 f"sp.pc = sp.next; sp.next = (sp.next + 4) & 4095; sp.bubble = true; {count}", instruction(i)]
+        if not jumps and target is not None and entry(index, target):
+            go = f"goto F{target};" if target // 256 == pc // 256 else f"{count} return true;"
+            rows.append(f"if (sp.pc == {target}u && ticks + 2 <= limit && sp.variant[{target//4}] == {index}) {{ "
+                        f"++retired; ticks += 2; sp.bubble = false; {go} }}")
+        elif not jumps and before and before.op == 0 and before.fn in (8, 9):
+            rows.append(f"if ((chain_entry[{index}][sp.pc/256] >> (sp.pc/4 % 64) & 1) && "
+                        f"chain_jump(sp.pc, {index})) return true;")
+        rows.append("break;")
+
+        # F: the previous word of this image ran in sequence, or a taken
+        # branch resolved to this word. B: the same step after its waits.
+        throws = jumps or i.op in (16, 32, 33, 35, 36, 37, 40, 41, 43, 50, 58) or "halt(" in instruction(i)
+        rows += [f"[[maybe_unused]] F{pc}:",
+                 *([f"if (allow_rsp_hle) {{ {flush(pc)} {kernel} }}"] if kernel else []),
+                 *prelude(flush(pc)), f"B{pc}:"]
+        if throws:
+            rows.append(flush(pc+4))
+        elif sources:
+            mask = sum(1 << source for source in sources)
+            rows.append(f"if ((sp.known & {mask}u) != {mask}u) [[unlikely]] {{ {flush(pc+4)} }}")
         rows.append(instruction(i))
+        if not entry(index, pc+4):
+            rows += ["" if throws else flush(pc+4), "break;"]
+            continue
         # A chained step must not read the CPU clock, which the enclosing
         # loop settles after the chain, nor raise an interrupt. A branch
-        # continues into its delay slot; after a delay slot, a taken branch
-        # continues at its target after the bubble tick.
-        if fast:
-            before = Insn(pc-4, present[index, pc-4]) if (index, pc-4) in present else None
-            jumps = static_target(i) is not None or i.op == 0 and i.fn in (8, 9)
-            target = static_target(before) if before else None
-            same = (pc+4) // 256 == pc // 256 and pc+4 < 4096
-            if jumps:
-                if entry(index, pc+4) and pc+4 < 4096:
-                    go = f"address = {pc+4}; goto L{pc+4};" if same else "return true;"
-                    rows += [f"if (ticks >= limit || sp.pc != {pc+4} || sp.bubble || sp.variant[{(pc+4)//4}] != {index}) break;",
-                             advance, go]
-                    continue
-                rows.append("break;")
-                continue
-            if target is not None and entry(index, target):
-                go = f"address = {target}; goto F{target};" if target // 256 == pc // 256 else "return true;"
-                rows.append(f"if (sp.bubble && sp.pc == {target}u) {{ if (ticks + 2 > limit || sp.variant[{target//4}] != {index}) break; "
-                            "sp.retired = ++retired; sp.task_instructions = ++tasks; sp.ticks = ticks += 2; "
-                            f"sp.bubble = false; {go} }}")
-            elif before and before.op == 0 and before.fn in (8, 9):
-                rows.append(f"if (sp.bubble) {{ if (!(chain_entry[{index}][sp.pc/256] >> "
-                            f"(sp.pc/4 % 64) & 1) || !chain_jump(sp.pc, {index})) break; return true; }}")
-            if entry(index, pc+4) and pc+4 < 4096:
-                # The preceding IMEM word may belong to another image, such as
-                # an overlay ending with a branch: only the pc and bubble this
-                # step left show whether it ran in a delay slot.
-                check = f"ticks >= limit || sp.pc != {pc+4} || sp.bubble || sp.variant[{(pc+4)//4}] != {index}"
-                go = f"address = {pc+4}; goto F{pc+4};" if same else "return true;"
-                rows += [f"if ({check}) break;", advance, go]
-                continue
-        rows.append("break;")
+        # continues into its delay slot.
+        leave = "" if throws else flush(pc+4)
+        rows.append(f"if (ticks >= limit || sp.variant[{(pc+4)//4}] != {index}) {{ {leave} break; }}")
+        rows.append("++retired; ++ticks;")
+        if not same:
+            rows.append((count if throws else flush(pc+4)) + " return true;")
+        else:
+            rows.append(f"goto {'L' if jumps else 'F'}{pc+4};")
     if page is not None:
         rows.extend(finish)
     rows += [*step, *dispatch, 'default: halt("unprepared RSP code", address);', "}", "if (!again) return;", "} }"]

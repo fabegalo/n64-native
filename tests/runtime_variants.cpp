@@ -1219,7 +1219,7 @@ int main() {
                 if (idle_result(mode, false, phase) != idle_result(mode, true, phase))
                     throw std::runtime_error("Idle batching changed events in case " + std::to_string(mode));
         n64::Machine busy;
-        busy.app_started = 1; busy.started = true; busy.retired = 10;
+        busy.app_started = 1; busy.started = true; busy.retired = busy.settled = 10;
         for (unsigned mode = 0; mode < 2; ++mode) {
             busy.pi.remaining = mode == 0;
             busy.si.remaining = mode == 1;

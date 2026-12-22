@@ -83,6 +83,7 @@ void n64::Machine::idle() {
     // Called only after a verified self-branch with an empty delay slot.
     // Every active RSP/DMA step retains its clock and precise exception PC.
     if (!app_started || vector_source || in_slot || pending || !started) return;
+    settle();
     if ((status_reg & 7) == 1 && (status_reg & pending_ip())) return;
     uint64_t ticks = event_free() & ~1ull;
     if (!ticks) return;
@@ -91,6 +92,7 @@ void n64::Machine::idle() {
     const bool video = vi[6] && (vi[7] & 4095);
     const auto advance = [&](uint64_t n) {
         retired += n;
+        settled = retired;
         if (pi.remaining) pi.remaining -= uint32_t(n);
         if (si.remaining) si.remaining -= uint32_t(n);
         if (audio) ai.phase += n*frequency;
@@ -261,6 +263,7 @@ N64_NOINLINE void verify_fetch(n64::Machine& s, uint32_t address) {
 bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
                               uint32_t completed, uint32_t last) {
     if (worker_pending && retired >= rsp_ahead) finish_parallel_rsp();
+    settle();
     const auto at = address - 0x80000000u;
     if (!started || !app_started || resume_pc || vector_source || in_slot ||
         (running_variant && (!allow_overlay_spans || !running_slot || running_variant->holds_data ||
@@ -344,6 +347,7 @@ bool n64::Machine::enter_span(uint32_t address, unsigned count, uint32_t reads,
     }
     if (running_variant) overlay_words += count;
     retired += count;
+    settled = retired;
     if (pi.remaining) pi.remaining -= count;
     if (si.remaining) si.remaining -= count;
     if (audio) ai.phase += delta;
@@ -380,15 +384,10 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
     const auto at = address - 0x80000000u;
     const auto& line = fetch_lines[(at >> 2) & (fetch_line_count-1)];
     if (retired + 1 < quiet_until && line.address == address && line.owner == running_slot &&
-        line.generation == (running_variant ? running_variant->epoch : generations[at / code_page]) &&
-        !resume_pc) [[likely]] {
+        line.generation == (running_variant ? running_variant->epoch : generations[at / code_page])) [[likely]] {
         ++retired;
         retire_gpr(*this);
         pc = address;
-        if (pi.remaining) --pi.remaining;
-        if (si.remaining) --si.remaining;
-        if (quiet_audio) ai.phase += 48'681'818;
-        if (quiet_video) vi_phase += 48'681'818;
         if (reads & ~known)
             halt("unknown initial GPR", std::countr_zero(reads & ~known));
         pending = writes;
@@ -402,6 +401,7 @@ void n64::Machine::enter(uint32_t address, uint32_t reads, uint32_t writes) {
 
 void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes) {
     if (worker_pending) finish_parallel_rsp();
+    settle();
     if (resume_pc && address != resume_pc) halt("invalid block resume", address);
     resume_pc = 0;
     const bool retiring = started;
@@ -420,6 +420,7 @@ void n64::Machine::enter_slow(uint32_t address, uint32_t reads, uint32_t writes)
     if (si.remaining && !--si.remaining) complete_si();
     if (ai.rate || ai.count) ai_tick();
     if (vi[6]) vi_tick();
+    settled = retired;
     if (count_write && compare && retired != count_epoch &&
         !(retired - count_epoch & 1) && uint32_t(*count_write + (retired-count_epoch)/2) == *compare)
         timer_pending = true;

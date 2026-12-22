@@ -639,7 +639,7 @@ def generate(work, entry, data, blocks, mapping=None, imem=b"", rsp_words=None, 
                        'auto it = std::upper_bound(std::begin(ranges), std::end(ranges), next,',
                        '    [](uint32_t pc, Range b) { return pc < b.start; });',
                        'if (!(next & 3) && it != std::begin(ranges) && next <= (--it)->end) {',
-                       f'    state.resume_pc = {loaded("next")}; next = {loaded("it->start")}; continue;',
+                       f'    state.resume_pc = {loaded("next")}; state.quiet_until = 0; next = {loaded("it->start")}; continue;',
                        '}'])
     if app and app > 0x80000400:
         # A title may DMA a separate executable below the initial image.

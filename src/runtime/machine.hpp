@@ -89,7 +89,6 @@ struct Machine : recomp_context, Memory {
     Host* host = nullptr;
     bool dp_interrupt = false, ai_interrupt = false, pif_terminated = false;
     uint32_t pif_gprs = 0;
-    bool pending_pif = false, store_pif = false;
     uint64_t dp_clock_start = 0;
     uint32_t dp_tmem_busy = 0;
     uint32_t dp_start = 0, dp_end = 0, dp_current = 0;
@@ -169,9 +168,11 @@ struct Machine : recomp_context, Memory {
     uint64_t retired = 0;
     uint32_t resume_pc = 0;
     uint32_t stores = 0, zero_words = 0, first_zero = 0, zero_end = 0;
-    bool started = false, store_known = true;
+    bool started = false;
     std::array<uint8_t, 32> partial{};
+    // enter() resets these four together.
     uint8_t pending_bytes = 15;
+    bool pending_pif = false, store_pif = false, store_known = true;
     uint32_t unknown_stores = 0, tlb_writes = 0;
     using Field = std::optional<uint32_t>;
     struct Entry {
@@ -549,6 +550,17 @@ struct Machine : recomp_context, Memory {
     // DMEM never aliases RDRAM or the RDP queue. Absent bytes fault in
     // order; protected bytes take the ordered check_store path.
     uint32_t sp_load(uint32_t address, unsigned size) const {
+        address &= 4095;
+        if (address + size <= 4096) [[likely]] {
+            const auto at = ram_size + address;
+            uint32_t state = 0, word = 0;
+            const uint32_t mask = 0x01010101u*present >> (32 - 8*size);
+            if (size == 4) std::memcpy(&state, flags.data()+at, 4), std::memcpy(&word, ram.data()+at, 4);
+            else if (size == 2) std::memcpy(&state, flags.data()+at, 2), std::memcpy(&word, ram.data()+at, 2);
+            else state = flags[at], word = ram[at];
+            if ((state & mask) == mask) [[likely]]
+                return big_endian_word(reinterpret_cast<const uint8_t*>(&word)) >> (32 - 8*size);
+        }
         uint32_t word = 0;
         uint8_t known = present;
         for (unsigned i = 0; i < size; ++i) {
@@ -562,6 +574,18 @@ struct Machine : recomp_context, Memory {
     }
 
     void sp_store(unsigned address, uint32_t value, unsigned size) {
+        if (const auto at = ram_size + (address & 4095); size == 4 && at <= memory_size - dmem_size - 4) {
+            uint32_t state;
+            std::memcpy(&state, flags.data()+at, 4);
+            if (!(state & 0x01010101u*(code | variant_byte))) [[likely]] {
+                lead_save(address, 4);
+                const auto word = big_endian_word(reinterpret_cast<const uint8_t*>(&value));
+                state = (state & 0x01010101u*stale) | 0x01010101u*(present | written);
+                std::memcpy(ram.data()+at, &word, 4);
+                std::memcpy(flags.data()+at, &state, 4);
+                return;
+            }
+        }
         uint8_t marks = 0;
         for (unsigned i = 0; i < size; ++i) marks |= flags[ram_size + ((address+i) & 4095)];
         if (lead_logging) {
@@ -913,6 +937,18 @@ struct Machine : recomp_context, Memory {
     // page generation; every code writer bumps that generation.
     uint64_t quiet_until = 0;
     bool quiet_audio = false, quiet_video = false;
+    // The PI, SI, AI and VI clocks stand at CPU boundary `settled`. A quiet
+    // window lets them fall behind; settle() advances them before any use.
+    uint64_t settled = 0;
+    void settle() {
+        const auto n = retired - settled;
+        if (!n) return;
+        settled = retired;
+        if (pi.remaining) pi.remaining -= uint32_t(n);
+        if (si.remaining) si.remaining -= uint32_t(n);
+        if (quiet_audio) ai.phase += n*48'681'818;
+        if (quiet_video) vi_phase += n*48'681'818;
+    }
     // Sixteen bytes: the owner is a variant slot, so 65,536 lines cover
     // 256 KiB of code in the space 16,384 pointer lines took before.
     struct FetchLine { uint32_t address = 0, owner = 0; uint64_t generation = 0; };
@@ -1739,6 +1775,7 @@ struct Machine : recomp_context, Memory {
             return;
         }
         if (pa >= memory_size) {
+            settle();
             quiet_until = 0;
             if (pa == 0x1fc007fc) {
                 if (pif_terminated || !store_pif || value != 8) halt("unsupported PIF command", pa);
