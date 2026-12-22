@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -100,9 +101,13 @@ def materialize(spec, destination=None, include=None):
         if not all(sha(dest/name) == hashes["before"] for name, hashes in files.items()):
             raise ValueError("Partially applied source patch")
         prefix = dest.resolve().relative_to(ROOT.resolve()).as_posix()
-        command = ["git", "apply", "--whitespace=error", "--directory", prefix, str((ROOT/patch["path"]).resolve())]
-        subprocess.run([*command[:2], "--check", *command[2:]], cwd=ROOT, check=True, timeout=30)
-        subprocess.run(command, cwd=ROOT, check=True, timeout=30)
+        # An installed package is not a repository: neither the user's line-ending
+        # setting nor a repository around the package may change the result.
+        git = ["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "apply"]
+        options = ["--whitespace=error", "--directory", prefix, str((ROOT/patch["path"]).resolve())]
+        env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(ROOT.resolve().parent))
+        subprocess.run([*git, "--check", *options], cwd=ROOT, env=env, check=True, timeout=30)
+        subprocess.run([*git, *options], cwd=ROOT, env=env, check=True, timeout=30)
         if not all(sha(dest/name) == hashes["after"] for name, hashes in files.items()):
             raise ValueError("Source patch result mismatch")
     if sha(dest / spec["license_file"]) != spec["license_sha256"]:
