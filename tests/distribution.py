@@ -140,12 +140,14 @@ class Distribution(unittest.TestCase):
 
     def test_authorization(self):
         args = ("fabegalo", "fabegalo", " ".join(PLATFORMS))
-        authorize(self.source, *args)
+        self.assertEqual(authorize(self.source, *args), tuple(PLATFORMS))
+        self.assertEqual(authorize(self.source, *args[:2], "windows-x64"), ("windows-x64",))
         for changes in [dict(event="pull_request"), dict(event="workflow_dispatch"),
                         dict(ref="refs/heads/main"), dict(ref="refs/tags/v0.2.0"), dict(repository="fork/repo")]:
             with self.assertRaises(ValueError):
                 authorize(dict(self.source, **changes), *args)
-        for bad in [("other", args[1], args[2]), (args[0], "other", args[2]), (args[0], args[1], "")]:
+        for bad in [("other", args[1], args[2]), (args[0], "other", args[2]), (args[0], args[1], ""),
+                    (args[0], args[1], "windows-x64 other"), (args[0], args[1], "windows-x64 windows-x64")]:
             with self.assertRaises(ValueError):
                 authorize(self.source, *bad)
 

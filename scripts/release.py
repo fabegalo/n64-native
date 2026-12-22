@@ -14,7 +14,10 @@ def authorize(source, actor, triggering_actor, qualified):
             "Only a maintainer tag push can publish")
     require(source["event"] == "push" and source["ref"] == "refs/tags/v" + source["version"],
             "Expected an exact version tag push")
-    require(set(qualified.split()) == set(PLATFORMS), "All six platforms need distribution qualification")
+    names = qualified.split()
+    require(names and len(names) == len(set(names)) and set(names) <= set(PLATFORMS),
+            "No valid distribution-qualified platform")
+    return tuple(p for p in PLATFORMS if p in names)
 
 
 def notes(version, directory=ROOT / "docs/releases"):
@@ -60,18 +63,20 @@ def check_assets(paths, downloaded):
 
 def publish():
     source = identity()
-    authorize(source, os.environ["GITHUB_ACTOR"], os.environ["GITHUB_TRIGGERING_ACTOR"],
-              os.environ.get("QUALIFIED_PLATFORMS", ""))
+    qualified = authorize(source, os.environ["GITHUB_ACTOR"], os.environ["GITHUB_TRIGGERING_ACTOR"],
+                          os.environ.get("QUALIFIED_PLATFORMS", ""))
     validate_lock()
     version, sha = source["version"], source["commit"]
     tag = "v" + version
     require(git("rev-parse", "--verify", source["ref"] + "^{commit}") == sha, "Local tag differs")
     subprocess.run(["git", "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"], check=True)
     path, title = notes(version)
-    assets = [PACKAGES / archive_name(version, p) for p in PLATFORMS]
-    expected = {file.name + ext for file in assets for ext in ("", ".sha256")}
+    # Every target must build, test and verify. Only qualified ones become public.
+    built = {p: PACKAGES / archive_name(version, p) for p in PLATFORMS}
+    assets = [built[p] for p in qualified]
+    expected = {file.name + ext for file in built.values() for ext in ("", ".sha256")}
     require({p.name for p in PACKAGES.iterdir()} == expected, "Expected six archives and six checksums")
-    for file, platform in zip(assets, PLATFORMS):
+    for platform, file in built.items():
         verify(file, platform, source)
     check_remote(tag, sha)
     check_versions(version)
