@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -15,6 +16,7 @@ import sram
 import overlays
 
 from bootstrap_aot import ROOT, SOURCE, RECEIPT, compiler_identity, sha
+from bootstrap_llvm import prefix as llvm_prefix
 from emit import generate, publish_directory
 from mips import DMEM_SIZE, EXTRA_LIMIT, HEADER_SIZE, IPL3_ENTRY, RAM_SIZE, ROOT_LIMIT, WINDOW, WORD_LIMIT
 from mips import discover, mapped_window, summary, text_entries, vector_stubs
@@ -33,7 +35,10 @@ PIF = {
     "fa7b09795ef1e54461e59f6f2d902368133e3f1cd980e34383e6a780d74beffd": ("NTSC", 0x71c),
     "3a1d7f917ab310f583c1ce95b615e1497868c8e1650f11bb2b62b13ae45d2e8e": ("MPAL", 0x720),
 }
-FLAGS = (["/nologo", "/EHsc", "/MT", "/std:c++20", "/O2", "/DNDEBUG", "/bigobj"] if WIN else
+# The optimization level and x64 baseline match x360-native's Release build.
+FLAGS = (["/nologo", "/EHsc", "/MT", "/std:c++20", "/O2", "/clang:-O3", "/DNDEBUG", "/bigobj",
+          "-march=armv8-a" if platform.machine().upper() == "ARM64" else "-march=x86-64-v2",
+          "-fuse-ld=lld", "-Wno-unused-command-line-argument"] if WIN else
          ["-std=c++20", "-O2", "-DNDEBUG", "-pthread"])
 
 
@@ -115,7 +120,7 @@ def inputs(meta, original_gpu=False):
     tool = compiler_identity()
     if json.loads(RECEIPT.read_bytes()) != tool:
         raise ValueError("Offline tool identity changed. Revalidate with scripts/bootstrap_aot.py")
-    compiler = shutil.which("cl.exe" if WIN else "c++")
+    compiler = shutil.which("clang-cl.exe" if WIN else "c++")
     if not compiler:
         raise ValueError("No native compiler in PATH. Use scripts/devshell.cmd on Windows")
     # Clang selects C++ linkage from argv[0]. Resolving c++ to clang
@@ -128,7 +133,9 @@ def inputs(meta, original_gpu=False):
         files += ("src/runtime/rdp_queue.hpp",)
     tools = [compiler]
     if WIN:
-        tools.extend(compiler.parent / p for p in ("c1xx.dll", "c2.dll", "link.exe"))
+        if compiler.parent != (llvm_prefix() / "bin").resolve():
+            raise ValueError("Unexpected compiler. Use scripts/devshell.cmd with the pinned LLVM")
+        tools.append(compiler.parent / "lld-link.exe")
     else:
         linker = shutil.which("ld")
         if linker:
@@ -139,6 +146,9 @@ def inputs(meta, original_gpu=False):
                 compiler={p.name: sha(p) for p in tools}, flags=FLAGS,
                 code={name: sha(ROOT / name) for name in files}, content=sha(CONTENT),
                 version=subprocess.check_output([CLI, "--version"], text=True).strip())
+    if WIN:
+        # The pinned compiler reads the C++ library and SDK of the installed Build Tools.
+        spec["compiler"].update({name: os.environ.get(name, "") for name in ("VCToolsVersion", "WindowsSDKVersion")})
     if meta["sha256"] in sram.BOARDS:
         spec["sram_size"] = sram.SIZE
     elif meta["sha256"] in sram.EEPROM_BOARDS:
@@ -249,7 +259,7 @@ def checkpoint_unit(compiler, spec, timeout):
     includes += ["/I" + str(GPU/sub) for sub in ("", "parallel-rdp/parallel-rdp", "volk",
                  "Granite/vulkan", "Granite/util", "Vulkan-Headers/include", "SPIRV-Cross")]
     defines = ["/DN64_ORIGINAL_GPU", "/DN64_CHECKPOINT", "/DGRANITE_VULKAN_SPIRV_CROSS",
-               "/DNOMINMAX", "/DVK_USE_PLATFORM_WIN32_KHR", "/Zc:preprocessor"]
+               "/DNOMINMAX", "/DVK_USE_PLATFORM_WIN32_KHR"]
     return native_unit(compiler, spec, ROOT/"src/runtime/original_gpu.cpp", includes, defines, timeout,
                        renderer=True)
 

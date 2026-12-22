@@ -1121,7 +1121,7 @@ void field_lines() {
         m.vi[6] = 525;
         m.vi[7] = 3093;
         std::vector<uint32_t> lengths;
-        for (unsigned line = 0; lengths.size() < 4; ++line) {
+        while (lengths.size() < 4) {
             const auto fields = m.vi_fields;
             m.vi_line();
             if (m.vi_fields != fields) lengths.push_back(m.last_field_lines);

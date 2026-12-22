@@ -529,7 +529,7 @@ class Native(unittest.TestCase):
         exe = self.rom.parent / ("dependencies.exe" if aot.WIN else "dependencies")
         include = "/I" if aot.WIN else "-I"
         output = ["winmm.lib", f"/Fe{exe}"] if aot.WIN else ["-ldl", "-o", exe]
-        subprocess.run(["cl.exe" if aot.WIN else "c++", *aot.FLAGS,
+        subprocess.run(["clang-cl.exe" if aot.WIN else "c++", *aot.FLAGS,
                         ("/D" if aot.WIN else "-D") + "N64_ORIGINAL_GPU",
                         include+str(aot.ROOT/"src/runtime"), include+str(aot.ROOT/"src/content"),
                         include+str(aot.SOURCE/"include"), aot.ROOT/"tests/runtime_variants.cpp",

@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import subprocess
 
+from bootstrap_aot import fresh
+
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / ".local/achievements"
 
@@ -23,7 +25,7 @@ def build(adapter, rcheevos):
         if hashlib.sha256(license_text).hexdigest() != spec["license_sha256"]:
             raise ValueError(f"Unexpected {name} license")
     out, sdk = BASE / "build-sdk", BASE / "sdk"
-    subprocess.run(["cmake", "-S", adapter, "-B", out, "-G", "Ninja",
+    subprocess.run(["cmake", *fresh(out), "-S", adapter, "-B", out, "-G", "Ninja",
                     "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
                     f"-DRCHEEVOS_SOURCE_DIR={rcheevos.resolve()}", f"-DCMAKE_INSTALL_PREFIX={sdk}"],
                    check=True, timeout=120)

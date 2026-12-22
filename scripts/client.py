@@ -9,6 +9,7 @@ import sys
 import aot
 import bootstrap_aot
 import bootstrap_gpu
+import bootstrap_llvm
 import bootstrap_session
 
 
@@ -31,13 +32,22 @@ def find_build_tools():
                 break
 
 
+def select_compiler():
+    if not os.environ.get("INCLUDE"):
+        raise ValueError("Missing the Visual Studio C++ library and Windows SDK environment")
+    if not (bootstrap_llvm.prefix() / "receipt.json").is_file():
+        print("Preparing bootstrap_llvm", flush=True)
+    bootstrap_llvm.install()
+    bootstrap_llvm.activate()
+
+
 def ensure(component, identity):
     try:
         if json.loads(component.RECEIPT.read_bytes()) == identity():
             return
     except (OSError, ValueError):
         pass
-    tools = ["cmake", "ninja", "git", "cl"]
+    tools = ["cmake", "ninja", "git", "clang-cl"]
     if component is bootstrap_gpu:
         tools.append("glslc")
     missing = [tool for tool in tools if not shutil.which(tool)]
@@ -59,6 +69,7 @@ def main():
     if aot.INSTALLED:
         aot.achievements_sdk()
     find_build_tools()
+    select_compiler()
     ensure(bootstrap_aot, bootstrap_aot.compiler_identity)
     ensure(bootstrap_gpu, bootstrap_gpu.identity)
     ensure(bootstrap_session, bootstrap_session.identity)

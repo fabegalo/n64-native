@@ -41,8 +41,8 @@ target_compile_definitions(n64-launcher PRIVATE
 target_include_directories(n64-launcher PRIVATE src)
 target_link_libraries(n64-launcher PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
 if(MSVC)
-  # The project builds at /W4; Qt's headers (and C4702 from their inlined code) are not part of that policy.
-  target_compile_options(n64-launcher PRIVATE /Zc:__cplusplus /external:anglebrackets /external:W0 /wd4702)
+  # Qt checks __cplusplus. Its imported headers are system headers, outside the project's /W4 policy.
+  target_compile_options(n64-launcher PRIVATE /Zc:__cplusplus)
 endif()
 
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)

@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bootstrap_aot import LOCK, ROOT, TOOLS, materialize, sha, toolchain_lock
+from bootstrap_aot import LOCK, ROOT, TOOLS, fresh, materialize, sha, toolchain_lock
 
 GPU = TOOLS / "gpu"
 BUILD = ROOT / ".local/build/release"
@@ -118,7 +118,7 @@ def main():
             raise ValueError("Invalid Original GPU lock")
         materialize(spec, GPU / spec["project"].split("/")[1], needed)
     prepare_shaders(lock)
-    subprocess.run(["cmake", "--preset", "release", "-B", BUILD], cwd=ROOT, check=True, timeout=120)
+    subprocess.run(["cmake", *fresh(BUILD), "--preset", "release", "-B", BUILD], cwd=ROOT, check=True, timeout=120)
     subprocess.run(["cmake", "--build", BUILD, "--target", "n64-rdp", "--parallel", "4"],
                    cwd=ROOT, check=True, timeout=600)
     RECEIPT.write_text(json.dumps(identity(), sort_keys=True), encoding="ascii")

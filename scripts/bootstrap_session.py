@@ -3,7 +3,7 @@ import json
 import subprocess
 import sys
 
-from bootstrap_aot import LOCK, ROOT, TOOLS, materialize, sha
+from bootstrap_aot import LOCK, ROOT, TOOLS, fresh, materialize, sha
 
 SOURCE = TOOLS / "sdl"
 BUILD = TOOLS / "build/sdl"
@@ -28,7 +28,7 @@ def main():
     materialize(spec, SOURCE)
     # Linux probes host APIs with hundreds of small CMake builds. On
     # Windows-mounted WSL checkouts those probes alone can exceed 180 s.
-    subprocess.run(["cmake", "-S", SOURCE, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+    subprocess.run(["cmake", *fresh(BUILD), "-S", SOURCE, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                     "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
                     "-DSDL_SHARED=OFF", "-DSDL_STATIC=ON", "-DSDL_TEST_LIBRARY=OFF", "-DSDL_TESTS=OFF",
                     "-DSDL_EXAMPLES=OFF"], check=True, timeout=600 if sys.platform == "linux" else 180)

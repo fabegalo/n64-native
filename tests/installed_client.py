@@ -31,7 +31,7 @@ int main() {
     return n64::Sha256{}.finish().size() == 64 ? 0 : 1;
 }
 """, encoding="ascii")
-subprocess.run(["cl", *aot.FLAGS, "/Isrc/content", "/Isdk", source, library, aot.CONTENT,
+subprocess.run(["clang-cl", *aot.FLAGS, "/Isrc/content", "/Isdk", source, library, aot.CONTENT,
                 "winhttp.lib", "credui.lib", "user32.lib", "advapi32.lib", "shell32.lib", "gdi32.lib"],
                check=True, cwd=root, timeout=45)
 subprocess.run([root/"sdk_check.exe"], check=True, cwd=root, timeout=10)

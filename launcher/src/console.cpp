@@ -89,9 +89,9 @@ QStringList scan_suffixes() { return {QStringLiteral("z64"), QStringLiteral("v64
                                       QStringLiteral("rom"), QStringLiteral("pif")}; }
 QStringList default_folders() { return {QStringLiteral("content/roms"), QStringLiteral("content/firmware")}; }
 // What scripts/client.py checks before it builds a missing toolchain: Visual Studio supplies
-// CMake, Ninja and cl; the Vulkan SDK supplies glslc for the original GPU's shaders.
+// CMake, Ninja, the C++ library and the Windows SDK (rc). The client installs the pinned Clang; the Vulkan SDK supplies glslc for the original GPU's shaders.
 QStringList build_tools() {
-    return {QStringLiteral("git"), QStringLiteral("cmake"), QStringLiteral("ninja"), QStringLiteral("cl"),
+    return {QStringLiteral("git"), QStringLiteral("cmake"), QStringLiteral("ninja"), QStringLiteral("rc"),
             QStringLiteral("glslc")};
 }
 QStringList file_filters() {
@@ -153,12 +153,13 @@ QString initial_stage(const QString& mode) {
 
 // The client names each toolchain it builds; Ninja prints [n/m]; the final line is the JSON report.
 QString stage(const QString& line, const QString& mode) {
+    if (line.startsWith(QLatin1String("Preparing bootstrap_llvm"))) return QStringLiteral("Installing the pinned compiler");
     if (line.startsWith(QLatin1String("Preparing bootstrap_aot"))) return QStringLiteral("Building the offline compiler");
     if (line.startsWith(QLatin1String("Preparing bootstrap_gpu"))) return QStringLiteral("Building the Original GPU");
     if (line.startsWith(QLatin1String("Preparing bootstrap_session"))) return QStringLiteral("Building the session adapter");
     if (line.startsWith(QLatin1Char('{')) && line.contains(QLatin1String("\"preparation\"")))
         return mode == QLatin1String("play") ? QStringLiteral("Session ended") : QStringLiteral("Prepared");
-    if (line.contains(QLatin1String("cl.exe")) || line.contains(QLatin1String("Building CXX")))
+    if (line.contains(QLatin1String("clang-cl")) || line.contains(QLatin1String("Building CXX")))
         return QStringLiteral("Compiling the cartridge");
     return {};
 }

@@ -24,9 +24,10 @@ RetroAchievements is included. Sign in from the launcher or with `n64-native.exe
 
 Start with a full Git checkout, CMake 3.25+, Ninja, Python 3.9+ and a C++20 compiler. Replace `game.z64` with an authorized local cartridge image in Z64, V64 or N64 format.
 
-**Windows** · Use PowerShell with Visual Studio C++ Build Tools and the Windows SDK installed.
+**Windows** · Use PowerShell. The first command installs the pinned LLVM under `.local/`. Visual Studio C++ Build Tools and the Windows SDK supply only the C++ library and system headers.
 
 ```powershell
+python scripts/bootstrap_llvm.py
 .\scripts\devshell.cmd cmake --preset release
 .\scripts\devshell.cmd cmake --build --preset release
 ctest --preset release

@@ -73,10 +73,11 @@ jobs:
           ref: 1433173220a7eaede6a9ed7a18e94117be1821e0
           path: .local/achievements/rcheevos
           persist-credentials: false
-      - name: Build and test with MSVC, then verify the clean installation
+      - name: Build and test with the pinned LLVM, then verify the clean installation
         if: runner.os == 'Windows'
         shell: cmd
         run: |
+          python scripts\bootstrap_llvm.py || exit /b 1
           call scripts\devshell.cmd python scripts\bootstrap_aot.py || exit /b 1
           call scripts\devshell.cmd python scripts\bootstrap_achievements.py || exit /b 1
           rem The desktop launcher's Qt kit, pinned by size and SHA-256 in deps.lock.json.

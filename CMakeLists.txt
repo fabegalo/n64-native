@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 project(n64_native LANGUAGES CXX)
+if(WIN32 AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+  message(FATAL_ERROR "Windows builds use the pinned LLVM. Run scripts/bootstrap_llvm.py, then configure through scripts/devshell.cmd")
+endif()
 # An installed client builds the renderer from locked sources without a Git checkout.
 if(EXISTS "${PROJECT_SOURCE_DIR}/package.json")
   set(CMAKE_CXX_STANDARD 20)

@@ -24,7 +24,7 @@ if((MSVC OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND EXISTS "${gpu}/shaders/slang
   target_compile_definitions(n64-rdp PRIVATE GRANITE_VULKAN_SPIRV_CROSS)
   if(MSVC)
     target_compile_definitions(n64-rdp PRIVATE VK_USE_PLATFORM_WIN32_KHR NOMINMAX)
-    target_compile_options(n64-rdp PRIVATE /bigobj /Zc:preprocessor)
+    target_compile_options(n64-rdp PRIVATE /bigobj)
     target_link_libraries(n64-rdp PRIVATE winmm)
   else()
     find_package(Threads REQUIRED)

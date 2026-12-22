@@ -117,6 +117,16 @@ def toolchain_lock():
     return hashlib.sha256((json.dumps(sources, indent=2) + "\n").encode("utf-8")).hexdigest()
 
 
+def fresh(build):
+    """Discard a CMake cache that was configured with another Windows compiler."""
+    cache = build / "CMakeCache.txt"
+    if sys.platform != "win32" or not cache.is_file():
+        return []
+    from bootstrap_llvm import prefix
+    match = re.search(r"^CMAKE_CXX_COMPILER:\w+=(.+)$", cache.read_text("utf-8", "replace"), re.M)
+    return [] if match and Path(match[1]).parent == prefix() / "bin" else ["--fresh"]
+
+
 def compiler_identity():
     return {"lock": toolchain_lock(), "generator": sha(GENERATOR), "header": sha(SOURCE / "include/recomp.h")}
 
@@ -134,7 +144,7 @@ def main():
         return
     for spec in sources:
         materialize(spec)
-    subprocess.run(["cmake", "-S", SOURCE, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+    subprocess.run(["cmake", *fresh(BUILD), "-S", SOURCE, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                     "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release"], check=True, timeout=120)
     subprocess.run(["cmake", "--build", BUILD, "--target", "N64RecompCLI", "--parallel", "4"],
                    check=True, timeout=600)

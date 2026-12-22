@@ -34,6 +34,7 @@
   "Brazil": "Brasil",
   "Build tools missing": "Sem ferramentas de build",
   "Building the offline compiler": "Compilando o compilador offline",
+  "Installing the pinned compiler": "Instalando o compilador fixado",
   "Building the Original GPU": "Compilando a GPU original",
   "Building the session adapter": "Compilando o adaptador de sessão",
   "Byte order": "Ordem dos bytes",
@@ -206,7 +207,7 @@
   "Prepare": "Preparar",
   "Prepare again": "Preparar de novo",
   "Prepare runs the offline AOT pipeline: guest code is translated to C++ and compiled into a native machine.": "Preparar executa o pipeline AOT offline: o código do console é traduzido para C++ e compilado numa máquina nativa.",
-  "Prepare runs the project's client: Python and the offline compiler generate native C++ for the cartridge, then CMake, Ninja and cl build it; glslc builds the GPU shaders once. A running session never invokes a compiler.": "Preparar executa o cliente do projeto: o Python e o compilador offline geram C++ nativo para o cartucho, depois CMake, Ninja e cl o compilam; o glslc compila os shaders da GPU uma vez. Uma sessão em execução nunca invoca um compilador.",
+  "Prepare runs the project's client: Python and the offline compiler generate native C++ for the cartridge, then CMake, Ninja and the pinned Clang build it; glslc builds the GPU shaders once. A running session never invokes a compiler.": "Preparar executa o cliente do projeto: o Python e o compilador offline geram C++ nativo para o cartucho, depois CMake, Ninja e o Clang fixado o compilam; o glslc compila os shaders da GPU uma vez. Uma sessão em execução nunca invoca um compilador.",
   "Prepared": "Preparado",
   "Prepared cartridges, saves and diagnostics are written by the client under the checkout's ignored .local folder.": "Cartuchos preparados, saves e diagnósticos são gravados pelo cliente na pasta .local ignorada do checkout.",
   "Prepared natively": "Preparados nativamente",
@@ -302,7 +303,7 @@
   "Welcome back": "Bem-vindo de volta",
   "Welcome to %1": "Bem-vindo ao %1",
   "What this launcher does": "O que este launcher faz",
-  "When CMake, Ninja or cl are not on PATH, use the newest Visual Studio C++ installation (VsDevCmd). Prepare and Play always run inside it.": "Quando CMake, Ninja ou cl não estiverem no PATH, usa a instalação mais recente do Visual Studio C++ (VsDevCmd). Preparar e Jogar sempre rodam dentro dela.",
+  "When CMake, Ninja or the Windows SDK are not on PATH, use the newest Visual Studio C++ installation (VsDevCmd). Prepare and Play always run inside it.": "Quando CMake, Ninja ou o Windows SDK não estiverem no PATH, usa a instalação mais recente do Visual Studio C++ (VsDevCmd). Preparar e Jogar sempre rodam dentro dela.",
   "Your library is empty": "Sua biblioteca está vazia",
   "Your own dumps, referenced in place": "Seus próprios dumps, referenciados no lugar"
 }

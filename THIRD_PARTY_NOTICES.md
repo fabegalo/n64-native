@@ -38,6 +38,10 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 GitHub's checkout, upload-artifact and download-artifact actions run only in CI under MIT terms. See [the lock](deps.lock.json) for exact revisions. They are not part of the application or archives. See [the architecture review](docs/architecture.md) for integration limits.
 
+## Windows compiler
+
+Windows builds use the official [LLVM 23.1.7](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.7) tools under Apache-2.0 with LLVM exceptions. [The lock](deps.lock.json) pins their archives. `scripts/bootstrap_llvm.py` downloads them to the local folder, and no package includes them.
+
 ## Offline AOT developer tools
 
 The source-only experiment builds [N64Recomp](https://github.com/N64Recomp/N64Recomp) by Wiseguy. The generated native probe uses its MIT header. Keep the following upstream license with any permitted redistribution. The CLI package excludes these tools and all generated probes. Never redistribute translations of commercial code.

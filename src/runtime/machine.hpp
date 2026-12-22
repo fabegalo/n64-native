@@ -126,7 +126,7 @@ struct Machine : recomp_context, Memory {
         std::string_view hash;
         std::vector<uint8_t> code;
         bool identity_valid = false;
-        std::optional<uint32_t> first_word;
+        std::optional<uint32_t> first_word{};
         // A raw PI image has no known text boundary and may hold its own
         // data. Only its fetched words bind; enter() compares every fetch.
         // A text overlay binds every byte of its verified text.
@@ -206,7 +206,7 @@ struct Machine : recomp_context, Memory {
         throw Halt{why, detail};
     }
 
-    void observe(uint32_t at, uint32_t length = 1) {
+    void observe([[maybe_unused]] uint32_t at, [[maybe_unused]] uint32_t length = 1) {
 #ifdef N64_ORIGINAL_GPU
         if (at >= ram_size || !length) return;
         const auto end = at + std::min(length, ram_size-at);

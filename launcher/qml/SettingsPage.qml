@@ -173,7 +173,7 @@ Flickable {
                 }
                 Text {
                     Layout.fillWidth: true
-                    text: qsTr("Prepare runs the project's client: Python and the offline compiler generate native C++ for the cartridge, then CMake, Ninja and cl build it; glslc builds the GPU shaders once. A running session never invokes a compiler.")
+                    text: qsTr("Prepare runs the project's client: Python and the offline compiler generate native C++ for the cartridge, then CMake, Ninja and the pinned Clang build it; glslc builds the GPU shaders once. A running session never invokes a compiler.")
                     color: Theme.textMuted
                     font.pixelSize: Theme.captionSize + 1
                     wrapMode: Text.WordWrap
@@ -227,7 +227,7 @@ Flickable {
                     Layout.fillWidth: true
                     visible: Qt.platform.os === "windows"
                     title: qsTr("Visual Studio developer environment")
-                    description: qsTr("When CMake, Ninja or cl are not on PATH, use the newest Visual Studio C++ installation (VsDevCmd). Prepare and Play always run inside it.")
+                    description: qsTr("When CMake, Ninja or the Windows SDK are not on PATH, use the newest Visual Studio C++ installation (VsDevCmd). Prepare and Play always run inside it.")
                     iconName: "terminal"
                     AppSwitch {
                         checked: Launcher.devEnvironment !== "inherit"

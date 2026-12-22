@@ -48,8 +48,9 @@ class Discovery(unittest.TestCase):
             self.assertFalse(aot.achievements_enabled(False, None))
             self.assertFalse(aot.achievements_enabled(True, False))
 
+    @patch("client.select_compiler")
     @patch("client.find_build_tools")
-    def test_launcher_prepares_the_interactive_variant_without_shell_paths(self, _tools):
+    def test_launcher_prepares_the_interactive_variant_without_shell_paths(self, _tools, _compiler):
         with tempfile.TemporaryDirectory() as tmp, patch.object(client, "ensure") as ensure, \
                 patch.object(aot, "run_passes", return_value=(0, {})) as run:
             rom = Path(tmp) / "Tést & %PATH% !.z64"
@@ -62,6 +63,29 @@ class Discovery(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     client.main()
                 self.assertEqual(ensure.call_count, 3)
+
+    def test_pinned_llvm_rejects_changed_tools(self):
+        import bootstrap_llvm
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap_llvm, "TOOLCHAINS", Path(tmp)/"out"), \
+                patch.object(bootstrap_llvm, "host", return_value="windows-x64"):
+            existing = Path(tmp)/"llvm"
+            (existing/"bin").mkdir(parents=True)
+            (existing/"lib/clang").mkdir(parents=True)
+            tools = bootstrap_llvm.pins()["tools"]
+            for name in tools:
+                (existing/"bin"/name).write_bytes(name.encode())
+            with self.assertRaisesRegex(ValueError, "do not match"):
+                bootstrap_llvm.install(existing)
+            self.assertFalse(bootstrap_llvm.prefix().exists())
+            lock = bootstrap_llvm.pins()
+            lock["hosts"]["windows-x64"]["tools"] = {
+                name: bootstrap_llvm.digest(existing/"bin"/name) for name in tools}
+            with patch.object(bootstrap_llvm, "pins", return_value=lock):
+                target = bootstrap_llvm.install(existing)
+                self.assertEqual(bootstrap_llvm.install(), target)
+                (target/"bin/clang-cl.exe").write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "Damaged compiler"):
+                    bootstrap_llvm.install()
 
     @patch("client.shutil.which", return_value="tool")
     def test_launcher_reuses_verified_tools_only(self, which):

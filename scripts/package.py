@@ -43,7 +43,7 @@ CLIENT = ("CMakeLists.txt", "CMakePresets.json", "cmake/renderer.cmake", "script
           "src/content/sha256.hpp", "src/runtime/machine.cpp", "src/runtime/original_gpu.cpp", "src/runtime/probe.cpp",
           "patches/granite-memory-type.patch", "patches/n64recomp-msvc-multiply.patch",
           "patches/parallel-rdp-rdram-access.patch",
-          *(f"scripts/{name}.py" for name in ("aot", "bootstrap_aot", "bootstrap_gpu", "bootstrap_session",
+          *(f"scripts/{name}.py" for name in ("aot", "bootstrap_aot", "bootstrap_gpu", "bootstrap_llvm", "bootstrap_session",
                                               "client", "checkpoint", "emit", "mips", "overlays", "rsp", "sram")),
           *(f"src/runtime/{name}.hpp" for name in ("achievements", "checkpoint", "host", "linked", "machine",
                                                     "memory", "original_gpu", "rdp_journal", "rdp_queue",
@@ -77,6 +77,12 @@ def validate_lock(online=False):
                 "Unregistered third-party code or patches")
     require("BSD-3-Clause" in (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8") and
             "Redistribution and use" in (ROOT / "LICENSE").read_text("utf-8"), "Missing license notices")
+    llvm = lock["llvm"]
+    require(llvm["license"] == "Apache-2.0 WITH LLVM-exception" and set(llvm["hosts"]) == {"windows-x64", "windows-arm64"}
+            and f"llvm-{llvm['version']}-windows-" in (ROOT / "scripts/devshell.cmd").read_text("utf-8")
+            and all(spec["url"].startswith("https://github.com/llvm/llvm-project/releases/download/")
+                    and re.fullmatch("[a-f0-9]{64}", spec["sha256"]) for spec in llvm["hosts"].values())
+            and set(llvm["hosts"]["windows-x64"]["tools"]) == set(llvm["tools"]), "Invalid LLVM pins")
     qt = lock["launcher_qt"]
     archives = [spec for kit in qt["kits"].values() for spec in kit.values()]
     require(qt["license"] == "LGPL-3.0-only" and set(qt["kits"]) == {"msvc2022_64", "msvc2022_arm64"}

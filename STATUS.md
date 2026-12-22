@@ -2,7 +2,7 @@
 
 ## Local evidence · 2026-12-13
 
-Windows x64 is the local reference. MSVC 19.52, CMake 3.31.6, Ninja 1.13.1 and Python 3.13 exercised the Release CLI. Tests cover synthetic headers, cross-order SHA-256, malformed files, Unicode and long paths, catalog integrity, version replay and archive gates. Packaging repeats CLI checks from a clean extraction.
+Windows x64 is the local reference. MSVC 19.52, CMake 3.31.6, Ninja 1.13.1 and Python 3.13 exercised the Release CLI. Since 2026-12-22 Windows builds use only the pinned LLVM 23.1.7. All 67 native AOT cases, including Original GPU, and the 11 registered tests passed with it. Earlier Windows results below used MSVC. Tests cover synthetic headers, cross-order SHA-256, malformed files, Unicode and long paths, catalog integrity, version replay and archive gates. Packaging repeats CLI checks from a clean extraction.
 
 | Target | Local evidence | Interactive console | Distribution-qualified | Gameplay |
 |---|---|---|---|---|

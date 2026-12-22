@@ -2,6 +2,34 @@
   "schema_version": 1,
   "dependencies": [],
   "patches": [],
+  "llvm": {
+    "version": "23.1.7",
+    "license": "Apache-2.0 WITH LLVM-exception",
+    "tools": [
+      "clang-cl.exe",
+      "lld-link.exe",
+      "llvm-lib.exe",
+      "llvm-rc.exe",
+      "llvm-mt.exe"
+    ],
+    "hosts": {
+      "windows-x64": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-x86_64-pc-windows-msvc.tar.xz",
+        "sha256": "3e54d03209f260e806a303304766ce1c8451b931f846fbfb94938416c632eac0",
+        "tools": {
+          "clang-cl.exe": "91be9fca29b5750b4e407f530cc81b4f29783721a1818fdd14a288c78ef164d8",
+          "lld-link.exe": "2e75d9e8845917c36f73233d0fc6b3f7fca6d6e0423ed452dc54ede81feb9a6c",
+          "llvm-lib.exe": "0e3e2d741e80510b8eb71d3bcd58f230e19cc35fe82cc7116ebdceb250471b62",
+          "llvm-rc.exe": "4a7c809ac980023f81d35de4d6e8125556738a2539d488cb72d0e69f3d7966b0",
+          "llvm-mt.exe": "ddca49df13742776b9f48926a1b50f767318b84bfa9ae47bcee4647bcd624fb6"
+        }
+      },
+      "windows-arm64": {
+        "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/clang%2Bllvm-23.1.7-aarch64-pc-windows-msvc.tar.xz",
+        "sha256": "68c706884a3f12f1946affcb70f1b35563324a35c0a1c4b8daf1d50f2cb8fd9c"
+      }
+    }
+  },
   "achievements": {
     "adapter": {
       "project": "fabegalo/native-achievements",

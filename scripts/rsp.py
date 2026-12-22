@@ -185,7 +185,7 @@ def generate_rsp(words, tasks=()):
             "bool again = false;",
             "switch (sp.variant[address/4]*16 + address/256) {"]
     dispatch = []
-    # Keep each native function small enough for MSVC to optimize. A stall
+    # Keep each native function small enough to optimize. A stall
     # returns from the selected page before any retirement bookkeeping.
     page = None
     finish = ['default: halt("unprepared RSP code", address);',

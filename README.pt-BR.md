@@ -24,9 +24,10 @@ O pacote inclui o RetroAchievements. Entre pela opção de conta ou com `n64-nat
 
 Use um clone Git completo, CMake 3.25 ou superior, Ninja, Python 3.9 ou superior e um compilador C++20. Substitua `game.z64` por uma imagem de cartucho autorizada nos formatos Z64, V64 ou N64.
 
-**Windows** · Use o PowerShell com o Visual Studio C++ Build Tools e o Windows SDK instalados.
+**Windows** · Use o PowerShell. O primeiro comando instala o LLVM fixado em `.local/`. O Visual Studio C++ Build Tools e o Windows SDK fornecem apenas a biblioteca C++ e os cabeçalhos do sistema.
 
 ```powershell
+python scripts/bootstrap_llvm.py
 .\scripts\devshell.cmd cmake --preset release
 .\scripts\devshell.cmd cmake --build --preset release
 ctest --preset release
