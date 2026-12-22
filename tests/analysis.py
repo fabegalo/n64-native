@@ -4,12 +4,13 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
 import zlib
 import zipfile
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from homebrew.bands import ENTRY, TEXT
 
@@ -52,17 +53,27 @@ class Discovery(unittest.TestCase):
     @patch("client.find_build_tools")
     def test_launcher_prepares_the_interactive_variant_without_shell_paths(self, _tools, _compiler):
         with tempfile.TemporaryDirectory() as tmp, patch.object(client, "ensure") as ensure, \
-                patch.object(aot, "run_passes", return_value=(0, {})) as run:
+                patch.object(aot, "run_passes",
+                             return_value=(0, dict(passes=3, execution=dict(reason="instruction limit")))) as run:
             rom = Path(tmp) / "Tést & %PATH% !.z64"
             rom.write_bytes(b"test")
             with patch.dict(os.environ, N64_NATIVE_ROM=str(rom), N64_NATIVE_ACTION="prepare", N64_NATIVE_PIF=""):
                 self.assertEqual(client.main(), 0)
-                run.assert_called_once_with("prepare", rom, pif=None, ipl3=True, original_gpu=True, play=True)
+                discovery, prepared = run.call_args_list
+                self.assertEqual(discovery.args, ("run", rom))
+                self.assertFalse(discovery.kwargs["publish_save"] or "play" in discovery.kwargs)
+                self.assertEqual(prepared, call("prepare", rom, pif=None, ipl3=True, original_gpu=True, play=True))
                 self.assertEqual(ensure.call_count, 3)
+                # A session never starts discovery on its own.
+                run.reset_mock()
+                os.environ["N64_NATIVE_ACTION"] = "run"
+                self.assertEqual(client.main(), 0)
+                run.assert_called_once_with("run", rom, pif=None, ipl3=True, original_gpu=True, play=True)
+                ensure.reset_mock()
                 os.environ["N64_NATIVE_ACTION"] = "unknown"
                 with self.assertRaises(ValueError):
                     client.main()
-                self.assertEqual(ensure.call_count, 3)
+                ensure.assert_not_called()
 
     def test_pinned_llvm_rejects_changed_tools(self):
         import bootstrap_llvm
@@ -288,6 +299,32 @@ class Discovery(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "offline"):
                 aot.run_passes("run", Path("absent"), checkpoints=True,
                                **(dict(ipl3=True, passes=2, original_gpu=True) | options))
+
+    def test_locked_source_patch_ignores_user_git_settings(self):
+        # Git for Windows enables core.autocrlf by default. A package can also be
+        # extracted inside an unrelated repository.
+        settings = dict(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf", GIT_CONFIG_VALUE_0="true")
+        digest = lambda data: hashlib.sha256(data).hexdigest()
+        for repository in (False, True):
+            with self.subTest(repository=repository), patch.dict(os.environ, settings), \
+                    tempfile.TemporaryDirectory() as temp:
+                if repository:
+                    subprocess.run(["git", "init", "-q", temp], check=True)
+                root, revision = Path(temp).resolve()/"package", "1"*40
+                (root/"downloads").mkdir(parents=True)
+                archive = root/"downloads"/(revision+".zip")
+                with zipfile.ZipFile(archive, "w") as output:
+                    output.writestr("fixture-"+revision+"/source.cpp", b"old\n")
+                    output.writestr("fixture-"+revision+"/LICENSE", b"terms\n")
+                change = root/"source.patch"
+                change.write_bytes(b"--- a/source.cpp\n+++ b/source.cpp\n@@ -1 +1 @@\n-old\n+new\n")
+                spec = dict(project="test/fixture", commit=revision, sha256=digest(archive.read_bytes()),
+                            license_file="LICENSE", license_sha256=digest(b"terms\n"),
+                            patches=[dict(path="source.patch", sha256=digest(change.read_bytes()),
+                                          files={"source.cpp": dict(before=digest(b"old\n"), after=digest(b"new\n"))})])
+                with patch.object(bootstrap_aot, "ROOT", root), patch.object(bootstrap_aot, "TOOLS", root):
+                    bootstrap_aot.materialize(spec, root/"source")
+                self.assertEqual((root/"source/source.cpp").read_bytes(), b"new\n")
 
     def test_locked_source_patch_is_idempotent_and_rejects_changes(self):
         # Use Git defaults for this isolated fixture, including under Windows CTest.

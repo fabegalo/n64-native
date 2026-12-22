@@ -157,6 +157,7 @@ QString stage(const QString& line, const QString& mode) {
     if (line.startsWith(QLatin1String("Preparing bootstrap_aot"))) return QStringLiteral("Building the offline compiler");
     if (line.startsWith(QLatin1String("Preparing bootstrap_gpu"))) return QStringLiteral("Building the Original GPU");
     if (line.startsWith(QLatin1String("Preparing bootstrap_session"))) return QStringLiteral("Building the session adapter");
+    if (line.startsWith(QLatin1String("Discovering startup code"))) return QStringLiteral("Discovering the startup code");
     if (line.startsWith(QLatin1Char('{')) && line.contains(QLatin1String("\"preparation\"")))
         return mode == QLatin1String("play") ? QStringLiteral("Session ended") : QStringLiteral("Prepared");
     if (line.contains(QLatin1String("clang-cl")) || line.contains(QLatin1String("Building CXX")))

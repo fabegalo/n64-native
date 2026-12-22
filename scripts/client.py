@@ -57,6 +57,20 @@ def ensure(component, identity):
     subprocess.run([sys.executable, component.__file__], check=True, timeout=1800)
 
 
+def discover(rom, pif):
+    """Follow the original startup offline, compiling each newly loaded image, before the first session."""
+    print("Discovering startup code", flush=True)
+    try:
+        # The guest reads the personal save here, but nothing is written back.
+        _, result = aot.run_passes("run", rom, pif=pif, ipl3=True, original_gpu=True, passes=64,
+                                   steps=800_000_000, publish_save=False)
+    except subprocess.TimeoutExpired:
+        print("Startup discovery reached its time limit", flush=True)
+        return
+    stop = result["execution"]
+    print(f"Startup discovery: {result['passes']} passes, {stop['reason']}", flush=True)
+
+
 def main():
     action = os.environ["N64_NATIVE_ACTION"]
     rom = Path(os.environ["N64_NATIVE_ROM"])
@@ -73,6 +87,8 @@ def main():
     ensure(bootstrap_aot, bootstrap_aot.compiler_identity)
     ensure(bootstrap_gpu, bootstrap_gpu.identity)
     ensure(bootstrap_session, bootstrap_session.identity)
+    if action == "prepare":
+        discover(rom, pif)
     status, result = aot.run_passes(action, rom, pif=pif, ipl3=True, original_gpu=True, play=True)
     print(json.dumps(result, sort_keys=True))
     return status

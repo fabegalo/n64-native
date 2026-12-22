@@ -909,7 +909,7 @@ def session_output(native):
 
 
 def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None, save_scan=False, play=False,
-          checkpoint=None, final=True, precompile_overlays=False, staging=None, achievements=False):
+          checkpoint=None, final=True, precompile_overlays=False, staging=None, achievements=False, publish_save=True):
     if achievements and not play:
         raise ValueError("--achievements requires --play")
     if precompile_overlays and (not ipl3 or action == "analyze"):
@@ -1104,13 +1104,13 @@ def probe(action, path, *, ipl3=False, pif=None, original_gpu=False, steps=None,
         result["scanout"] = save_scanout(stop, pixels)
     # Diagnostic discovery passes leave personal saves alone. Interactive
     # sessions preserve completed guest writes even at an unsupported boundary.
-    if media and stop[kind+"_writes"] and (play or not result.get("new_mapping_for_next_preparation")):
+    if publish_save and media and stop[kind+"_writes"] and (play or not result.get("new_mapping_for_next_preparation")):
         sram.save(save, original, updated, size)
     return native.returncode, result
 
 
 def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=False, steps=None, save_scan=False,
-               play=False, checkpoints=False, precompile_overlays=False, achievements=None):
+               play=False, checkpoints=False, precompile_overlays=False, achievements=None, publish_save=True):
     if not 1 <= passes <= 64 or (passes != 1 and action != "run"):
         raise ValueError("Use --passes 1..64 with run only")
     if checkpoints and (play or not ipl3 or not original_gpu or passes < 2):
@@ -1136,7 +1136,7 @@ def run_passes(action, path, *, ipl3=False, pif=None, passes=1, original_gpu=Fal
                 status, result = probe(action, path, ipl3=ipl3, pif=pif, original_gpu=original_gpu,
                                        steps=steps, save_scan=save_scan, play=play, checkpoint=checkpoint,
                                        final=count == passes, precompile_overlays=precompile_overlays, staging=staging,
-                                       achievements=achievements)
+                                       achievements=achievements, publish_save=publish_save)
                 if not result.get("new_mapping_for_next_preparation"):
                     if staging and not result["reused"]:
                         name = result["preparation"]

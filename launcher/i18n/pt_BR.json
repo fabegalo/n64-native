@@ -37,6 +37,7 @@
   "Installing the pinned compiler": "Instalando o compilador fixado",
   "Building the Original GPU": "Compilando a GPU original",
   "Building the session adapter": "Compilando o adaptador de sessão",
+  "Discovering the startup code": "Descobrindo o código de inicialização",
   "Byte order": "Ordem dos bytes",
   "Byte-swapped (.v64)": "Bytes trocados (.v64)",
   "C++ build tools": "Ferramentas de build C++",
