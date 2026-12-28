@@ -1,5 +1,6 @@
 """First-use Windows setup for the packaged launcher. Never invoked by an import."""
 import ctypes
+import json
 import os
 from pathlib import Path
 import platform
@@ -88,20 +89,33 @@ if ($signature.Status -ne 'Valid' -or
                             PSModulePath=str(SYSTEM / "WindowsPowerShell/v1.0/Modules")), timeout=120)
 
 
+def installer_arguments(components):
+    args = ["--wait"]
+    if LOCATOR.is_file():
+        rows = json.loads(subprocess.check_output(
+            [LOCATOR, "-latest", "-products", "Microsoft.VisualStudio.Product.BuildTools",
+             "-version", "[18.0,19.0)", "-format", "json", "-utf8"], timeout=15).decode("utf-8-sig"))
+        if rows and rows[0].get("channelId") == "VisualStudio.18.Release":
+            # A fresh install cannot add a missing component to an existing instance.
+            args = ["modify", "--installPath", rows[0]["installationPath"],
+                    "--channelId", rows[0]["channelId"], *args]
+    for component in components:
+        args.extend(("--add", component))
+    return args
+
+
 def run_installer(installer, components):
     # Leave Microsoft's own consent UI intact. The user never needs to find
     # the installer or select workloads. No automatic restart or forced close.
     command = """
 $ErrorActionPreference = 'Stop'
-$arguments = @('--wait')
-foreach ($id in $env:NATIVE_COMPONENTS.Split(';')) { $arguments += @('--add', $id) }
-$process = Start-Process -FilePath $env:NATIVE_INSTALLER -ArgumentList $arguments -WindowStyle Normal -Wait -PassThru
+$process = Start-Process -FilePath $env:NATIVE_INSTALLER -ArgumentList $env:NATIVE_ARGUMENTS -WindowStyle Normal -Wait -PassThru
 exit $process.ExitCode
 """
     return subprocess.run([SYSTEM / "WindowsPowerShell/v1.0/powershell.exe", "-NoProfile",
                            "-NonInteractive", "-Command", command], cwd=installer.parent,
                           env=dict(os.environ, NATIVE_INSTALLER=str(installer),
-                                   NATIVE_COMPONENTS=";".join(components),
+                                   NATIVE_ARGUMENTS=subprocess.list2cmdline(installer_arguments(components)),
                                    PSModulePath=str(SYSTEM / "WindowsPowerShell/v1.0/Modules"))).returncode
 
 

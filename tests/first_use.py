@@ -52,6 +52,16 @@ class SetupTests(unittest.TestCase):
                 setup.install()
             self.assertEqual(invoked.call_args.args[1], [setup.VC, setup.SDK, setup.CMAKE])
 
+    def test_existing_build_tools(self):
+        with patch.object(setup, "LOCATOR") as locator, patch.object(setup.subprocess, "check_output") as query:
+            locator.is_file.return_value = False
+            self.assertEqual(setup.installer_arguments(["clang"]), ["--wait", "--add", "clang"])
+            locator.is_file.return_value = True
+            query.return_value = b'[{"channelId":"VisualStudio.18.Release","installationPath":"C:/Build Tools"}]'
+            args = setup.installer_arguments(["clang"])
+            self.assertEqual(args[:3], ["modify", "--installPath", "C:/Build Tools"])
+            self.assertEqual(args[-2:], ["--add", "clang"])
+
     def test_invalid_publisher_never_runs(self):
         with patch.object(setup, "consent"), \
                 patch.object(setup, "verify_installer", side_effect=ValueError("invalid publisher")), \
