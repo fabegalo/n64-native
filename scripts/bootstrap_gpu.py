@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 from bootstrap_aot import LOCK, ROOT, TOOLS, fresh, materialize, sha, toolchain_lock
@@ -84,6 +85,17 @@ def prepare_shaders(lock):
     expected = lock["original_gpu_shader_header_sha256"]
     if header.is_symlink() or header.parent.is_symlink():
         raise ValueError("Invalid Original GPU shader path")
+    if (ROOT / "package.json").is_file():
+        data = zlib.decompress((ROOT / "scripts/rdp/slangmosh.hpp.zlib").read_bytes())
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise ValueError("Invalid packaged Original GPU shader data")
+        header.parent.mkdir(exist_ok=True)
+        if not header.is_file() or sha(header) != expected:
+            with tempfile.TemporaryDirectory(dir=GPU) as temp:
+                staged = Path(temp) / header.name
+                staged.write_bytes(data)
+                staged.replace(header)
+        return
     if not WIN:
         # SPIR-V is shared across hosts. Only accept the exact output of
         # the pinned compiler, never an arbitrary host shader toolchain.

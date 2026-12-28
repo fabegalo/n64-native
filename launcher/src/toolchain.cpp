@@ -120,6 +120,7 @@ QVariantMap Toolchain::toMap() const {
                                    {QStringLiteral("version"), tool.version}});
     return {{QStringLiteral("checked"), checked},
             {QStringLiteral("pythonReady"), pythonReady()},
+            {QStringLiteral("autoSetup"), autoSetup},
             {QStringLiteral("buildReady"), buildReady()},
             {QStringLiteral("environment"), environmentSource},
             {QStringLiteral("problem"), problem},
@@ -217,6 +218,10 @@ Toolchain detect_toolchain(const QString& python_override, const QString& dev_en
             result.problem = QStringLiteral("C++ build tools are missing: see Settings > Preparation tools and Requirements in the README");
         result.tools.push_back(report);
     }
+#ifdef Q_OS_WIN
+    result.autoSetup = result.pythonReady() && QFileInfo::exists(bundled) &&
+                       QFileInfo::exists(QDir(root).filePath(QStringLiteral("scripts/prepare_windows.py")));
+#endif
     return result;
 }
 } // namespace nl

@@ -48,7 +48,7 @@ def ensure(component, identity):
     except (OSError, ValueError):
         pass
     tools = ["cmake", "ninja", "git", "clang-cl"]
-    if component is bootstrap_gpu:
+    if component is bootstrap_gpu and not aot.INSTALLED:
         tools.append("glslc")
     missing = [tool for tool in tools if not shutil.which(tool)]
     if missing:

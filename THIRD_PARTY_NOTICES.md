@@ -97,3 +97,9 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
+
+### Windows client preparation
+
+The embedded CPython distribution includes the Python Software Foundation license in tools/python/LICENSE.txt. The launcher downloads [MinGit](https://github.com/git-for-windows/git) only if Git is missing. MinGit retains its upstream license files. Both versions and download hashes are in deps.lock.json.
+
+scripts/rdp/slangmosh.hpp.zlib contains the compressed shader header generated from the locked paraLLEl-RDP sources (MIT, Copyright 2020 Themaister, see scripts/rdp/LICENSE). Reproduce it with scripts/bootstrap_gpu.py on a development build using the pinned glslc, then compress .local/aot/gpu/shaders/slangmosh.hpp with Python zlib at level 9. The package build and the runtime check the uncompressed SHA-256 against the lock.

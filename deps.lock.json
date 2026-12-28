@@ -280,5 +280,25 @@
         "sha256": "049bfb99845e4801672aca07c3c4fc4c140f932a3a33faa899419579e33ef1c8"
       }
     }
+  },
+  "client_tools": {
+    "python": {
+      "windows-x64": {
+        "version": "3.15.2",
+        "license": "PSF-2.0",
+        "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-amd64.zip",
+        "sha256": "d012f3aa29cf07436dae8aea1fec0fd195c2612a0b059b1f915ae0afb9ad1f62"
+      },
+      "windows-arm64": {
+        "version": "3.15.2",
+        "license": "PSF-2.0",
+        "url": "https://www.python.org/ftp/python/3.15.2/python-3.15.2-embed-arm64.zip",
+        "sha256": "089eae5e8aba8284c2ce59df008c1dc915af46fd9e8b1227e3a7f315211567c9"
+      }
+    },
+    "mingit": {
+      "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip",
+      "sha256": "e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28"
+    }
   }
 }

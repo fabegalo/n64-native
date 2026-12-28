@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
+import zlib
 
 from bootstrap_aot import validate_sources
 from compute_version import ROOT, current, git
@@ -39,7 +40,8 @@ QT_CACHE = ROOT / ".local/qt/sources"
 SDK = ("sdk/native_achievements.hpp", "sdk/NativeAchievements.lib", "sdk/content.lib",
        "LICENSE-rcheevos.txt", "LICENSE-native-achievements.txt")
 # Only preparation sources belong here. Never walk user directories or a build tree.
-CLIENT = ("CMakeLists.txt", "CMakePresets.json", "cmake/renderer.cmake", "scripts/devshell.cmd",
+CLIENT = ("scripts/prepare_windows.py", "scripts/client_tools.py", "scripts/rdp/slangmosh.hpp.zlib",
+          "scripts/rdp/LICENSE", "CMakeLists.txt", "CMakePresets.json", "cmake/renderer.cmake", "scripts/devshell.cmd",
           "src/content/sha256.hpp", "src/runtime/machine.cpp", "src/runtime/original_gpu.cpp", "src/runtime/probe.cpp",
           "patches/granite-memory-type.patch", "patches/n64recomp-msvc-multiply.patch",
           "patches/parallel-rdp-rdram-access.patch",
@@ -200,6 +202,13 @@ def achievement_pins():
 
 def verify_windows(files, platform):
     check_machine(files[LAUNCHER], platform)
+    for key, data in client_runtime(platform).items():
+        require(files[key] == data, "Unexpected embedded Python payload")
+    lock = json.loads(files["deps.lock.json"])
+    require(digest(zlib.decompress(files["scripts/rdp/slangmosh.hpp.zlib"]))
+            == lock["original_gpu_shader_header_sha256"], "Mismatched GPU shader payload")
+    require(digest(files["scripts/rdp/LICENSE"].replace(b"\r\n", b"\n"))
+            == lock["original_gpu_sources"][0]["license_sha256"], "Mismatched GPU shader license")
     pins = achievement_pins()
     for key, filename in (("adapter", "LICENSE-native-achievements.txt"), ("rcheevos", "LICENSE-rcheevos.txt")):
         require(digest(files[filename].replace(b"\r\n", b"\n")) == pins[key]["license_sha256"], "Wrong SDK license")
@@ -225,7 +234,7 @@ def verify(path, platform, source):
     expected = {*LEGAL, exe, "package.json"}
     windows = platform.startswith("windows-")
     if windows:
-        expected.update({LAUNCHER, *SDK, *CLIENT, *LAUNCHER_FILES})
+        expected.update({LAUNCHER, *SDK, *CLIENT, *LAUNCHER_FILES, *client_runtime(platform)})
     files = {}
 
     def member(name, size, mode):
@@ -282,9 +291,29 @@ def cached(spec):
         partial = path.with_name(path.name + ".part")
         with urllib.request.urlopen(spec["url"], timeout=120) as response, partial.open("wb") as stream:
             shutil.copyfileobj(response, stream, 1 << 20)
-        require(digest(partial.read_bytes()) == spec["sha256"], f"Qt source archive does not match its pin: {path.name}")
+        require(digest(partial.read_bytes()) == spec["sha256"], f"Tool archive does not match its pin: {path.name}")
         partial.replace(path)
     return path
+
+
+def client_runtime(platform):
+    lock = json.loads((ROOT / "deps.lock.json").read_bytes())
+    pins = lock["client_tools"]["python"][platform]
+    require(pins["url"].startswith("https://www.python.org/ftp/python/"), "Invalid Python source")
+    files = {}
+    with zipfile.ZipFile(cached(pins)) as archive:
+        for name in archive.namelist():
+            require(name and "/" not in name and "\\" not in name and ":" not in name
+                    and name not in (".", ".."), "Invalid embedded Python path")
+            if platform == "windows-arm64" and name == "vcruntime140_1.dll":
+                continue
+            data = archive.read(name)
+            if name.endswith("._pth"):
+                data = data.rstrip() + b"\n../../scripts\n"
+            files["tools/python/" + name] = data
+    check_machine(files["tools/python/python.exe"], platform)
+    require(files["tools/python/LICENSE.txt"], "Missing Python license")
+    return files
 
 
 def qt_licenses(stage):
@@ -380,6 +409,7 @@ def package(platform):
         require(all(name in expected or QT_RUNTIME.fullmatch(name) for name in files), "Unexpected Qt deployment")
         if windows:
             files.update({name: (ROOT / name).read_bytes() for name in CLIENT})
+            files.update(client_runtime(platform))
         metadata = dict(source=source, platform=platform, compiler=compiler, cmake=cmake, configuration=config,
                         ninja=subprocess.check_output(["ninja", "--version"], text=True).strip(),
                         libraries=libraries(stage / exe, platform), sha256={k: digest(v) for k, v in files.items()})

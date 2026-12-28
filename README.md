@@ -16,7 +16,7 @@ The command-line tool inspects cartridges and builds a local catalog. The offlin
 
 ## Windows package
 
-Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies, then follows the game's startup to find and translate its code. This can take more than ten minutes. A session that reaches code not found yet stops and asks you to prepare again. Windows x64 play requires Git, Python 3.9+, Visual Studio C++ Build Tools with the Windows SDK, CMake 3.25+, Ninja, Vulkan SDK 1.4.363.0 and a GPU with direct host memory import.
+Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies, then follows the game's startup to find and translate its code. This can take more than ten minutes. A session that reaches code not found yet stops and asks you to prepare again. On Windows x64, Python and GPU shaders are bundled. The first preparation obtains missing portable Git and LLVM tools and asks you to approve setup of missing Microsoft components. A GPU with direct host memory import is required.
 
 RetroAchievements is included. Sign in from the launcher or with `n64-native.exe achievements`. Interactive sessions use the saved account in casual mode. Sign out to disable the service.
 

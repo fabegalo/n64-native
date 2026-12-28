@@ -17,7 +17,7 @@ Rectangle {
         { label: qsTr("About"), icon: "info" }
     ]
     readonly property var tools: Launcher.toolchain
-    readonly property bool toolsReady: tools.buildReady === true
+    readonly property bool toolsReady: tools.buildReady === true || tools.autoSetup === true
     readonly property bool systemReady: toolsReady && Launcher.firmwareReady && Launcher.hostSupported
 
     implicitWidth: collapsed ? 76 : 248

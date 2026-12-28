@@ -240,7 +240,7 @@ Flickable {
                                 { ok: page.tools.pythonReady === true, icon: "code", title: qsTr("Python"),
                                   detail: page.tools.checked ? (page.tools.pythonReady ? page.tools.tools[0].version : Theme.tr(page.tools.problem)) : qsTr("Checking…"), page: 3 },
                                 { ok: page.tools.buildReady === true, icon: "wrench", title: qsTr("C++ build tools"),
-                                  detail: page.tools.checked ? (page.tools.buildReady ? qsTr("Preparation tools found") : Theme.tr(page.tools.problem)) : qsTr("Checking…"), page: 3 }
+                                  detail: page.tools.checked ? (page.tools.buildReady ? qsTr("Preparation tools found") : page.tools.autoSetup ? qsTr("Automatic setup on first preparation") : Theme.tr(page.tools.problem)) : qsTr("Checking…"), page: 3 }
                             ]
                             for (const slot of Launcher.firmwareSlots)
                                 items.push({ ok: slot.ready || slot.optional === true, icon: slot.icon, title: Theme.tr(slot.title),

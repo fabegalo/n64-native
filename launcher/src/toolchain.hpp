@@ -20,6 +20,7 @@ struct ToolReport {
 
 struct Toolchain {
     bool checked{};
+    bool autoSetup{}; // Packaged setup can provision missing Windows tools on first preparation.
     QStringList python; // program followed by leading arguments, e.g. {"py", "-3"}
     QString pythonVersion;
     QProcessEnvironment environment;

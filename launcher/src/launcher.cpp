@@ -538,7 +538,7 @@ QVariantMap Launcher::actions(const QString& id) const {
                                           settings_.value(QStringLiteral("activeFirmware")).toObject().toVariantMap(), settings_, root_);
     if (!command.error.isEmpty()) return result(false, command.error);
     if (!toolchain_.checked || toolchain_checking_) return result(false, QStringLiteral("Checking tools…"));
-    if (!toolchain_.buildReady()) return result(false, toolchain_.problem);
+    if (!toolchain_.buildReady() && !toolchain_.autoSetup) return result(false, toolchain_.problem);
     if (process_) return result(false, QStringLiteral("Another job is running"));
     return result(true, {});
 }
@@ -725,7 +725,10 @@ bool Launcher::start_job(const QString& id, const QString& mode) {
         schedule_save();
     }
 #ifdef Q_OS_WIN
-    if (command.developer_shell) {
+    if (packaged_ && toolchain_.autoSetup && command.developer_shell) {
+        const auto setup = QDir(root_).filePath(QStringLiteral("scripts/prepare_windows.py"));
+        process->start(toolchain_.python.first(), toolchain_.python.mid(1) + QStringList{setup} + command.arguments);
+    } else if (command.developer_shell) {
         // Only this fixed command line is parsed by cmd.exe; cartridge and PIF paths travel in
         // the environment. /s strips the outer quotes and keeps the quoted words inside. Plain
         // words stay unquoted: the py launcher only recognizes a bare "-3" as its own switch.

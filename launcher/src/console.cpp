@@ -89,10 +89,9 @@ QStringList scan_suffixes() { return {QStringLiteral("z64"), QStringLiteral("v64
                                       QStringLiteral("rom"), QStringLiteral("pif")}; }
 QStringList default_folders() { return {QStringLiteral("content/roms"), QStringLiteral("content/firmware")}; }
 // What scripts/client.py checks before it builds a missing toolchain: Visual Studio supplies
-// CMake, Ninja, the C++ library and the Windows SDK (rc). The client installs the pinned Clang; the Vulkan SDK supplies glslc for the original GPU's shaders.
+// CMake, Ninja, the C++ library and Windows SDK. Packages include verified GPU shaders.
 QStringList build_tools() {
-    return {QStringLiteral("git"), QStringLiteral("cmake"), QStringLiteral("ninja"), QStringLiteral("rc"),
-            QStringLiteral("glslc")};
+    return {QStringLiteral("git"), QStringLiteral("cmake"), QStringLiteral("ninja"), QStringLiteral("rc")};
 }
 QStringList file_filters() {
     return {QStringLiteral("Nintendo 64 cartridges (*.z64 *.v64 *.n64)"), QStringLiteral("PIF ROM (*.bin *.rom *.pif)"),
