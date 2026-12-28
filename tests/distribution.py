@@ -4,11 +4,12 @@ import struct
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from package import (SDK, CLIENT, LAUNCHER, LAUNCHER_FILES, LEGAL, PLATFORMS, QT_CORE, REPOSITORY, ROOT, archive_name,
-                     check_machine, digest, executable, libraries, validate_lock, verify, write_archive)
+                     check_machine, client_runtime, digest, executable, libraries, validate_lock, verify, write_archive)
 from release import authorize, check_assets, notes, precedence
 
 
@@ -73,6 +74,16 @@ class Distribution(unittest.TestCase):
             files = {name: (ROOT / name).read_bytes() for name in LEGAL}
             files[exe] = binary(target)
             if target.startswith("windows-"):
+                runtime = self.root / "python.zip"
+                with zipfile.ZipFile(runtime, "w") as archive:
+                    archive.writestr("python.exe", binary(target))
+                    archive.writestr("LICENSE.txt", b"fixture")
+                    archive.writestr("python315._pth", b"python315.zip")
+                cache = patch("package.cached", return_value=runtime)
+                cache.start()
+                self.addCleanup(cache.stop)
+                files.update(client_runtime(target))
+                self.assertIn(b"../../scripts", files["tools/python/python315._pth"])
                 files.update({name: (ROOT / name).read_bytes() for name in CLIENT})
                 files.update({name: (ROOT / name).read_bytes() for name in LAUNCHER_FILES})
                 files.update({name: b"!<arch>\nfixture" for name in SDK})
@@ -108,6 +119,13 @@ class Distribution(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "hash"):
                 verify(path, target, self.source)
             if target.startswith("windows-"):
+                altered = dict(files)
+                altered["tools/python/python.exe"] = b"wrong"
+                altered["package.json"] = json.dumps(dict(meta, sha256={k: digest(v) for k, v in altered.items()
+                                                                       if k != "package.json"})).encode()
+                write_archive(path, altered, exe)
+                with self.assertRaisesRegex(ValueError, "embedded Python payload"):
+                    verify(path, target, self.source)
                 missing = dict(files)
                 missing.pop("sdk/NativeAchievements.lib")
                 write_archive(path, missing, exe)
