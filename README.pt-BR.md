@@ -5,14 +5,16 @@
 O n64-native recompila o código MIPS de cartuchos de Nintendo 64 para executar o software original no PC.
 
 <p align="center">
-  <img src="docs/assets/super-mario-64.png" width="640" alt="Mario na tela de abertura de Super Mario 64" />
-  <br />
-  <sub>Super Mario 64 em execução no Windows x64. Saída de vídeo de 640 × 240 capturada após 800 milhões de instruções da CPU.</sub>
+  <img src="docs/assets/ocarina-of-time.png" width="320" height="240" alt="Link e Navi dentro da casa de Link na Floresta Kokiri" />
+  <img src="docs/launcher-library.png" width="380" alt="Biblioteca do Nintendo 64 com quatro capas de cartuchos" /><br />
+  <sub>Ocarina of Time · Casa de Link e biblioteca do launcher no Windows.</sub>
 </p>
 
 ## O que já funciona
 
 A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local. A execução usa o recompilador offline e o ambiente nativo. No Windows x64, comandos programados de controle chegaram a trechos jogáveis de *Ocarina of Time* e *Star Fox 64*. Os primeiros 6.000 campos de *Ocarina of Time* rodaram em velocidade total, com janela e som, em um Ryzen 7 5700X3D ocioso com RTX 4070. Outros programas usando a CPU podem deixar a sessão lenta. Ainda falta validar o uso de controle físico e sessões mais longas em tempo real. Veja os [resultados por jogo e plataforma](STATUS.md).
+
+[Tela de abertura de Super Mario 64](docs/assets/super-mario-64.png) após 800 milhões de instruções da CPU.
 
 ## Pacote Windows
 

@@ -5,14 +5,16 @@
 n64-native recompiles MIPS code from Nintendo 64 cartridges to run the original software on a PC.
 
 <p align="center">
-  <img src="docs/assets/super-mario-64.png" width="640" alt="Mario on the Super Mario 64 title screen" />
-  <br />
-  <sub>Super Mario 64 running on Windows x64. Raw 640 × 240 video interface output after 800 million CPU instructions.</sub>
+  <img src="docs/assets/ocarina-of-time.png" width="320" height="240" alt="Link and Navi inside his house in Kokiri Forest" />
+  <img src="docs/launcher-library.png" width="380" alt="Nintendo 64 library with four cartridge covers" /><br />
+  <sub>Ocarina of Time · Link’s house and the Windows launcher library.</sub>
 </p>
 
 ## What runs today
 
 The command-line tool inspects cartridges and builds a local catalog. The offline compiler and runtime handle execution. On Windows x64, scripted controller input reached gameplay in *Ocarina of Time* and *Star Fox 64*. The first 6,000 fields of *Ocarina of Time* ran at full speed in a window with sound on an idle Ryzen 7 5700X3D and RTX 4070. Other programs using the CPU can slow a session. Physical controller play and longer real-time sessions remain unverified. See [results by title and platform](STATUS.md).
+
+[Super Mario 64 title screen](docs/assets/super-mario-64.png) after 800 million CPU instructions.
 
 ## Windows package
 
