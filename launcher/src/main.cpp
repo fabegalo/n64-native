@@ -8,13 +8,14 @@
 #include "toolchain.hpp"
 #include "translation.hpp"
 
-#include <QAction>
+#ifdef N64_ACHIEVEMENTS
+#include <native_achievements_qt.hpp>
+#endif
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
-#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -36,31 +37,6 @@ QString project_root(const QString& override) {
     return QDir(QStringLiteral(LAUNCHER_PROJECT_ROOT)).absolutePath();
 }
 
-#ifdef N64_ACHIEVEMENTS
-// The CLI's account command shows the native sign-in dialog; one at a time, off the GUI thread.
-void install_achievement_account(QQmlApplicationEngine& engine, const QString& cli) {
-    auto* action = new QAction(&engine);
-    action->setEnabled(!cli.isEmpty());
-    QObject::connect(action, &QAction::triggered, &engine, [action, cli] {
-        if (!action->isEnabled()) return;
-        action->setEnabled(false);
-        auto* process = new QProcess(action);
-        nl::configure_child(*process);
-        process->setProcessChannelMode(QProcess::ForwardedChannels);
-        process->setWorkingDirectory(QFileInfo(cli).absolutePath());
-        const auto done = [action, process] {
-            action->setEnabled(true);
-            process->deleteLater();
-        };
-        QObject::connect(process, &QProcess::finished, action, done);
-        QObject::connect(process, &QProcess::errorOccurred, action, [done](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart) done();
-        });
-        process->start(cli, {QStringLiteral("achievements")});
-    });
-    engine.rootContext()->setContextProperty(QStringLiteral("AchievementAccount"), action);
-}
-#endif
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -113,7 +89,7 @@ int main(int argc, char* argv[]) {
 
     QQmlApplicationEngine engine;
 #ifdef N64_ACHIEVEMENTS
-    install_achievement_account(engine, nl::console::cli_path(root));
+    native_ra::install(engine, native_ra::Console::N64);
 #endif
     nl::Translation translation;
     QString applied;

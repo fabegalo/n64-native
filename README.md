@@ -20,7 +20,7 @@ Extract the package to a writable folder and open **n64-launcher.exe**. It keeps
 
 The launcher looks up missing covers on Libretro and caches them for offline use. Local images take priority. Disable downloads in **Settings**.
 
-RetroAchievements is included. Sign in from the launcher or with `n64-native.exe achievements`. Interactive sessions use the saved account in casual mode. Sign out to disable the service.
+Windows packages include RetroAchievements. Sign in under **Settings → RetroAchievements → Account** or with `n64-native.exe achievements`. Interactive sessions use the saved account in casual mode. Sign out to disable the service.
 
 ## Build from source
 
@@ -113,7 +113,7 @@ After both offline compiler and Original GPU setup, build the pinned SDL adapter
 
 The window presents VI output and AI stereo audio. Use arrows for the stick, Z/X for A/B, Space for Z, Enter for Start, Q/E for L/R, WASD for the D-pad and IJKL for the C buttons. Standard SDL gamepads use the left stick, south/west buttons, left trigger, Start, shoulders, D-pad and right stick. Closing the window ends the session and preserves completed SRAM and EEPROM writes.
 
-**RetroAchievements.** For source builds, build the [pinned SDK](https://github.com/fabegalo/native-achievements) in Release with `/MT` and configure the preset with `-DNativeAchievements_DIR:PATH=<install directory>`. Use `--no-achievements` for an offline session.
+**RetroAchievements.** For Qt launcher builds on Windows, Linux or macOS, run `scripts/bootstrap_achievements.py` with the [pinned adapter](https://github.com/fabegalo/native-achievements/tree/42862c413ccb1176c8495c46a29fd45ae7f65c5a) and rcheevos checkouts. Configure the Release preset with `-DNativeAchievements_DIR:PATH=.local/achievements/sdk`. The Windows bootstrap builds both CRT variants. Use `--no-achievements` for offline play.
 
 </details>
 

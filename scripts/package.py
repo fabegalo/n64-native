@@ -157,7 +157,8 @@ def libraries(path, platform):
         allowed = {"kernel32.dll", "advapi32.dll", "bcrypt.dll", "user32.dll"}
         if Path(path).name == LAUNCHER:
             # Qt and the C++ runtime travel in the package; the rest comes from Windows.
-            allowed.update({"shell32.dll", "ole32.dll", "gdi32.dll"})
+            allowed.update({"shell32.dll", "ole32.dll", "gdi32.dll", "winhttp.dll"})
+            require("winhttp.dll" in libs, "Launcher missing achievement support")
             require("qt6core.dll" in libs, "Launcher does not link Qt")
             packaged = re.compile(r"qt6\w+\.dll|(msvcp140|vcruntime140)(_\w+)?\.dll")
         else:
@@ -268,7 +269,7 @@ def verify(path, platform, source):
     for name in LEGAL:
         require(files[name] == (ROOT / name).read_bytes(), f"Wrong {name}")
     if platform.startswith("windows-"):
-        require(metadata.get("launcher_libraries") and {"winhttp.dll", "credui.dll"} <= set(metadata["libraries"]),
+        require("winhttp.dll" in metadata.get("launcher_libraries", ()) and {"winhttp.dll", "credui.dll"} <= set(metadata["libraries"]),
                 "Missing Windows client dependencies")
         verify_windows(files, platform)
     check_machine(files[exe], platform)

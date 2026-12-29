@@ -20,7 +20,7 @@ Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. Ele mantém
 
 O launcher busca as capas que faltam no Libretro e as guarda para uso offline. Imagens locais têm prioridade. Você pode desativar os downloads em **Configurações**.
 
-O pacote inclui o RetroAchievements. Entre pela opção de conta ou com `n64-native.exe achievements`. As sessões interativas usam a conta salva no modo casual. Sair da conta desativa o serviço.
+Os pacotes Windows incluem o RetroAchievements. Entre em **Configurações → RetroAchievements → Conta** ou com `n64-native.exe achievements`. As sessões interativas usam a conta salva no modo casual. Sair da conta desativa o serviço.
 
 ## Compilar a partir do código-fonte
 
@@ -105,7 +105,7 @@ Após preparar o compilador AOT e o Original GPU, compile o adaptador SDL fixado
 
 A janela apresenta a saída VI e o áudio estéreo da AI. Use as setas para o analógico, Z/X para A/B, Espaço para Z, Enter para Start, Q/E para L/R, WASD para o direcional e IJKL para os botões C. Controles SDL usam o analógico esquerdo, os botões inferior/esquerdo, o gatilho esquerdo, Start, os botões superiores, o direcional e o analógico direito. Fechar a janela encerra a sessão e preserva as escritas concluídas na SRAM e na EEPROM.
 
-**RetroAchievements.** Nos builds de código-fonte, compile o [SDK fixado](https://github.com/fabegalo/native-achievements) em Release com `/MT` e configure o preset com `-DNativeAchievements_DIR:PATH=<pasta de instalação>`. Use `--no-achievements` para uma sessão offline.
+**RetroAchievements.** Para compilar o launcher Qt no Windows, Linux ou macOS, execute `scripts/bootstrap_achievements.py` com as revisões fixadas do [adaptador](https://github.com/fabegalo/native-achievements/tree/42862c413ccb1176c8495c46a29fd45ae7f65c5a) e do rcheevos. Configure o preset Release com `-DNativeAchievements_DIR:PATH=.local/achievements/sdk`. No Windows o script prepara as duas variantes do CRT. Use `--no-achievements` para jogar offline.
 
 </details>
 

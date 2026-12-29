@@ -1,6 +1,6 @@
 # Third-party notices
 
-The Windows package includes the [NativeAchievements adapter](https://github.com/fabegalo/native-achievements) (BSD-3-Clause) and [rcheevos](https://github.com/RetroAchievements/rcheevos/tree/v12.5.0) (MIT). See LICENSE-native-achievements.txt and LICENSE-rcheevos.txt in that package. Other platforms build the cartridge CLI without these libraries. No game, firmware or prepared game code is included.
+The Windows package includes the [NativeAchievements adapter](https://github.com/fabegalo/native-achievements/tree/42862c413ccb1176c8495c46a29fd45ae7f65c5a) (BSD-3-Clause) and [rcheevos](https://github.com/RetroAchievements/rcheevos/tree/v12.5.0) (MIT). See LICENSE-native-achievements.txt and LICENSE-rcheevos.txt in that package. Linux and macOS CLI packages omit both libraries. Source builds can enable the SDK for the Qt launcher and interactive sessions. No game, firmware or prepared game code is included.
 
 ## Desktop launcher
 

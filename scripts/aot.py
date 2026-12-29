@@ -89,7 +89,7 @@ def snapshot(path, ipl3=False):
 def achievements_enabled(play, preference):
     if preference is not None:
         return preference
-    return play and WIN and (INSTALLED or (RELEASE / "native-achievements.txt").is_file())
+    return play and (INSTALLED or (RELEASE / "native-achievements.txt").is_file())
 
 
 def achievements_sdk():
@@ -101,12 +101,12 @@ def achievements_sdk():
         if (ROOT/"sdk").is_symlink() or CONTENT.is_symlink() or sha(CONTENT) != hashes["sdk/content.lib"]:
             raise ValueError("Installed N64 SDK changed. Restore the original package")
     else:
-        if not WIN or not config.is_file() or config.is_symlink():
-            raise ValueError("Configure the Windows Release CLI with NativeAchievements_DIR first")
+        if not config.is_file() or config.is_symlink():
+            raise ValueError("Configure the Release CLI with NativeAchievements_DIR first")
         header, header_sha, library, library_sha = config.read_text(encoding="utf-8").splitlines()
         header, library = Path(header), Path(library)
     if (not header.is_absolute() or not library.is_absolute() or
-            header.name != "native_achievements.hpp" or library.name != "NativeAchievements.lib" or
+            header.name != "native_achievements.hpp" or library.name != ("NativeAchievements.lib" if WIN else "libNativeAchievements.a") or
             header.is_symlink() or library.is_symlink() or
             sha(header) != header_sha or sha(library) != library_sha):
         raise ValueError("NativeAchievements SDK changed. Reconfigure the Release CLI")
@@ -338,14 +338,21 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
             from bootstrap_session import SOURCE as sdl, LIB as session_lib, WINDOWS_LIBS
             if WIN:
                 cmd += ["/DN64_SDL", "/I" + str(sdl/"include"), session_lib, *WINDOWS_LIBS]
-                if "achievements" in spec:
-                    folder, library, identity = achievements_sdk()
-                    if identity != spec["achievements"]:
-                        raise ValueError("NativeAchievements SDK changed during preparation")
-                    # SDL already links user32, advapi32, shell32 and gdi32.
-                    cmd += ["/DN64_ACHIEVEMENTS", "/I" + str(folder), library, "winhttp.lib", "credui.lib"]
             else:
                 cmd += ["-DN64_SDL", "-I" + str(sdl/"include"), session_lib, "-lm", "-ldl"]
+            if "achievements" in spec:
+                folder, library, identity = achievements_sdk()
+                if identity != spec["achievements"]:
+                    raise ValueError("NativeAchievements SDK changed during preparation")
+                if WIN:
+                    # SDL already links user32, advapi32, shell32 and gdi32.
+                    cmd += ["/DN64_ACHIEVEMENTS", "/I" + str(folder), library, "winhttp.lib"]
+                else:
+                    cmd += ["-DN64_ACHIEVEMENTS", "-I" + str(folder), library]
+                    if sys.platform == "darwin":
+                        cmd += ["-lcurl", "-framework", "AppKit", "-framework", "Foundation", "-framework", "Security"]
+                    else:
+                        cmd += ["-ldl", "-pthread"]
         cmd += [f"/Fe{exe}"] if WIN else ["-o", exe]
         result = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
@@ -1161,7 +1168,7 @@ def main():
     parser.add_argument("--save-scan", action="store_true", help="save the last verified VI scan under .local/aot")
     parser.add_argument("--checkpoints", action="store_true", help="test offline overlay restoration and compare against full boot")
     parser.add_argument("--achievements", action=argparse.BooleanOptionalAction,
-                        help="enable RetroAchievements for --play (default with Windows SDK, --no-achievements for offline play)")
+                        help="enable RetroAchievements for --play (default with SDK, --no-achievements for offline play)")
     parser.add_argument("--play", action="store_true", help="open the approved SDL session until window close")
     parser.add_argument("--precompile-overlays", action="store_true", help="compile supported inventory images before their first guest load")
     args = parser.parse_args()

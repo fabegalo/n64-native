@@ -33,10 +33,10 @@
   "achievements": {
     "adapter": {
       "project": "fabegalo/native-achievements",
-      "commit": "763629eaa593b8c5160abe68c8002cc2ad17c0ee",
+      "commit": "42862c413ccb1176c8495c46a29fd45ae7f65c5a",
       "license": "BSD-3-Clause",
       "license_sha256": "531195e4df6ea313688ac3e2fa84e3f0073b013751caa9ab164b99355a8bf4b7",
-      "header_sha256": "75defa561e1105136de21aac5bb9c190ec184be070349cb00612951d537518d6"
+      "header_sha256": "54a618b0bbac5d05f8a82503731212d295ea8e54b033272de2092c016b6bea52"
     },
     "rcheevos": {
       "project": "RetroAchievements/rcheevos",

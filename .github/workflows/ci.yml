@@ -60,14 +60,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: runner.os == 'Windows'
         with:
           repository: fabegalo/native-achievements
-          ref: 763629eaa593b8c5160abe68c8002cc2ad17c0ee
+          ref: 42862c413ccb1176c8495c46a29fd45ae7f65c5a
           path: .local/achievements/adapter
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: runner.os == 'Windows'
         with:
           repository: RetroAchievements/rcheevos
           ref: 1433173220a7eaede6a9ed7a18e94117be1821e0
@@ -102,8 +100,15 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ninja-build libsecret-1-dev libcurl4-openssl-dev pkg-config
+          else
+            command -v ninja >/dev/null || brew install ninja
+          fi
           python3 scripts/bootstrap_aot.py
-          cmake --preset release -DN64_TEST_RUNTIME=ON
+          python3 scripts/bootstrap_achievements.py
+          cmake --preset release -DN64_TEST_RUNTIME=ON -DNativeAchievements_DIR:PATH=.local/achievements/sdk
           cmake --build --preset release
           ctest --preset release
           python3 tests/native_aot.py Native.test_homebrew Native.test_sram_dma_and_restart Native.test_eeprom_dma_and_restart

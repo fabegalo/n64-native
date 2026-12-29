@@ -114,6 +114,24 @@ class Discovery(unittest.TestCase):
                 client.ensure(bootstrap_gpu, lambda: {"different": True})
             self.assertEqual(run.call_count, 2)
 
+    def test_posix_achievements_require_the_native_archive(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(aot, "WIN", False), \
+                patch.object(aot, "INSTALLED", False), patch.object(aot, "RELEASE", Path(tmp)):
+            root = Path(tmp)
+            self.assertFalse(aot.achievements_enabled(True, None))
+            header, library = root/"native_achievements.hpp", root/"libNativeAchievements.a"
+            header.write_bytes(b"header")
+            library.write_bytes(b"library")
+            (root/"native-achievements.txt").write_text(
+                "\n".join([str(header), aot.sha(header), str(library), aot.sha(library)]), encoding="utf-8")
+            self.assertTrue(aot.achievements_enabled(True, None))
+            self.assertFalse(aot.achievements_enabled(False, None))
+            self.assertFalse(aot.achievements_enabled(True, False))
+            self.assertEqual(aot.achievements_sdk()[:2], (root, library))
+            library.write_bytes(b"corrupt")
+            with self.assertRaisesRegex(ValueError, "SDK changed"):
+                aot.achievements_sdk()
+
     def test_achievements_require_interactive_session_and_consistent_sdk(self):
         with self.assertRaisesRegex(ValueError, "requires --play"):
             aot.probe("run", Path("absent"), achievements=True)

@@ -41,6 +41,16 @@ target_compile_definitions(n64-launcher PRIVATE
   LAUNCHER_VERSION="${N64_VERSION}"
   LAUNCHER_PROJECT_ROOT="${LAUNCHER_PROJECT_ROOT}")
 target_include_directories(n64-launcher PRIVATE src)
+if(NativeAchievements_DIR)
+  # The launcher uses Qt's DLL CRT. Keep its imported target local to this
+  # directory so the CLI and generated sessions keep their static CRT.
+  if(WIN32)
+    set(NativeAchievements_DIR "${NativeAchievements_DIR}/qt")
+  endif()
+  find_package(NativeAchievements CONFIG REQUIRED NO_DEFAULT_PATH)
+  native_achievements_attach(n64-launcher src/main.cpp)
+  target_compile_definitions(n64-launcher PRIVATE N64_ACHIEVEMENTS)
+endif()
 target_link_libraries(n64-launcher PRIVATE Qt6::Core Qt6::Network Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
 if(MSVC)
   # Qt checks __cplusplus. Its imported headers are system headers, outside the project's /W4 policy.

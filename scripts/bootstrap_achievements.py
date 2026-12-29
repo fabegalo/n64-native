@@ -1,9 +1,10 @@
-"""Build the pinned Windows client with the same CRT as the offline compiler host."""
+"""Build the shared SDK for sessions and the Qt launcher."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import subprocess
+import sys
 
 from bootstrap_aot import fresh
 
@@ -24,9 +25,16 @@ def build(adapter, rcheevos):
         license_text = (project / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(license_text).hexdigest() != spec["license_sha256"]:
             raise ValueError(f"Unexpected {name} license")
-    out, sdk = BASE / "build-sdk", BASE / "sdk"
+    sdk = BASE / "sdk"
+    install(adapter, rcheevos, BASE / "build-sdk", sdk, "MultiThreaded")
+    if sys.platform == "win32":
+        install(adapter, rcheevos, BASE / "build-sdk-qt", sdk / "qt", "MultiThreadedDLL")
+
+
+def install(adapter, rcheevos, out, sdk, runtime):
+    options = [f"-DCMAKE_MSVC_RUNTIME_LIBRARY={runtime}"] if sys.platform == "win32" else []
     subprocess.run(["cmake", *fresh(out), "-S", adapter, "-B", out, "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
+                    "-DCMAKE_BUILD_TYPE=Release", *options,
                     f"-DRCHEEVOS_SOURCE_DIR={rcheevos.resolve()}", f"-DCMAKE_INSTALL_PREFIX={sdk}"],
                    check=True, timeout=120)
     subprocess.run(["cmake", "--build", out, "--parallel", "3"], check=True, timeout=300)

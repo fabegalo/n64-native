@@ -97,7 +97,7 @@ class Distribution(unittest.TestCase):
                         cmake="3.25", ninja="1", configuration="Release",
                         sha256={k: digest(v) for k, v in files.items()})
             if target.startswith("windows-"):
-                meta.update(libraries=["winhttp.dll", "credui.dll"], launcher_libraries=["kernel32.dll"])
+                meta.update(libraries=["winhttp.dll", "credui.dll"], launcher_libraries=["kernel32.dll", "winhttp.dll"])
                 # Synthetic archives exercise structure and architecture. CI additionally
                 # validates the pinned text hashes and links the actual installed libraries.
                 pins = json.loads(files["deps.lock.json"])["achievements"]
