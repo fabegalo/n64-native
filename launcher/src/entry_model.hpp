@@ -24,6 +24,7 @@ public:
     const Entry* find(const QString& id) const;
     void reset(QVector<Entry> entries);
     void upsert(const Entry& entry);
+    void setCover(const QString& id, const QString& cover);
     bool remove(const QString& id);
 
 private:

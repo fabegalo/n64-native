@@ -241,6 +241,8 @@
   "Save imported": "Save importado",
   "Save memory": "Memória de save",
   "Save title": "Salvar título",
+  "Download covers": "Baixar capas",
+  "Get missing covers from Libretro by game title. Local images take priority.": "Busca capas que faltam no Libretro pelo título do jogo. Imagens locais têm prioridade.",
   "Scan folders on start": "Escanear pastas ao iniciar",
   "Scanned for new files": "Verificadas em busca de arquivos novos",
   "Scanning folders…": "Escaneando pastas…",

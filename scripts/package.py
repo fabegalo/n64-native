@@ -33,7 +33,8 @@ LAUNCHER_FILES = ("launcher/probe.py",)
 QT_RUNTIME = re.compile(r"Qt6\w+\.dll|(msvcp140|vcruntime140|concrt140|vccorlib140)(_\w+)?\.dll"
                         r"|(generic|iconengines|imageformats|networkinformation|platforminputcontexts|platforms"
                         r"|qmltooling|styles|tls)/[\w.-]+\.dll|qml/[\w.+@/-]+|licenses/(Qt/[\w.+/-]+|Microsoft/Redist\.txt)")
-QT_CORE = ("Qt6Core.dll", "Qt6Gui.dll", "Qt6Qml.dll", "Qt6Quick.dll", "Qt6QuickControls2.dll", "Qt6Svg.dll",
+QT_CORE = ("Qt6Network.dll", "tls/qschannelbackend.dll",
+           "Qt6Core.dll", "Qt6Gui.dll", "Qt6Qml.dll", "Qt6Quick.dll", "Qt6QuickControls2.dll", "Qt6Svg.dll",
            "platforms/qwindows.dll", "platforms/qoffscreen.dll", "msvcp140.dll", "vcruntime140.dll",
            "licenses/Qt/SOURCES.txt", "licenses/Microsoft/Redist.txt")
 QT_CACHE = ROOT / ".local/qt/sources"

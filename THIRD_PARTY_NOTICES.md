@@ -103,3 +103,11 @@ freely, subject to the following restrictions:
 The embedded CPython distribution includes the Python Software Foundation license in tools/python/LICENSE.txt. The launcher downloads [MinGit](https://github.com/git-for-windows/git) only if Git is missing. MinGit retains its upstream license files. Both versions and download hashes are in deps.lock.json.
 
 scripts/rdp/slangmosh.hpp.zlib contains the compressed shader header generated from the locked paraLLEl-RDP sources (MIT, Copyright 2020 Themaister, see scripts/rdp/LICENSE). Reproduce it with scripts/bootstrap_gpu.py on a development build using the pinned glslc, then compress .local/aot/gpu/shaders/slangmosh.hpp with Python zlib at level 9. The package build and the runtime check the uncompressed SHA-256 against the lock.
+
+## Cartridge cover index
+
+The launcher embeds a separate [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)
+index derived from [No-Intro and libretro-database contributors](https://github.com/libretro/libretro-database/blob/ebd053693daaf0b355afad39ef9a0d4d0c892f2f/metadat/no-intro/Nintendo%20-%20Nintendo%2064.dat).
+It pairs cartridge checksums with matching regional filenames in
+[Libretro Thumbnails](https://github.com/libretro-thumbnails/Nintendo_-_Nintendo_64).
+Cover images are optional downloads and remain the property of their respective owners.

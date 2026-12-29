@@ -18,6 +18,8 @@ A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local.
 
 Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. Ele mantém uma biblioteca dos seus cartuchos e dumps de PIF opcionais, prepara os jogos e inicia as sessões; biblioteca, preparações e saves ficam na pasta `.local` do pacote. A primeira preparação busca e compila as dependências verificadas e depois acompanha a inicialização do jogo para encontrar e traduzir o código. Isso pode levar mais de dez minutos. Uma sessão que chega a um código ainda não encontrado para e pede uma nova preparação. No Windows x64, o pacote inclui Python e os shaders de GPU. A primeira preparação obtém automaticamente o Git portátil e o LLVM que faltarem e solicita aprovação para configurar os componentes Microsoft. A GPU precisa suportar importação direta de memória do host.
 
+O launcher busca as capas que faltam no Libretro e as guarda para uso offline. Imagens locais têm prioridade. Você pode desativar os downloads em **Configurações**.
+
 O pacote inclui o RetroAchievements. Entre pela opção de conta ou com `n64-native.exe achievements`. As sessões interativas usam a conta salva no modo casual. Sair da conta desativa o serviço.
 
 ## Compilar a partir do código-fonte

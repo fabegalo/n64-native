@@ -18,6 +18,8 @@ The command-line tool inspects cartridges and builds a local catalog. The offlin
 
 Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies, then follows the game's startup to find and translate its code. This can take more than ten minutes. A session that reaches code not found yet stops and asks you to prepare again. On Windows x64, Python and GPU shaders are bundled. The first preparation obtains missing portable Git and LLVM tools and asks you to approve setup of missing Microsoft components. A GPU with direct host memory import is required.
 
+The launcher looks up missing covers on Libretro and caches them for offline use. Local images take priority. Disable downloads in **Settings**.
+
 RetroAchievements is included. Sign in from the launcher or with `n64-native.exe achievements`. Interactive sessions use the saved account in casual mode. Sign out to disable the service.
 
 ## Build from source

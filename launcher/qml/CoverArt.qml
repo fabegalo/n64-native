@@ -2,7 +2,7 @@ import QtQuick
 import NativeLauncher
 import NativeLauncher.Backend
 
-// Local artwork when the user has some, otherwise a generated cartridge: a charcoal
+// Local or cached artwork, with a generated cartridge fallback: a charcoal
 // shell with grip ridges and a label whose colours derive from the title.
 // Original artwork only; it does not reproduce any retail label or logo.
 Item {
@@ -166,7 +166,7 @@ Item {
         visible: art.hasImage
         source: art.cover
         asynchronous: true
-        fillMode: Image.PreserveAspectCrop
+        fillMode: Image.PreserveAspectFit
         sourceSize.width: Math.ceil(width * Screen.devicePixelRatio)
         smooth: true
         mipmap: true

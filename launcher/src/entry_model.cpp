@@ -67,6 +67,15 @@ void EntryListModel::upsert(const Entry& entry) {
     endInsertRows();
 }
 
+void EntryListModel::setCover(const QString& id, const QString& cover) {
+    for (int i = 0; i < entries_.size(); ++i) {
+        if (entries_[i].id != id) continue;
+        entries_[i].cover = cover;
+        emit dataChanged(index(i), index(i), {CoverRole});
+        return;
+    }
+}
+
 bool EntryListModel::remove(const QString& id) {
     for (int i = 0; i < entries_.size(); ++i)
         if (entries_[i].id == id) {

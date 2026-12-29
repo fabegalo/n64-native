@@ -150,6 +150,13 @@ Flickable {
                     iconName: "refresh"
                     AppSwitch { checked: Launcher.scanOnStart; onToggled: Launcher.scanOnStart = checked }
                 }
+                SettingRow {
+                    Layout.fillWidth: true
+                    title: qsTr("Download covers")
+                    description: qsTr("Get missing covers from Libretro by game title. Local images take priority.")
+                    iconName: "download"
+                    AppSwitch { checked: Launcher.downloadCovers; onToggled: Launcher.downloadCovers = checked }
+                }
             }
         }
 

@@ -1,9 +1,9 @@
 # n64-native desktop launcher: Qt 6 Quick (LGPL-3.0 modules, linked dynamically).
 # A management front end over scripts/client.py and the n64-native CLI. It links no
 # hardware, content or AOT code. Built from the project root (N64_LAUNCHER=AUTO|ON|OFF).
-# Qt modules: Core, Gui, Qml, Quick, QuickControls2 (Basic style), Svg; the WebP
+# Qt modules: Core, Network, Gui, Qml, Quick, QuickControls2 (Basic style), Svg; the WebP
 # image-format plugin, when present, decodes the project banner.
-set(LAUNCHER_QT_COMPONENTS Core Gui Qml Quick QuickControls2 Svg)
+set(LAUNCHER_QT_COMPONENTS Core Network Gui Qml Quick QuickControls2 Svg)
 if(N64_LAUNCHER STREQUAL "ON")
   find_package(Qt6 6.4 REQUIRED COMPONENTS ${LAUNCHER_QT_COMPONENTS})
 else()
@@ -20,6 +20,7 @@ get_filename_component(LAUNCHER_PROJECT_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." AB
 qt_add_executable(n64-launcher WIN32 MACOSX_BUNDLE
   src/main.cpp
   src/launcher.cpp src/launcher.hpp
+  src/cover_cache.cpp src/cover_cache.hpp src/cover_index.cpp src/cover_index.hpp
   src/console.cpp src/console.hpp
   src/entry.cpp src/entry.hpp
   src/entry_model.cpp src/entry_model.hpp
@@ -36,15 +37,17 @@ set_target_properties(n64-launcher PROPERTIES
   MACOSX_BUNDLE_GUI_IDENTIFIER org.n64native.launcher
   MACOSX_BUNDLE_BUNDLE_NAME n64-native)
 target_compile_definitions(n64-launcher PRIVATE
+  COVER_REPO="Nintendo_-_Nintendo_64"
   LAUNCHER_VERSION="${N64_VERSION}"
   LAUNCHER_PROJECT_ROOT="${LAUNCHER_PROJECT_ROOT}")
 target_include_directories(n64-launcher PRIVATE src)
-target_link_libraries(n64-launcher PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
+target_link_libraries(n64-launcher PRIVATE Qt6::Core Qt6::Network Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
 if(MSVC)
   # Qt checks __cplusplus. Its imported headers are system headers, outside the project's /W4 policy.
   target_compile_options(n64-launcher PRIVATE /Zc:__cplusplus)
 endif()
 
+qt_add_resources(n64-launcher coverdata PREFIX "/" FILES covers.tsv)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 if(COMMAND qt_policy)
   qt_policy(SET QTP0004 NEW) # a qmldir for the qml/ directory of the module
@@ -125,3 +128,14 @@ endif()
 set_tests_properties(launcher.ui-import launcher.ui-restore PROPERTIES TIMEOUT 180)
 set_tests_properties(launcher.ui-import launcher.ui-restore launcher.self-test PROPERTIES ENVIRONMENT "${LAUNCHER_TEST_ENV}")
 set_tests_properties(launcher.self-test PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "self-test: ok")
+
+add_executable(launcher-cover-tests tests/cover_cache_test.cpp src/cover_cache.cpp src/cover_cache.hpp)
+set_target_properties(launcher-cover-tests PROPERTIES AUTOMOC ON MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+target_include_directories(launcher-cover-tests PRIVATE src)
+target_compile_definitions(launcher-cover-tests PRIVATE COVER_REPO="fixture")
+target_link_libraries(launcher-cover-tests PRIVATE Qt6::Core Qt6::Network Qt6::Gui)
+add_test(NAME launcher.covers COMMAND launcher-cover-tests)
+set_tests_properties(launcher.covers PROPERTIES TIMEOUT 15)
+if(WIN32)
+  set_tests_properties(launcher.covers PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endif()

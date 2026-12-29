@@ -55,7 +55,8 @@ QString local_path(const QUrl& url) {
 } // namespace
 
 Launcher::Launcher(QString root, QString data_dir, QString python_override, QObject* parent)
-    : QObject(parent), root_(std::move(root)), data_dir_(std::move(data_dir)), python_override_(std::move(python_override)) {
+    : QObject(parent), root_(std::move(root)), data_dir_(std::move(data_dir)), python_override_(std::move(python_override)),
+      covers_(data_file(QStringLiteral("cover-cache")), cover_network_) {
     packaged_ = is_package(root_);
     cli_data_ = cli_data_dir(root_);
     games_ = std::make_unique<EntryFilterModel>(&model_);
@@ -65,6 +66,17 @@ Launcher::Launcher(QString root, QString data_dir, QString python_override, QObj
     firmware_ = std::make_unique<EntryFilterModel>(&model_);
     firmware_->setKind(QStringLiteral("firmware"));
     firmware_->setSortMode(QStringLiteral("usable"));
+    connect(&covers_, &CoverCache::ready, this, [this](const QString& id, const QString& hash, const QString& file) {
+        const auto* found = model_.find(id);
+        if (!found || found->sha256.toLower() != hash || found->kind != QLatin1String("game") ||
+            (found->status != QLatin1String("ready") && found->status != QLatin1String("unsupported"))) return;
+        QString cover = find_cover(found->path);
+        if (cover.isEmpty()) cover = QUrl::fromLocalFile(file).toString();
+        if (cover != found->cover) {
+            model_.setCover(id, cover);
+            changed();
+        }
+    });
     pool_.setMaxThreadCount(2);
     save_timer_.setSingleShot(true);
     save_timer_.setInterval(400);
@@ -86,6 +98,7 @@ QString Launcher::data_file(const QString& name) const { return QDir(data_dir_).
 void Launcher::initialize() {
     QDir().mkpath(data_dir_);
     settings_ = read_json(data_file(QStringLiteral("settings.json")));
+    covers_.setEnabled(downloadCovers());
     const auto library = read_json(data_file(QStringLiteral("library.json")), &readonly_);
     QVector<Entry> entries;
     QSet<QString> seen;
@@ -257,6 +270,12 @@ void Launcher::add_files(const QStringList& files, const QStringList& rejected, 
     queue_probe(queue);
 }
 
+void Launcher::request_cover(const Entry& entry) {
+    if (entry.cover.isEmpty() && entry.kind == QLatin1String("game") &&
+        (entry.status == QLatin1String("ready") || entry.status == QLatin1String("unsupported")))
+        covers_.request(entry.id, entry.path, entry.sha256);
+}
+
 // Files that vanished become "missing"; changed ones are identified again.
 void Launcher::refresh_files() {
     QStringList queue;
@@ -277,6 +296,8 @@ void Launcher::refresh_files() {
         if (e.status == QLatin1String("pending") || e.status == QLatin1String("missing") || e.size != info.size() ||
             e.modified != info.lastModified().toMSecsSinceEpoch())
             queue << e.id;
+        else
+            request_cover(e);
     }
     changed();
     queue_probe(queue);
@@ -403,6 +424,7 @@ void Launcher::on_probe_line(const QString& line) {
         emit notify(QStringLiteral("warning"), QStringLiteral("%1 was not recognized"), e.error, info.fileName());
     } else {
         model_.upsert(e);
+        request_cover(e);
     }
     changed();
     schedule_save();
@@ -890,6 +912,16 @@ bool Launcher::reduceMotion() const { return settings_.value(QStringLiteral("red
 void Launcher::setReduceMotion(bool v) {
     settings_.insert(QStringLiteral("reduceMotion"), v);
     save_settings();
+    emit settingsChanged();
+}
+bool Launcher::downloadCovers() const { return settings_.value(QStringLiteral("downloadCovers")).toBool(true); }
+void Launcher::setDownloadCovers(bool v) {
+    if (v == downloadCovers()) return;
+    settings_.insert(QStringLiteral("downloadCovers"), v);
+    save_settings();
+    covers_.setEnabled(v);
+    if (v)
+        for (const auto& entry : model_.entries()) request_cover(entry);
     emit settingsChanged();
 }
 bool Launcher::scanOnStart() const { return settings_.value(QStringLiteral("scanOnStart")).toBool(true); }

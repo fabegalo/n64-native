@@ -3,12 +3,14 @@
 // references (originals are never copied or modified), identifies files with the
 // project's own importer (launcher/probe.py) and runs one CLI job at a time:
 // offline preparation or a native session. It never decodes or executes guest code.
+#include "cover_cache.hpp"
 #include "entry_model.hpp"
 #include "log_model.hpp"
 #include "toolchain.hpp"
 
 #include <QElapsedTimer>
 #include <QJsonObject>
+#include <QNetworkAccessManager>
 #include <QObject>
 #include <QPointer>
 #include <QProcess>
@@ -75,6 +77,7 @@ class Launcher : public QObject {
     Q_PROPERTY(QString libraryView READ libraryView WRITE setLibraryView NOTIFY settingsChanged)
     Q_PROPERTY(QString librarySort READ librarySort WRITE setLibrarySort NOTIFY settingsChanged)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY settingsChanged)
+    Q_PROPERTY(bool downloadCovers READ downloadCovers WRITE setDownloadCovers NOTIFY settingsChanged)
     Q_PROPERTY(bool scanOnStart READ scanOnStart WRITE setScanOnStart NOTIFY settingsChanged)
     Q_PROPERTY(QString pythonPath READ pythonPath NOTIFY settingsChanged)
     Q_PROPERTY(QString devEnvironment READ devEnvironment WRITE setDevEnvironment NOTIFY settingsChanged)
@@ -139,6 +142,8 @@ public:
     void setLibrarySort(const QString& value);
     bool reduceMotion() const;
     void setReduceMotion(bool value);
+    bool downloadCovers() const;
+    void setDownloadCovers(bool value);
     bool scanOnStart() const;
     void setScanOnStart(bool value);
     QString pythonPath() const;
@@ -202,6 +207,7 @@ private:
     void pump_probes();
     void on_probe_line(const QString& line);
     void finish_probe_batch(const QStringList& batch, const QString& failure);
+    void request_cover(const Entry& entry);
     void refresh_files();
     bool start_job(const QString& id, const QString& mode);
     void on_job_output();
@@ -219,6 +225,8 @@ private:
     bool packaged_{};
     QJsonObject settings_;
     EntryListModel model_;
+    QNetworkAccessManager cover_network_;
+    CoverCache covers_;
     std::unique_ptr<EntryFilterModel> games_;
     std::unique_ptr<EntryFilterModel> recent_;
     std::unique_ptr<EntryFilterModel> firmware_;
