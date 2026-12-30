@@ -32,6 +32,32 @@ def analyze(*words):
 
 
 class Discovery(unittest.TestCase):
+    def test_parallel_preparation_stops_queued_compiles_on_failure(self):
+        from threading import Event
+
+        units = [Path(f"resident_{i}.cpp") for i in range(24)]
+        started = []
+        last = Event()
+
+        def compile_unit(compiler, spec, unit, *args):
+            started.append(unit)
+            if unit == units[0]:
+                # Ordered result collection is blocked behind this slower unit.
+                last.wait(0.25)
+                return Path("first.obj")
+            if unit == units[-1]:
+                last.set()
+            raise subprocess.TimeoutExpired(["c++", str(unit)], 600)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(aot, "CACHE", Path(tmp)), \
+                patch.object(aot, "generate", return_value=units), \
+                patch.object(aot, "native_unit", side_effect=compile_unit):
+            with self.assertRaises(subprocess.TimeoutExpired) as failure:
+                aot.prepare("c++", {}, ENTRY, TEXT, {}, {}, {}, b"", None, None)
+            self.assertEqual(failure.exception.cmd[0], "c++")
+            self.assertLessEqual(len(started), 4)
+            self.assertFalse(any(Path(tmp).iterdir()))
+
     def test_host_sdk_does_not_invalidate_cpu_units(self):
         expected = bootstrap_aot.toolchain_lock()
         data = json.loads(LOCK.read_bytes())

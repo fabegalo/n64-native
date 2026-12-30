@@ -310,9 +310,23 @@ def prepare(compiler, spec, entry, data, blocks, mapping, imem, cart, applicatio
 
         if spec.get("inventory") or any(unit.stem.startswith("resident_") for unit in units):
             from concurrent.futures import ThreadPoolExecutor
-            # Preserve link order while compiling independent CPU parts.
+            from threading import Event
+
+            # map preserves link order, so a slow earlier unit can hide a
+            # failure from the caller. Stop queued work at the worker instead.
+            failed = Event()
+
+            def compile_pending(unit):
+                if failed.is_set():
+                    return  # map will propagate the original exception
+                try:
+                    return compile_unit(unit)
+                except Exception:
+                    failed.set()
+                    raise
+
             with ThreadPoolExecutor(max_workers=4) as pool:
-                objects = list(pool.map(compile_unit, units))
+                objects = list(pool.map(compile_pending, units))
         else:
             objects = list(map(compile_unit, units))
         objects.append(native_unit(compiler, spec, ROOT/"src/runtime/machine.cpp", includes, defines, timeout))
