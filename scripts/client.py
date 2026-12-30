@@ -64,7 +64,13 @@ def discover(rom, pif):
         # The guest reads the personal save here, but nothing is written back.
         _, result = aot.run_passes("run", rom, pif=pif, ipl3=True, original_gpu=True, passes=64,
                                    steps=800_000_000, publish_save=False)
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as error:
+        # Only the bounded guest run is optional. Falling through after a
+        # compiler timeout would immediately request the same missing object.
+        cmd = error.cmd
+        if not (isinstance(cmd, (list, tuple)) and len(cmd) == 3
+                and Path(cmd[0]).name == aot.BINARY and cmd[1] == "--steps"):
+            raise
         print("Startup discovery reached its time limit", flush=True)
         return
     stop = result["execution"]

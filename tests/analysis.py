@@ -75,6 +75,32 @@ class Discovery(unittest.TestCase):
                     client.main()
                 ensure.assert_not_called()
 
+    @patch("client.ensure")
+    @patch("client.select_compiler")
+    @patch("client.find_build_tools")
+    def test_launcher_only_recovers_from_guest_timeout(self, _tools, _compiler, _ensure):
+        with tempfile.TemporaryDirectory() as tmp:
+            rom = Path(tmp) / "test.z64"
+            rom.write_bytes(b"test")
+            with patch.dict(os.environ, N64_NATIVE_ROM=str(rom), N64_NATIVE_ACTION="prepare", N64_NATIVE_PIF=""), \
+                    patch.object(aot, "run_passes") as run:
+                for cmd in ([Path("clang-cl.exe"), "/c", "resident_0.cpp"],
+                            [emit.GENERATOR, "recomp.toml"], [aot.CLI, "inspect", rom]):
+                    with self.subTest(cmd=cmd):
+                        run.reset_mock()
+                        failure = subprocess.TimeoutExpired(cmd, 600)
+                        run.side_effect = [failure, (0, {})]
+                        with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                            client.main()
+                        self.assertIs(raised.exception, failure)
+                        run.assert_called_once()
+                run.reset_mock()
+                probe = [Path(tmp) / aot.BINARY, "--steps", "800000000"]
+                run.side_effect = [subprocess.TimeoutExpired(probe, 260), (0, {})]
+                self.assertEqual(client.main(), 0)
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(run.call_args, call("prepare", rom, pif=None, ipl3=True, original_gpu=True, play=True))
+
     def test_pinned_llvm_rejects_changed_tools(self):
         import bootstrap_llvm
         with tempfile.TemporaryDirectory() as tmp, patch.object(bootstrap_llvm, "TOOLCHAINS", Path(tmp)/"out"), \
