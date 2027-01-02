@@ -92,13 +92,14 @@ class Distribution(unittest.TestCase):
                 # The deployed Qt runtime: core members by shape, the source offer from the lock.
                 files.update({name: binary(target) for name in QT_CORE})
                 files["qml/QtQuick/qmldir"] = b"module QtQuick\n"
-                qt = json.loads(files["deps.lock.json"])["launcher_qt"]["sources"].values()
-                files["licenses/Qt/SOURCES.txt"] = "".join(f"{s['url']} {s['sha256']}\n" for s in qt).encode()
+                qt = json.loads(files["deps.lock.json"])["launcher_qt"]
+                files["licenses/Qt/SOURCES.txt"] = "".join(f"{s['url']} {s['sha256']}\n" for s in qt["sources"].values()).encode()
             meta = dict(source=self.source, platform=target, compiler="test", libraries=["test"],
                         cmake=CMAKE_VERSION, ninja="1", configuration="Release",
                         sha256={k: digest(v) for k, v in files.items()})
             if target.startswith("windows-"):
-                meta.update(libraries=["winhttp.dll", "credui.dll"], launcher_libraries=["kernel32.dll", "winhttp.dll"])
+                meta.update(qt=qt["version"], libraries=["winhttp.dll", "credui.dll"],
+                            launcher_libraries=["kernel32.dll", "winhttp.dll"])
                 # Synthetic archives exercise structure and architecture. CI additionally
                 # validates the pinned text hashes and links the actual installed libraries.
                 pins = json.loads(files["deps.lock.json"])["achievements"]
@@ -125,6 +126,10 @@ class Distribution(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "hash"):
                 verify(path, target, self.source)
             if target.startswith("windows-"):
+                wrong_qt = json.dumps(dict(meta, qt="0.0.0")).encode()
+                write_archive(path, {**files, "package.json": wrong_qt}, exe)
+                with self.assertRaisesRegex(ValueError, "Wrong Qt version"):
+                    verify(path, target, self.source)
                 altered = dict(files)
                 altered["tools/python/python.exe"] = b"wrong"
                 altered["package.json"] = json.dumps(dict(meta, sha256={k: digest(v) for k, v in altered.items()
