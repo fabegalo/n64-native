@@ -36,7 +36,7 @@ QT_RUNTIME = re.compile(r"Qt6\w+\.dll|(msvcp140|vcruntime140|concrt140|vccorlib1
                         r"|qmltooling|styles|tls)/[\w.-]+\.dll|qml/[\w.+@/-]+|licenses/(Qt/[\w.+/-]+|Microsoft/Redist\.txt)")
 QT_CORE = ("Qt6Network.dll", "tls/qschannelbackend.dll",
            "Qt6Core.dll", "Qt6Gui.dll", "Qt6Qml.dll", "Qt6Quick.dll", "Qt6QuickControls2.dll", "Qt6Svg.dll",
-           "platforms/qwindows.dll", "platforms/qoffscreen.dll", "msvcp140.dll", "vcruntime140.dll",
+           "imageformats/qwebp.dll", "platforms/qwindows.dll", "platforms/qoffscreen.dll", "msvcp140.dll", "vcruntime140.dll",
            "licenses/Qt/SOURCES.txt", "licenses/Microsoft/Redist.txt")
 QT_CACHE = ROOT / ".local/qt/sources"
 SDK = ("sdk/native_achievements.hpp", "sdk/NativeAchievements.lib", "sdk/content.lib",
@@ -96,9 +96,16 @@ def validate_lock(online=False):
             and set(llvm["hosts"]["windows-x64"]["tools"]) == set(llvm["tools"]), "Invalid LLVM pins")
     qt = lock["launcher_qt"]
     archives = [spec for kit in qt["kits"].values() for spec in kit.values()]
-    require(qt["license"] == "LGPL-3.0-only" and set(qt["kits"]) == {"msvc2022_64", "msvc2022_arm64"}
-            and set(qt["sources"]) == {"qtbase", "qtdeclarative", "qtsvg", "qtimageformats"}
-            and all(spec["size"] > 0 for spec in archives)
+    version = qt["version"]
+    modules = {"qtbase", "qtdeclarative", "qtsvg", "qtimageformats"}
+    kits = {"windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos"}
+    require(qt["license"] == "LGPL-3.0-only" and set(qt["kits"]) == kits
+            and set(qt["sources"]) == modules
+            and all(set(kit) == modules | ({"icu"} if name.startswith("linux-") else set())
+                    for name, kit in qt["kits"].items())
+            and all(spec["url"].endswith(f"/{module}-everywhere-src-{version}.tar.xz")
+                    for module, spec in qt["sources"].items())
+            and all(spec["size"] > 0 and f"/{version}-" in spec["url"] for spec in archives)
             and all(spec["url"].startswith("https://download.qt.io/") and re.fullmatch("[a-f0-9]{64}", spec["sha256"])
                     for spec in archives + list(qt["sources"].values())), "Invalid Qt pins")
     workflow = (ROOT / ".github/workflows/ci.yml").read_text("utf-8")
@@ -279,6 +286,8 @@ def verify(path, platform, source):
     if platform.startswith("windows-"):
         require("winhttp.dll" in metadata.get("launcher_libraries", ()) and {"winhttp.dll", "credui.dll"} <= set(metadata["libraries"]),
                 "Missing Windows client dependencies")
+        require(metadata.get("qt") == json.loads(files["deps.lock.json"])["launcher_qt"]["version"],
+                "Wrong Qt version in package metadata")
         verify_windows(files, platform)
     check_machine(files[exe], platform)
     return files

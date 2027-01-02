@@ -47,7 +47,7 @@ python3 scripts/bootstrap_cmake.py --run ctest --preset release
 ./.local/build/release/n64-native inspect game.z64
 ```
 
-O launcher desktop (Qt 6, LGPL-3.0) é compilado quando o CMake encontra o Qt 6.4+. `python scripts/bootstrap_qt.py windows-x64` instala o kit Windows fixado; passe o `QT_PREFIX` dele em `-DCMAKE_PREFIX_PATH`. Use `-DN64_LAUNCHER=ON` para exigi-lo ou `OFF` para pulá-lo.
+O launcher desktop requer Qt 6.12.1 (LGPL-3.0). Execute `python scripts/bootstrap_qt.py windows-x64` com a plataforma `windows`, `linux` ou `macos` e a arquitetura `x64` ou `arm64` correspondentes. Passe `QT_PREFIX` em `-DCMAKE_PREFIX_PATH` e, no Windows ARM64, `QT_HOST` em `-DQT_HOST_PATH`. Ao trocar de kit, reconfigure com `--fresh`. Use `-DN64_LAUNCHER=ON` para exigir o launcher ou `OFF` para pulá-lo. Apenas os pacotes para Windows incluem o launcher.
 
 O comando `inspect` mostra o cabeçalho e a identificação do cartucho em JSON. Use `import game.z64 .local/catalog` com o mesmo executável para catalogar o arquivo e `list .local/catalog` para consultar os registros. Mantenha a pasta privada porque o catálogo guarda caminhos absolutos. O arquivo do cartucho permanece em modo de leitura.
 

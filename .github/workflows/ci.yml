@@ -104,13 +104,18 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ninja-build libsecret-1-dev libcurl4-openssl-dev pkg-config
+            sudo apt-get install -y --no-install-recommends ninja-build libsecret-1-dev libcurl4-openssl-dev pkg-config \
+              libgl-dev libegl-dev libxkbcommon-dev libfontconfig1 7zip
           else
             command -v ninja >/dev/null || brew install ninja
           fi
           python3 scripts/bootstrap_aot.py
           python3 scripts/bootstrap_achievements.py
-          cmake --preset release -DN64_TEST_RUNTIME=ON -DNativeAchievements_DIR:PATH=.local/achievements/sdk
+          python3 scripts/bootstrap_qt.py "$PLATFORM" > "$RUNNER_TEMP/qt.env"
+          qt_prefix=$(sed -n 's/^QT_PREFIX=//p' "$RUNNER_TEMP/qt.env")
+          test -n "$qt_prefix"
+          cmake --preset release -DN64_TEST_RUNTIME=ON -DNativeAchievements_DIR:PATH=.local/achievements/sdk \
+            -DN64_LAUNCHER=ON -DCMAKE_PREFIX_PATH="$qt_prefix"
           cmake --build --preset release
           ctest --preset release
           python3 tests/native_aot.py Native.test_homebrew Native.test_sram_dma_and_restart Native.test_eeprom_dma_and_restart

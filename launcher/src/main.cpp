@@ -117,6 +117,10 @@ int main(int argc, char* argv[]) {
     if (engine.rootObjects().isEmpty()) return 1;
 
     if (self_test) {
+        if (qstrcmp(qVersion(), QT_VERSION_STR) != 0) {
+            QTextStream(stderr) << "self-test: expected Qt " << QT_VERSION_STR << ", loaded " << qVersion() << Qt::endl;
+            return 3;
+        }
         // An installation needs the CLI, the client and its developer shell, and the probe.
         QStringList missing;
         if (nl::console::cli_path(root).isEmpty()) missing << QStringLiteral("n64-native");

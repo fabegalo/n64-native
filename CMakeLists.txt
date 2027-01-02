@@ -44,7 +44,7 @@ enable_testing()
 # Desktop launcher (Qt 6): a front end over scripts/client.py and this CLI that links no
 # hardware, content or AOT code. AUTO builds it when Qt is found, so headless builds need
 # no GUI stack; Windows packages require it (ON).
-set(N64_LAUNCHER AUTO CACHE STRING "Desktop launcher: AUTO (when Qt 6.4+ is found), ON (require Qt) or OFF")
+set(N64_LAUNCHER AUTO CACHE STRING "Desktop launcher: AUTO (when the pinned Qt is found), ON (require Qt) or OFF")
 set_property(CACHE N64_LAUNCHER PROPERTY STRINGS AUTO ON OFF)
 if(NativeAchievements_DIR)
   cmake_path(ABSOLUTE_PATH NativeAchievements_DIR NORMALIZE)

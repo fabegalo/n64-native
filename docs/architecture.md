@@ -28,7 +28,7 @@ The [family policy](../AGENTS.md) follows [x360-native at 701a6fc](https://githu
 
 **RDP batching approved on 2026-12-12.** Group commands in order and synchronize before conflicting memory access, completion interrupts and VI readback. Verify equivalent memory, video, audio and guest timing. The initial optimization only leaves register-only commands queued across submissions.
 
-**Qt desktop launcher approved on 2026-12-20.** A Qt 6 Quick front end replaces the Win32 launcher. It links no hardware, content or AOT code. Files are identified by `n64-native inspect` and the verified PIF table; preparation and play run `scripts/client.py` in the developer shell. Library, settings and saves stay under `.local`. The Windows package ships pinned official Qt 6.8.3 libraries under the LGPL-3.0, dynamically linked.
+**Qt desktop launcher approved on 2026-12-20.** A Qt 6 Quick front end replaces the Win32 launcher. It links no hardware, content or AOT code. Files are identified by `n64-native inspect` and the verified PIF table; preparation and play run `scripts/client.py` in the developer shell. Library, settings and saves stay under `.local`. The Windows package ships pinned official Qt 6.12.1 libraries under the LGPL-3.0, dynamically linked.
 
 **Preparation checkpoints approved for evaluation on 2026-12-12.** Only offline discovery may restore a local checkpoint in a newly prepared executable. Verify ROM and firmware identity, runtime and compiler versions, input and save state, memory and all device state including the RDP. Require equivalence to a full boot and retain a cold boot for final validation. A live session never changes its dispatch table.
 

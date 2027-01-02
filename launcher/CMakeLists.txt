@@ -3,13 +3,17 @@
 # hardware, content or AOT code. Built from the project root (N64_LAUNCHER=AUTO|ON|OFF).
 # Qt modules: Core, Network, Gui, Qml, Quick, QuickControls2 (Basic style), Svg; the WebP
 # image-format plugin, when present, decodes the project banner.
+set(qt_lock "${PROJECT_SOURCE_DIR}/deps.lock.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qt_lock}")
+file(READ "${qt_lock}" dependencies)
+string(JSON LAUNCHER_QT_VERSION GET "${dependencies}" launcher_qt version)
 set(LAUNCHER_QT_COMPONENTS Core Network Gui Qml Quick QuickControls2 Svg)
 if(N64_LAUNCHER STREQUAL "ON")
-  find_package(Qt6 6.4 REQUIRED COMPONENTS ${LAUNCHER_QT_COMPONENTS})
+  find_package(Qt6 ${LAUNCHER_QT_VERSION} EXACT REQUIRED COMPONENTS ${LAUNCHER_QT_COMPONENTS})
 else()
-  find_package(Qt6 6.4 QUIET COMPONENTS ${LAUNCHER_QT_COMPONENTS})
+  find_package(Qt6 ${LAUNCHER_QT_VERSION} EXACT QUIET COMPONENTS ${LAUNCHER_QT_COMPONENTS})
   if(NOT Qt6_FOUND)
-    message(STATUS "n64-native launcher: Qt 6.4+ not found, skipped. Set CMAKE_PREFIX_PATH to a Qt 6 "
+    message(STATUS "n64-native launcher: Qt ${LAUNCHER_QT_VERSION} not found, skipped. Set CMAKE_PREFIX_PATH to a Qt 6 "
                    "installation (scripts/bootstrap_qt.py), or -DN64_LAUNCHER=ON to require it.")
     return()
   endif()
@@ -90,7 +94,7 @@ if(WIN32)
   target_sources(n64-launcher PRIVATE assets/app-icon.rc)
   option(N64_LAUNCHER_DEPLOY "Copy the Qt runtime next to n64-launcher.exe in the build tree" ON)
   # Not cached: it must follow the Qt kit when Qt6_DIR changes.
-  find_program(LAUNCHER_WINDEPLOYQT windeployqt NO_CACHE HINTS "${QT6_INSTALL_PREFIX}/bin" "${Qt6_DIR}/../../../bin")
+  find_program(LAUNCHER_WINDEPLOYQT windeployqt NO_CACHE NO_DEFAULT_PATH HINTS "${Qt6_DIR}/../../../bin")
   if(N64_LAUNCHER_DEPLOY AND LAUNCHER_WINDEPLOYQT)
     add_custom_command(TARGET n64-launcher POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -DWINDEPLOYQT=${LAUNCHER_WINDEPLOYQT} -DQML_DIR=${CMAKE_CURRENT_SOURCE_DIR}/qml
