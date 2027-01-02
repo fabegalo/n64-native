@@ -90,7 +90,8 @@ add_test(NAME content.cli COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}
 add_test(NAME version.rules COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/version.py")
 add_test(NAME distribution.gates COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/distribution.py")
 add_test(NAME aot.discovery COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/analysis.py")
-set_tests_properties(content.cli version.rules distribution.gates aot.discovery PROPERTIES TIMEOUT 60)
+add_test(NAME tools.first_use COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/first_use.py")
+set_tests_properties(content.cli version.rules distribution.gates aot.discovery tools.first_use PROPERTIES TIMEOUT 60)
 
 set(aot "${PROJECT_SOURCE_DIR}/.local/aot")
 option(N64_TEST_RUNTIME "Require and test the offline runtime ABI" OFF)

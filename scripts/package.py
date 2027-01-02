@@ -18,6 +18,7 @@ import zipfile
 import zlib
 
 from bootstrap_aot import validate_sources
+from bootstrap_cmake import VERSION as CMAKE_VERSION, ensure_cmake
 from compute_version import ROOT, current, git
 
 PLATFORMS = tuple(f"{os_name}-{cpu}" for os_name in ("windows", "linux", "macos") for cpu in ("x64", "arm64"))
@@ -46,7 +47,8 @@ CLIENT = ("scripts/prepare_windows.py", "scripts/client_tools.py", "scripts/rdp/
           "src/content/sha256.hpp", "src/runtime/machine.cpp", "src/runtime/original_gpu.cpp", "src/runtime/probe.cpp",
           "patches/granite-memory-type.patch", "patches/n64recomp-msvc-multiply.patch",
           "patches/parallel-rdp-rdram-access.patch",
-          *(f"scripts/{name}.py" for name in ("aot", "bootstrap_aot", "bootstrap_gpu", "bootstrap_llvm", "bootstrap_session",
+          *(f"scripts/{name}.py" for name in ("aot", "bootstrap_aot", "bootstrap_cmake",
+                                              "bootstrap_gpu", "bootstrap_llvm", "bootstrap_session",
                                               "client", "checkpoint", "emit", "mips", "overlays", "rsp", "sram")),
           *(f"src/runtime/{name}.hpp" for name in ("achievements", "checkpoint", "host", "linked", "machine",
                                                     "memory", "original_gpu", "rdp_journal", "rdp_queue",
@@ -80,6 +82,12 @@ def validate_lock(online=False):
                 "Unregistered third-party code or patches")
     require("BSD-3-Clause" in (ROOT / "THIRD_PARTY_NOTICES.md").read_text("utf-8") and
             "Redistribution and use" in (ROOT / "LICENSE").read_text("utf-8"), "Missing license notices")
+    cmake = lock["cmake"]
+    require(cmake["license"] == "BSD-3-Clause" and re.fullmatch(r"\d+\.\d+\.\d+", cmake["version"])
+            and set(cmake["sha256"]) == {"windows-x86_64.zip", "windows-arm64.zip", "linux-x86_64.tar.gz",
+                                         "linux-aarch64.tar.gz", "macos-universal.tar.gz"}
+            and all(re.fullmatch("[a-f0-9]{64}", value) for value in cmake["sha256"].values()),
+            "Invalid CMake pins")
     llvm = lock["llvm"]
     require(llvm["license"] == "Apache-2.0 WITH LLVM-exception" and set(llvm["hosts"]) == {"windows-x64", "windows-arm64"}
             and f"llvm-{llvm['version']}-windows-" in (ROOT / "scripts/devshell.cmd").read_text("utf-8")
@@ -264,7 +272,7 @@ def verify(path, platform, source):
     require(metadata["source"] == source and metadata["platform"] == platform, "Wrong provenance")
     require(metadata["sha256"] == {k: digest(v) for k, v in files.items() if k != "package.json"},
             "Payload hash mismatch")
-    require(metadata["libraries"] and metadata["compiler"] and metadata["cmake"] and metadata["ninja"]
+    require(metadata["libraries"] and metadata["compiler"] and metadata["cmake"] == CMAKE_VERSION and metadata["ninja"]
             and metadata["configuration"] == "Release", "Incomplete build provenance")
     for name in LEGAL:
         require(files[name] == (ROOT / name).read_bytes(), f"Wrong {name}")
@@ -394,11 +402,12 @@ def package(platform):
     name = archive_name(version, platform)
     exe = executable(platform)
     compiler, cmake, config, built = (BUILD / "toolchain.txt").read_text().splitlines()
+    require(cmake == CMAKE_VERSION, f"Reconfigure the Release preset with CMake {CMAKE_VERSION}")
     require(config == "Release" and built == version, "Reconfigure the Release preset for this version")
     PACKAGES.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=PACKAGES) as temp:
         stage = Path(temp) / "stage"
-        subprocess.run(["cmake", "--install", BUILD, "--prefix", stage], check=True)
+        subprocess.run([ensure_cmake(), "--install", BUILD, "--prefix", stage], check=True)
         windows = platform.startswith("windows-")
         expected = {*LEGAL, exe}
         if windows:

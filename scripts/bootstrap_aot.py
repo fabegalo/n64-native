@@ -11,6 +11,8 @@ import tempfile
 import urllib.request
 import zipfile
 
+from bootstrap_cmake import ensure_cmake
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "deps.lock.json"
 TOOLS = ROOT / ".local/aot"
@@ -149,9 +151,10 @@ def main():
         return
     for spec in sources:
         materialize(spec)
-    subprocess.run(["cmake", *fresh(BUILD), "-S", SOURCE, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+    cmake = ensure_cmake()
+    subprocess.run([cmake, *fresh(BUILD), "-S", SOURCE, "-B", BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                     "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release"], check=True, timeout=120)
-    subprocess.run(["cmake", "--build", BUILD, "--target", "N64RecompCLI", "--parallel", "4"],
+    subprocess.run([cmake, "--build", BUILD, "--target", "N64RecompCLI", "--parallel", "4"],
                    check=True, timeout=600)
     RECEIPT.write_text(json.dumps(compiler_identity(), sort_keys=True), encoding="utf-8")
     print(f"Verified offline tool {GENERATOR}")

@@ -2,6 +2,17 @@
   "schema_version": 1,
   "dependencies": [],
   "patches": [],
+  "cmake": {
+    "version": "4.5.2",
+    "license": "BSD-3-Clause",
+    "sha256": {
+      "windows-x86_64.zip": "146cb18047db605762c0ac1297fc52236d6d03ac0b866a40bbd680534d96d01d",
+      "windows-arm64.zip": "696fd67ef8458fa2884e2f04062045d042be4cd6eff7340bb1103dda5cdeca81",
+      "linux-x86_64.tar.gz": "0a00a79ae6bf9f829d9b88a9b1a770db7a5d6fc188cc18cdec698916ec9c257a",
+      "linux-aarch64.tar.gz": "293b43e1be5c99147cdbe5eac3b217991df9da70657f45f04bf017d809faf553",
+      "macos-universal.tar.gz": "55d0cc30ab949dfa074a84cce5b90b45554ed035e032cd6470bc8dae09e86778"
+    }
+  },
   "llvm": {
     "version": "23.1.7",
     "license": "Apache-2.0 WITH LLVM-exception",

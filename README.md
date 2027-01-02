@@ -18,7 +18,7 @@ The command-line tool inspects cartridges and builds a local catalog. The offlin
 
 ## Windows package
 
-Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies, then follows the game's startup to find and translate its code. This can take more than ten minutes. A session that reaches code not found yet stops and asks you to prepare again. On Windows x64, Python and GPU shaders are bundled. The first preparation obtains missing portable Git and LLVM tools and asks you to approve setup of missing Microsoft components. A GPU with direct host memory import is required.
+Extract the package to a writable folder and open **n64-launcher.exe**. It keeps a library of your cartridges and optional PIF dumps, prepares them and starts sessions; library, preparations and saves stay in the package's `.local` folder. The first preparation downloads and builds verified dependencies, then follows the game's startup to find and translate its code. This can take more than ten minutes. A session that reaches code not found yet stops and asks you to prepare again. On Windows x64, Python and GPU shaders are bundled. The first preparation obtains missing portable Git, CMake and LLVM tools and asks you to approve setup of missing Microsoft components. A GPU with direct host memory import is required.
 
 The launcher looks up missing covers on Libretro and caches them for offline use. Local images take priority. Disable downloads in **Settings**.
 
@@ -26,7 +26,7 @@ Windows packages include RetroAchievements. Sign in under **Settings → RetroAc
 
 ## Build from source
 
-Start with a full Git checkout, CMake 3.25+, Ninja, Python 3.9+ and a C++20 compiler. Replace `game.z64` with an authorized local cartridge image in Z64, V64 or N64 format.
+Start with a full Git checkout, Ninja, Python 3.9.17+ and a C++20 compiler. The commands below download Kitware CMake and CTest 4.5.2 under `.local/toolchains` and verify the archive against `deps.lock.json`. For offline setup, place the matching official archive in that folder first. Replace `game.z64` with an authorized local cartridge image in Z64, V64 or N64 format.
 
 **Windows** · Use PowerShell. The first command installs the pinned LLVM under `.local/`. Visual Studio C++ Build Tools and the Windows SDK supply only the C++ library and system headers.
 
@@ -34,16 +34,16 @@ Start with a full Git checkout, CMake 3.25+, Ninja, Python 3.9+ and a C++20 comp
 python scripts/bootstrap_llvm.py
 .\scripts\devshell.cmd cmake --preset release
 .\scripts\devshell.cmd cmake --build --preset release
-ctest --preset release
+.\scripts\devshell.cmd ctest --preset release
 .\.local\build\release\n64-native.exe inspect game.z64
 ```
 
 **Linux or macOS** with a recent GCC or Clang
 
 ```sh
-cmake --preset release
-cmake --build --preset release
-ctest --preset release
+python3 scripts/bootstrap_cmake.py --run cmake --preset release
+python3 scripts/bootstrap_cmake.py --run cmake --build --preset release
+python3 scripts/bootstrap_cmake.py --run ctest --preset release
 ./.local/build/release/n64-native inspect game.z64
 ```
 
@@ -91,7 +91,7 @@ On Windows x64, add `--checkpoints` to an offline `run --ipl3 --original-gpu --p
 
 Windows x64 currently requires the locked `glslc` from Vulkan SDK 1.4.363.0 and a Vulkan device with direct host memory import. After the offline compiler setup, build the local paraLLEl-RDP library and run the hardware checks. This path is headless. Graphics commands, completed full syncs and VI readbacks are reported separately.
 
-Linux x64 also requires direct Vulkan host memory import. Generate `.local/aot/gpu/shaders/slangmosh.hpp` with the Windows setup below and place just that file at the same relative path in the Linux checkout. Run `python3 scripts/bootstrap_gpu.py` to verify its pinned SHA-256 and build the Linux renderer. Test it with `cmake --build --preset release --target n64-rdp-test` and `./.local/build/release/n64-rdp-test`.
+Linux x64 also requires direct Vulkan host memory import. Generate `.local/aot/gpu/shaders/slangmosh.hpp` with the Windows setup below and place just that file at the same relative path in the Linux checkout. Run `python3 scripts/bootstrap_gpu.py` to verify its pinned SHA-256 and build the Linux renderer. Test it with `python3 scripts/bootstrap_cmake.py --run cmake --build --preset release --target n64-rdp-test` and `./.local/build/release/n64-rdp-test`.
 
 ```powershell
 .\scripts\devshell.cmd python scripts/bootstrap_gpu.py

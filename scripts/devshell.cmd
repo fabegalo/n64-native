@@ -23,7 +23,13 @@ set "CXX=clang-cl"
 rem CMake must decode localized /showIncludes the same way Ninja does.
 for /f "tokens=2 delims=:" %%c in ('chcp') do set "page=%%c"
 if defined page chcp 65001 >nul
+if /i "%~1"=="cmake" goto pinned
+if /i "%~1"=="ctest" goto pinned
 %*
+goto done
+:pinned
+python -B "%~dp0bootstrap_cmake.py" --run %*
+:done
 set "result=%errorlevel%"
 if defined page chcp %page% >nul
 exit /b %result%

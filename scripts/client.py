@@ -14,22 +14,21 @@ import bootstrap_session
 
 
 def find_build_tools():
-    # VS can install CMake and Ninja as components of a different instance
+    # VS can install Ninja as components of a different instance
     # from the selected C++ compiler. Respect a user-configured PATH first.
     locator = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft Visual Studio/Installer/vswhere.exe"
     if not locator.is_file():
         return
-    for tool in ("cmake", "ninja"):
-        if shutil.which(tool):
-            continue
-        found = subprocess.check_output([locator, "-products", "*", "-utf8", "-find",
-                                         f"Common7/IDE/CommonExtensions/Microsoft/CMake/**/{tool}.exe"],
-                                        encoding="utf-8", timeout=15)
-        for line in found.splitlines():
-            path = Path(line)
-            if path.is_absolute() and path.is_file():
-                os.environ["PATH"] = str(path.parent) + os.pathsep + os.environ.get("PATH", "")
-                break
+    if shutil.which("ninja"):
+        return
+    found = subprocess.check_output([locator, "-products", "*", "-utf8", "-find",
+                                     "Common7/IDE/CommonExtensions/Microsoft/CMake/**/ninja.exe"],
+                                    encoding="utf-8", timeout=15)
+    for line in found.splitlines():
+        path = Path(line)
+        if path.is_absolute() and path.is_file():
+            os.environ["PATH"] = str(path.parent) + os.pathsep + os.environ.get("PATH", "")
+            break
 
 
 def select_compiler():
@@ -47,7 +46,7 @@ def ensure(component, identity):
             return
     except (OSError, ValueError):
         pass
-    tools = ["cmake", "ninja", "git", "clang-cl"]
+    tools = ["ninja", "git", "clang-cl"]
     if component is bootstrap_gpu and not aot.INSTALLED:
         tools.append("glslc")
     missing = [tool for tool in tools if not shutil.which(tool)]

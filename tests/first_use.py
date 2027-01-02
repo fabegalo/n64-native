@@ -1,12 +1,27 @@
 """Exercise the launcher setup contract without installing system software."""
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import prepare_windows as setup
+import bootstrap_cmake
+
+
+class CMakeTests(unittest.TestCase):
+    def test_reject_corrupt_offline_archive_before_execution(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, "check_output") as execute:
+            cache = Path(tmp)
+            filename = f"cmake-{bootstrap_cmake.VERSION}-{bootstrap_cmake.host_asset()}"
+            (cache / filename).write_bytes(b"corrupt")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                bootstrap_cmake.ensure_cmake(cache)
+            execute.assert_not_called()
+            self.assertEqual([p.name for p in cache.iterdir()], [filename])
 
 
 class SetupTests(unittest.TestCase):
@@ -50,7 +65,7 @@ class SetupTests(unittest.TestCase):
                 patch.object(setup, "run_installer", return_value=3010) as invoked:
             with self.assertRaisesRegex(RuntimeError, "Restart Windows"):
                 setup.install()
-            self.assertEqual(invoked.call_args.args[1], [setup.VC, setup.SDK, setup.CMAKE])
+            self.assertEqual(invoked.call_args.args[1], [setup.VC, setup.SDK, setup.NINJA_COMPONENT])
 
     def test_existing_build_tools(self):
         with patch.object(setup, "LOCATOR") as locator, patch.object(setup.subprocess, "check_output") as query:

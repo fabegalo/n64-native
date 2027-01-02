@@ -8,6 +8,7 @@ import zipfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from bootstrap_cmake import VERSION as CMAKE_VERSION
 from package import (SDK, CLIENT, LAUNCHER, LAUNCHER_FILES, LEGAL, PLATFORMS, QT_CORE, REPOSITORY, ROOT, archive_name,
                      check_machine, client_runtime, digest, executable, libraries, validate_lock, verify, write_archive)
 from release import authorize, check_assets, notes, precedence
@@ -94,7 +95,7 @@ class Distribution(unittest.TestCase):
                 qt = json.loads(files["deps.lock.json"])["launcher_qt"]["sources"].values()
                 files["licenses/Qt/SOURCES.txt"] = "".join(f"{s['url']} {s['sha256']}\n" for s in qt).encode()
             meta = dict(source=self.source, platform=target, compiler="test", libraries=["test"],
-                        cmake="3.25", ninja="1", configuration="Release",
+                        cmake=CMAKE_VERSION, ninja="1", configuration="Release",
                         sha256={k: digest(v) for k, v in files.items()})
             if target.startswith("windows-"):
                 meta.update(libraries=["winhttp.dll", "credui.dll"], launcher_libraries=["kernel32.dll", "winhttp.dll"])
@@ -110,6 +111,11 @@ class Distribution(unittest.TestCase):
             files["package.json"] = json.dumps(meta).encode()
             write_archive(path, files, exe)
             self.assertEqual(verify(path, target, self.source), files)
+            other = json.dumps(dict(meta, cmake="3.31.6")).encode()
+            write_archive(path, {**files, "package.json": other}, exe)
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                verify(path, target, self.source)
+            write_archive(path, files, exe)
             with self.assertRaisesRegex(ValueError, "provenance"):
                 verify(path, target, dict(self.source, run="other"))
             path.write_bytes(path.read_bytes() + b"x")

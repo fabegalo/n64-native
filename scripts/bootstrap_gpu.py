@@ -10,6 +10,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from bootstrap_cmake import ensure_cmake
 from bootstrap_aot import LOCK, ROOT, TOOLS, fresh, materialize, sha, toolchain_lock
 
 GPU = TOOLS / "gpu"
@@ -130,8 +131,9 @@ def main():
             raise ValueError("Invalid Original GPU lock")
         materialize(spec, GPU / spec["project"].split("/")[1], needed)
     prepare_shaders(lock)
-    subprocess.run(["cmake", *fresh(BUILD), "--preset", "release", "-B", BUILD], cwd=ROOT, check=True, timeout=120)
-    subprocess.run(["cmake", "--build", BUILD, "--target", "n64-rdp", "--parallel", "4"],
+    cmake = ensure_cmake()
+    subprocess.run([cmake, *fresh(BUILD), "--preset", "release", "-B", BUILD], cwd=ROOT, check=True, timeout=120)
+    subprocess.run([cmake, "--build", BUILD, "--target", "n64-rdp", "--parallel", "4"],
                    cwd=ROOT, check=True, timeout=600)
     RECEIPT.write_text(json.dumps(identity(), sort_keys=True), encoding="ascii")
     print(f"Verified Original GPU library {LIB}")

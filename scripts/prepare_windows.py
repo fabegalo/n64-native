@@ -17,7 +17,8 @@ LOCATOR = (Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)"))
            / "Microsoft Visual Studio/Installer/vswhere.exe")
 ARCH = "arm64" if platform.machine().lower() == "arm64" else "amd64"
 VC = "Microsoft.VisualStudio.Component.VC.Tools." + ("ARM64" if ARCH == "arm64" else "x86.x64")
-CMAKE = "Microsoft.VisualStudio.Component.VC.CMake.Project"
+# Visual Studio distributes Ninja in its CMake component. CMake itself is provisioned privately.
+NINJA_COMPONENT = "Microsoft.VisualStudio.Component.VC.CMake.Project"
 SDK = "Microsoft.VisualStudio.Component.Windows11SDK.26100"
 URL = "https://aka.ms/vs/stable/vs_buildtools.exe"
 
@@ -28,7 +29,7 @@ def prepend(path):
 
 def ready():
     return (os.environ.get("INCLUDE") and os.environ.get("LIB")
-            and all(shutil.which(tool) for tool in ("rc", "cmake", "ninja")))
+            and all(shutil.which(tool) for tool in ("rc", "ninja")))
 
 
 def configure():
@@ -57,8 +58,7 @@ def configure():
             if name and separator and name != "NATIVE_VS_SETUP":
                 os.environ[name] = value
         tools = Path(location) / "Common7/IDE/CommonExtensions/Microsoft/CMake"
-        for suffix in ("CMake/bin", "Ninja"):
-            prepend(tools / suffix)
+        prepend(tools / "Ninja")
         if ready():
             return True
         os.environ.clear()
@@ -120,7 +120,7 @@ exit $process.ExitCode
 
 
 def install():
-    consent("Install the required Microsoft C++ Build Tools, Windows SDK and CMake? "
+    consent("Install the required Microsoft C++ Build Tools, Windows SDK and Ninja (Visual Studio CMake component)? "
             "This can download several GB. Windows may request administrator approval.")
     print("Downloading and verifying Microsoft C++ Build Tools...", flush=True)
     with tempfile.TemporaryDirectory(prefix="native-build-") as work:
@@ -131,7 +131,7 @@ def install():
                        cwd=SYSTEM, check=True)
         verify_installer(installer)
         print("Installing the selected build components...", flush=True)
-        rc = run_installer(installer, [VC, SDK, CMAKE])
+        rc = run_installer(installer, [VC, SDK, NINJA_COMPONENT])
         if rc == 3010:
             raise RuntimeError("Restart Windows before preparing the game.")
         if rc:

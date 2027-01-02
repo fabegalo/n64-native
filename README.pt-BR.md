@@ -18,7 +18,7 @@ A ferramenta de linha de comando inspeciona cartuchos e cria um catálogo local.
 
 ## Pacote Windows
 
-Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. Ele mantém uma biblioteca dos seus cartuchos e dumps de PIF opcionais, prepara os jogos e inicia as sessões; biblioteca, preparações e saves ficam na pasta `.local` do pacote. A primeira preparação busca e compila as dependências verificadas e depois acompanha a inicialização do jogo para encontrar e traduzir o código. Isso pode levar mais de dez minutos. Uma sessão que chega a um código ainda não encontrado para e pede uma nova preparação. No Windows x64, o pacote inclui Python e os shaders de GPU. A primeira preparação obtém automaticamente o Git portátil e o LLVM que faltarem e solicita aprovação para configurar os componentes Microsoft. A GPU precisa suportar importação direta de memória do host.
+Extraia o pacote em uma pasta gravável e abra **n64-launcher.exe**. Ele mantém uma biblioteca dos seus cartuchos e dumps de PIF opcionais, prepara os jogos e inicia as sessões; biblioteca, preparações e saves ficam na pasta `.local` do pacote. A primeira preparação busca e compila as dependências verificadas e depois acompanha a inicialização do jogo para encontrar e traduzir o código. Isso pode levar mais de dez minutos. Uma sessão que chega a um código ainda não encontrado para e pede uma nova preparação. No Windows x64, o pacote inclui Python e os shaders de GPU. A primeira preparação obtém automaticamente o Git portátil, o CMake e o LLVM que faltarem e solicita aprovação para configurar os componentes Microsoft. A GPU precisa suportar importação direta de memória do host.
 
 O launcher busca as capas que faltam no Libretro e as guarda para uso offline. Imagens locais têm prioridade. Você pode desativar os downloads em **Configurações**.
 
@@ -26,7 +26,7 @@ Os pacotes Windows incluem o RetroAchievements. Entre em **Configurações → R
 
 ## Compilar a partir do código-fonte
 
-Use um clone Git completo, CMake 3.25 ou superior, Ninja, Python 3.9 ou superior e um compilador C++20. Substitua `game.z64` por uma imagem de cartucho autorizada nos formatos Z64, V64 ou N64.
+Use um clone Git completo, Ninja, Python 3.9.17 ou superior e um compilador C++20. Os comandos abaixo baixam o CMake e o CTest 4.5.2 da Kitware em `.local/toolchains` e verificam o arquivo com o `deps.lock.json`. Para uso offline, coloque o arquivo oficial da plataforma nessa pasta antes de começar. Substitua `game.z64` por uma imagem de cartucho autorizada nos formatos Z64, V64 ou N64.
 
 **Windows** · Use o PowerShell. O primeiro comando instala o LLVM fixado em `.local/`. O Visual Studio C++ Build Tools e o Windows SDK fornecem apenas a biblioteca C++ e os cabeçalhos do sistema.
 
@@ -34,16 +34,16 @@ Use um clone Git completo, CMake 3.25 ou superior, Ninja, Python 3.9 ou superior
 python scripts/bootstrap_llvm.py
 .\scripts\devshell.cmd cmake --preset release
 .\scripts\devshell.cmd cmake --build --preset release
-ctest --preset release
+.\scripts\devshell.cmd ctest --preset release
 .\.local\build\release\n64-native.exe inspect game.z64
 ```
 
 **Linux ou macOS** com GCC ou Clang recente
 
 ```sh
-cmake --preset release
-cmake --build --preset release
-ctest --preset release
+python3 scripts/bootstrap_cmake.py --run cmake --preset release
+python3 scripts/bootstrap_cmake.py --run cmake --build --preset release
+python3 scripts/bootstrap_cmake.py --run ctest --preset release
 ./.local/build/release/n64-native inspect game.z64
 ```
 
@@ -83,7 +83,7 @@ O código de saída 3 indica o limite encontrado. Um breakpoint retorna 0 e exig
 
 No Windows x64, este teste requer o `glslc` do Vulkan SDK 1.4.363.0 com o hash registrado e uma GPU Vulkan com importação direta da memória do computador. Após preparar o compilador AOT, compile a biblioteca local do paraLLEl-RDP e execute os testes de hardware. O diagnóstico roda sem janela e informa separadamente os comandos gráficos, as sincronizações completas e as leituras de vídeo da VI.
 
-O Linux x64 também exige importação direta da memória pelo Vulkan. Gere `.local/aot/gpu/shaders/slangmosh.hpp` com o procedimento do Windows abaixo e coloque apenas esse arquivo no mesmo caminho relativo no Linux. Execute `python3 scripts/bootstrap_gpu.py` para verificar o SHA-256 registrado e compilar o renderizador Linux. Teste com `cmake --build --preset release --target n64-rdp-test` e `./.local/build/release/n64-rdp-test`.
+O Linux x64 também exige importação direta da memória pelo Vulkan. Gere `.local/aot/gpu/shaders/slangmosh.hpp` com o procedimento do Windows abaixo e coloque apenas esse arquivo no mesmo caminho relativo no Linux. Execute `python3 scripts/bootstrap_gpu.py` para verificar o SHA-256 registrado e compilar o renderizador Linux. Teste com `python3 scripts/bootstrap_cmake.py --run cmake --build --preset release --target n64-rdp-test` e `./.local/build/release/n64-rdp-test`.
 
 ```powershell
 .\scripts\devshell.cmd python scripts/bootstrap_gpu.py
