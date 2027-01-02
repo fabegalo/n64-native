@@ -65,6 +65,10 @@ void Automation::start() {
     wait_idle([this] {
         const int entries = launcher_.gameCount() + launcher_.firmware()->count();
         out() << "automation: loaded " << entries << " entries (" << launcher_.gameCount() << " games)" << Qt::endl;
+        const QString word = QCoreApplication::translate("Main", "Library");
+        if ((launcher_.language() == QLatin1String("pt-BR") && word == QLatin1String("Library")) ||
+            (launcher_.language() == QLatin1String("en") && word != QLatin1String("Library")))
+            fail(QStringLiteral("the saved language was not applied"));
         if (!launcher_.toolchain().value(QStringLiteral("pythonReady")).toBool())
             fail(QStringLiteral("Python was not found: ") + launcher_.toolchain().value(QStringLiteral("problem")).toString());
         if (!options_.imports.isEmpty()) launcher_.importPaths(options_.imports);

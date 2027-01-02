@@ -98,6 +98,7 @@ QString Launcher::data_file(const QString& name) const { return QDir(data_dir_).
 void Launcher::initialize() {
     QDir().mkpath(data_dir_);
     settings_ = read_json(data_file(QStringLiteral("settings.json")));
+    emit settingsChanged(); // the window already exists with the defaults
     covers_.setEnabled(downloadCovers());
     const auto library = read_json(data_file(QStringLiteral("library.json")), &readonly_);
     QVector<Entry> entries;

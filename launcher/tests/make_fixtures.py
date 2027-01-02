@@ -1,6 +1,8 @@
 """Synthetic launcher test content: header-only cartridge images in the three byte
 orders, a truncated file and a 1,984-byte stand-in that is not a PIF dump. None of
 it is console software; it only exercises identification."""
+import json
+import locale
 import shutil
 import sys
 from pathlib import Path
@@ -28,9 +30,17 @@ def reorder(data, unit):
     return bytes(out)
 
 
+# A saved language other than the system's shows whether the window applies it at start.
+def settings(root):
+    language = 'en' if (locale.getlocale()[0] or '').lower().startswith(('pt', 'portuguese')) else 'pt-BR'
+    (root / 'data').mkdir(parents=True)
+    (root / 'data/settings.json').write_text(json.dumps({'schema': 1, 'language': language}), encoding='utf-8')
+
+
 if __name__ == '__main__':
     root = Path(sys.argv[1])
     shutil.rmtree(root, ignore_errors=True)
+    settings(root)
     content = root / 'content'
     roms, firmware = content / 'roms', content / 'firmware'
     for folder in (roms, firmware):
